@@ -160,6 +160,14 @@ RUN mkdir -p /tmp/thb /usr/share/themes /usr/share/icons \
 # 不可见）。注入点在 server/lib/hostview.mjs 的 XFCE 锚点段（运行时幂等写入，
 # 沙箱截图实证零弹窗零横幅）。镜像层只负责 libreoffice-style-sukapura 包。
 
+# 层尾：TeX 中文出版链（clawsgo#69，2026-11-06）。置尾保前方 QGIS/Fiji/IGV/jlab/themes
+# 全层缓存；--no-install-recommends 控体积（~600MB-1GB）。tectonic 不进镜像（离线
+# texlive 确定性优先）；xelatex 走 ctexart 中文样张验收。
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      texlive-xetex texlive-lang-chinese latexmk \
+ && rm -rf /var/lib/apt/lists/*
+
 USER user
 WORKDIR /home/user
 CMD ["/bin/bash"]
