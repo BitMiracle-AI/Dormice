@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=JupyterLab
+GenericName=Notebook Environment
+Comment=Interactive scientific computing notebooks
+Exec=/opt/jlab/bin/jupyter lab
+Terminal=false
+Icon=/opt/jlab/share/jupyter/lab/static/favicon.ico
+Categories=Science;DataScience;
+StartupNotify=true

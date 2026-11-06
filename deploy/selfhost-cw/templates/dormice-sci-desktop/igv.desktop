@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=IGV
+GenericName=Integrative Genomics Viewer
+Comment=Explore large datasets of genomic data
+Exec=/opt/igv/igv.sh
+Terminal=false
+Icon=/opt/igv/igv.png
+Categories=Science;Biology;
+StartupNotify=true

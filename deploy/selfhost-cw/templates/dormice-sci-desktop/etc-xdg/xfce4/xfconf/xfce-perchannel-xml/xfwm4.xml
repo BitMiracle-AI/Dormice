@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 开 xfwm4 内置合成器：panel 半透明（毛玻璃观感）与阴影都依赖它；
+     无合成器时 panel alpha 失效显示主题实色（旧版 dock 灰色实心的根因） -->
+<channel name="xfwm4" version="1.0">
+  <property name="general" type="empty">
+    <property name="use_compositing" type="bool" value="true"/>
+    <!-- WhiteSur xfwm4 主题：macOS 交通灯窗口按钮（随 WhiteSur-Light GTK 主题包） -->
+    <property name="theme" type="string" value="WhiteSur-Light"/>
+  </property>
+</channel>

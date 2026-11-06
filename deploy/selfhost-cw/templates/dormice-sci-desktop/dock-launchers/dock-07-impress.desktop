@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Keynote
+Comment=ClawsGO dock launcher
+Exec=libreoffice --impress
+Icon=/usr/share/icons/clawsgo-dock/keynote.png
+Terminal=false
+StartupNotify=false
+NoDisplay=true

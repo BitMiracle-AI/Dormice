@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Pages
+Comment=ClawsGO dock launcher
+Exec=libreoffice --writer
+Icon=/usr/share/icons/clawsgo-dock/pages.png
+Terminal=false
+StartupNotify=false
+NoDisplay=true

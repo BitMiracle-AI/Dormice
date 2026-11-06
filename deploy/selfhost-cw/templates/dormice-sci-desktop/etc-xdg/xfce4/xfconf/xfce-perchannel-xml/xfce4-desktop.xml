@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 壁纸：macOS Big Sur 官方日间壁纸 6K（LAYTAT/macOS-Wallpapers 档案，3200px JPG）；
+     image-style 5 = zoom 铺满；xfdesktop 桌面图标默认显示 ~/Desktop。
+     ⚠️ xfdesktop 4.18 实际使用的 monitor 名是 "screen"（monitorscreen）而非
+     monitor0——双写两套路径，缺一壁纸不生效（实证：monitor0 改值桌面无反应） -->
+<channel name="xfce4-desktop" version="1.0">
+  <property name="backdrop" type="empty">
+    <property name="screen0" type="empty">
+      <property name="monitor0" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="last-image" type="string" value="/usr/share/backgrounds/clawsgo-sci-wallpaper.jpg"/>
+          <property name="image-style" type="uint" value="5"/>
+        </property>
+      </property>
+      <property name="monitorscreen" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="last-image" type="string" value="/usr/share/backgrounds/clawsgo-sci-wallpaper.jpg"/>
+          <property name="image-style" type="uint" value="5"/>
+        </property>
+      </property>
+    </property>
+  </property>
+  <property name="desktop-menu" type="empty">
+    <property name="show-desktop-menu" type="bool" value="false"/>
+  </property>
+  <!-- 桌面图标对齐官方：纯科研 10 件单列——隐藏 xfdesktop 默认的 Trash/文件系统/Home，
+       图标 48px（10 件单列在 800 高内放得下）；顺序由 hostview 锚点注入的文件名
+       数字前缀（01-…10-）控制，xfdesktop 按名称排序 -->
+  <property name="desktop-icons" type="empty">
+    <property name="icon-size" type="uint" value="24"/>
+    <property name="file-icons" type="empty">
+      <property name="show-filesystem" type="bool" value="false"/>
+      <property name="show-home" type="bool" value="false"/>
+      <property name="show-trash" type="bool" value="false"/>
+    </property>
+  </property>
+</channel>

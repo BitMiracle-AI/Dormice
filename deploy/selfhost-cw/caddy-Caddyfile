@@ -1,0 +1,17 @@
+# Managed by Dormice — setIngress rewrites this file.
+# cw 内网门面: gateway-beikong nginx -> 100.64.0.2:18477 -> 127.0.0.1:3677
+# :80 被宿主 nginx 占用, 故监听 18477; admin 默认仅 loopback;
+# remote_ip 限定 Tailscale 网段与 loopback, 其余来源 403
+{
+	admin localhost:2019
+}
+
+:18477 {
+	@internal remote_ip 100.64.0.0/10 127.0.0.1 10.100.0.0/16
+	handle @internal {
+		reverse_proxy 127.0.0.1:3677 {
+			flush_interval -1
+		}
+	}
+	respond 403
+}

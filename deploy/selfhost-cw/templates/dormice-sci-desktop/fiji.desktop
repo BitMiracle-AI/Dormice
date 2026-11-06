@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Fiji
+GenericName=Image Processing
+Comment=Fiji is Just ImageJ - batteries included (ImageJ2 distribution)
+Exec=/opt/fiji/fiji
+Terminal=false
+Icon=/opt/fiji/images/icon.png
+Categories=Science;ImageProcessing;
+StartupNotify=true

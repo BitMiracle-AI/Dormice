@@ -1,0 +1,6 @@
+/* ClawsGO dock 浮岛圆角：官方 dock 是悬浮圆角条（macOS Dock 观感）。
+   面板 rgba 半透明背景在 xfce4-panel.xml；圆角在此裁剪，依赖 xfwm4 合成器。
+   只影响 XfcePanelWindow 命名的 widget，不波及其他 GTK 窗口。 */
+#XfcePanelWindow {
+  border-radius: 16px;
+}

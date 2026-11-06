@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Numbers
+Comment=ClawsGO dock launcher
+Exec=libreoffice --calc
+Icon=/usr/share/icons/clawsgo-dock/numbers.png
+Terminal=false
+StartupNotify=false
+NoDisplay=true

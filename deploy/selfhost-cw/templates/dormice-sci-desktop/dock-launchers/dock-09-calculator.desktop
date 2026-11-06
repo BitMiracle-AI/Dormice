@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Calculator
+Comment=ClawsGO dock launcher
+Exec=galculator
+Icon=/usr/share/icons/clawsgo-dock/calculator.png
+Terminal=false
+StartupNotify=false
+NoDisplay=true

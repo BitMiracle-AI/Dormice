@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=TextEdit
+Comment=ClawsGO dock launcher
+Exec=mousepad
+Icon=/usr/share/icons/clawsgo-dock/textedit.png
+Terminal=false
+StartupNotify=false
+NoDisplay=true

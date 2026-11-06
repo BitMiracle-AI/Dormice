@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- XFCE 4.18 官方默认结构（deepwiki 考证 migrate/default.xml.in）：
+     panels=array+int 值清单、position="p=N;x=X;y=Y"（4.16+ 新语法，4.14 的 o=O
+     旧语法会解析失败→panel 重置 floating 默认）、configver=2。
+     槽位：p=6 顶中 bar；p=13 floating 水平（dock 浮岛用 x/y 定位）。
+     dock 对齐官方截图：9 launcher（Finder/Chrome/Terminal/TextEdit/Pages/Numbers/
+     Keynote/Acrobat/Calculator——macOS 原型命名，Exec 映射真实 Linux 应用），
+     icon-size 48、悬浮 y=704、圆角浮岛（etc-xdg/gtk-3.0/gtk.css 配合合成器）。
+     半透明依赖 xfwm4 合成器（xfwm4.xml use_compositing），无合成器时 alpha 失效。 -->
+<channel name="xfce4-panel" version="1.0">
+  <property name="configver" type="int" value="2"/>
+  <property name="panels" type="array">
+    <value type="int" value="1"/>
+    <value type="int" value="2"/>
+    <property name="panel-1" type="empty">
+      <property name="position" type="string" value="p=6;x=0;y=0"/>
+      <property name="length" type="uint" value="100"/>
+      <property name="position-locked" type="bool" value="true"/>
+      <property name="size" type="uint" value="30"/>
+      <property name="background-style" type="uint" value="1"/>
+      <property name="background-rgba" type="array">
+        <value type="double" value="0.03"/>
+        <value type="double" value="0.03"/>
+        <value type="double" value="0.05"/>
+        <value type="double" value="0.92"/>
+      </property>
+      <property name="plugin-ids" type="array">
+        <value type="int" value="1"/>
+        <value type="int" value="2"/>
+      </property>
+    </property>
+    <property name="panel-2" type="empty">
+      <property name="position" type="string" value="p=10;x=0;y=0"/>
+      <property name="position-locked" type="bool" value="true"/>
+      <property name="size" type="uint" value="76"/>
+      <property name="icon-size" type="uint" value="48"/>
+      <property name="background-style" type="uint" value="1"/>
+      <property name="background-rgba" type="array">
+        <value type="double" value="0.12"/>
+        <value type="double" value="0.12"/>
+        <value type="double" value="0.16"/>
+        <value type="double" value="0.55"/>
+      </property>
+      <property name="plugin-ids" type="array">
+        <value type="int" value="10"/>
+        <value type="int" value="11"/>
+        <value type="int" value="12"/>
+        <value type="int" value="13"/>
+        <value type="int" value="14"/>
+        <value type="int" value="15"/>
+        <value type="int" value="16"/>
+        <value type="int" value="17"/>
+        <value type="int" value="18"/>
+      </property>
+    </property>
+  </property>
+  <property name="plugins" type="empty">
+    <property name="plugin-1" type="string" value="separator">
+      <property name="expand" type="bool" value="true"/>
+    </property>
+    <property name="plugin-2" type="string" value="clock">
+      <property name="digital-format" type="string" value="%Y-%m-%d%n%H:%M"/>
+    </property>
+    <property name="plugin-10" type="string" value="launcher">
+      <property name="items" type="array"><value type="string" value="/usr/share/applications/dock-01-finder.desktop"/></property>
+    </property>
+    <property name="plugin-11" type="string" value="launcher">
+      <property name="items" type="array"><value type="string" value="/usr/share/applications/dock-02-chrome.desktop"/></property>
+    </property>
+    <property name="plugin-12" type="string" value="launcher">
+      <property name="items" type="array"><value type="string" value="/usr/share/applications/dock-03-terminal.desktop"/></property>
+    </property>
+    <property name="plugin-13" type="string" value="launcher">
+      <property name="items" type="array"><value type="string" value="/usr/share/applications/dock-04-textedit.desktop"/></property>
+    </property>
+    <property name="plugin-14" type="string" value="launcher">
+      <property name="items" type="array"><value type="string" value="/usr/share/applications/dock-05-writer.desktop"/></property>
+    </property>
+    <property name="plugin-15" type="string" value="launcher">
+      <property name="items" type="array"><value type="string" value="/usr/share/applications/dock-06-calc.desktop"/></property>
+    </property>
+    <property name="plugin-16" type="string" value="launcher">
+      <property name="items" type="array"><value type="string" value="/usr/share/applications/dock-07-impress.desktop"/></property>
+    </property>
+    <property name="plugin-17" type="string" value="launcher">
+      <property name="items" type="array"><value type="string" value="/usr/share/applications/dock-08-pdf.desktop"/></property>
+    </property>
+    <property name="plugin-18" type="string" value="launcher">
+      <property name="items" type="array"><value type="string" value="/usr/share/applications/dock-09-calculator.desktop"/></property>
+    </property>
+  </property>
+</channel>

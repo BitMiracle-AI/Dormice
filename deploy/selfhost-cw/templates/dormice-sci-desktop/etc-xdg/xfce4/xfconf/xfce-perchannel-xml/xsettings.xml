@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xsettings" version="1.0">
+  <property name="Net" type="empty">
+    <!-- 官方 macOS 化妆：WhiteSur GTK 主题（CSD 交通灯标题栏）+ MacTahoe 图标主题
+         （非 Apple 应用也统一白色圆角 squircle 底），镜像 /usr/share/themes|icons -->
+    <property name="ThemeName" type="string" value="WhiteSur-Light"/>
+    <property name="IconThemeName" type="string" value="MacTahoe"/>
+    <property name="DoubleClickTime" type="int" value="400"/>
+  </property>
+  <property name="Gtk" type="empty">
+    <property name="FontName" type="string" value="Noto Sans CJK SC 10"/>
+  </property>
+</channel>

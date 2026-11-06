@@ -1,0 +1,8 @@
+# vendored 大二进制不入库 —— 获取方式与 md5 见 VENDOR.md
+*.zip
+*.tar.gz
+*.aria2
+*.deb
+*.whl
+wheels/*
+!wheels/.gitkeep

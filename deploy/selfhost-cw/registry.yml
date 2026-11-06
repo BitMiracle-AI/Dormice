@@ -1,0 +1,21 @@
+# Written by Dormice install.sh — rewritten on every run.
+# 目标主机路径: /etc/dormice/registry/registry.yml (cw 存档 2026-11-06)
+# ⚠️ 遗留: addr 用了宿主 LAN IP 192.168.3.30, Tailscale 网段节点不可达——
+# 加 fleet node 前须改为 Tailscale IP（迁移 r730a02 时已改为 100.64.0.45:5000）
+version: 0.1
+log:
+  level: warn
+storage:
+  filesystem:
+    rootdirectory: /var/lib/dormice-gateway/registry
+  delete:
+    enabled: true
+http:
+  addr: 192.168.3.30:5000
+  tls:
+    certificate: /etc/dormice/registry/tls.crt
+    key: /etc/dormice/registry/tls.key
+auth:
+  htpasswd:
+    realm: dormice-registry
+    path: /etc/dormice/registry/htpasswd

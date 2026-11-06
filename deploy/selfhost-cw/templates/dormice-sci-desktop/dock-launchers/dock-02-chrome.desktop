@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Chrome
+Comment=ClawsGO dock launcher
+Exec=google-chrome-stable
+Icon=/usr/share/icons/clawsgo-dock/chrome.png
+Terminal=false
+StartupNotify=false
+NoDisplay=true
