@@ -1,0 +1,22 @@
+{
+  "_comment": "r730a02 宿主 /etc/docker/daemon.json 终态存档（2026-11-06 迁移）。与 cw 存档的差异：保留 r730a02 原 registry-mirrors；新增 runsc runtime + icc:false + live-restore:true（该机首次引入，此后 docker 重启不再杀容器）+ log-opts。⚠️ insecure-registries 192.168.3.30:5002 为迁移临时通道（cw 一次性 registry 的 socat 转发），镜像落地后待下次 docker restart 前移除。",
+  "registry-mirrors": [
+    "https://docker.m.daocloud.io",
+    "https://docker.1ms.run",
+    "https://docker.1panel.live"
+  ],
+  "insecure-registries": ["192.168.3.30:5002"],
+  "runtimes": {
+    "runsc": {
+      "path": "/usr/local/bin/runsc",
+      "runtimeArgs": ["--allow-suid"]
+    }
+  },
+  "icc": false,
+  "live-restore": true,
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-file": "3",
+    "max-size": "10m"
+  }
+}

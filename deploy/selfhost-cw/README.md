@@ -12,7 +12,7 @@
 | 项 | 值 |
 |---|---|
 | 首次部署 | 2026-10-28 @ cw（100.64.0.2，Ubuntu 22.04 / Docker 27.4.1 / 94G RAM） |
-| 迁移 | 2026-11-06 cw → r730a02（100.64.0.45，见文末迁移记录） |
+| 迁移 | ✅ 2026-11-06 控制面 cw → r730a02（100.64.0.45，Docker 29.9.1）：gateway + fleet registry + node-1；域名已切 r730a02:18477；cw 转第二 node（等消费方端点切换完成，见文末迁移记录） |
 | 域名 | `dormice.tun.fanmikeji.cn` → gateway-beikong nginx → `<host>:18477`（caddy 门面）→ `127.0.0.1:3677`（gateway） |
 | 部署方式 | 官方 `install.sh --mirror cn`（幂等可重跑升级） |
 | systemd 服务 | `dormice`（daemon 127.0.0.1:3676）、`dormice-gateway`（127.0.0.1:3677）、`dormice-registry`（fleet 镜像仓 TLS+htpasswd）、`caddy`（:18477 内网门面） |
@@ -28,7 +28,8 @@
 | `caddy-Caddyfile` | `/etc/caddy/Caddyfile` | 内网门面，`:18477` + `remote_ip` 限源 |
 | `sysctl-99-dormice.conf` | `/etc/sysctl.d/99-dormice.conf` | install.sh 每次重写 |
 | `registry.yml` | `/etc/dormice/registry/registry.yml` | fleet registry 配置（LAN IP 遗留已注明） |
-| `docker-daemon-cw.json` | `/etc/docker/daemon.json` | **cw 全文存档**——重建按目标机实际合并，勿照抄 |
+| `docker-daemon-cw.json` | `/etc/docker/daemon.json` | **cw 全文存档**（旧控制面时代） |
+| `docker-daemon-r730a02.json` | `/etc/docker/daemon.json` | **r730a02 终态存档**（runsc/icc/live-restore/log-opts + 临时 insecure-registries 注记） |
 | `gateway-nginx-dormice.tun.fanmikeji.cn.conf` | gateway-beikong `/etc/nginx/sites-available/…` | 唯一公网入口反代 |
 | `env.example` / `gateway.env.example` | `/etc/dormice/{env,gateway.env}` | 键结构快照（值不入库） |
 | `cw-install-preflight.sh` | — | 存量宿主机预置三件套（caddy 符号链接 / marker Caddyfile / inotify 提值） |
@@ -128,6 +129,29 @@ gVisor（`/usr/local/bin/runsc*` + daemon.json runtimes）按需一并清。
 
 ## 迁移记录（2026-11-06 cw → r730a02）
 
-见提交历史中本次迁移的 README 更新与 selfhosting-anything `ops-audit.md` 2026-11-06 段：
-镜像经交换机直连路径搬运（Tailscale 子网路由劫持 LAN 路由的坑与 /32 修法在审计里），
-env/token 随文件平移，模板在新 gateway 重注册，域名切 r730a02。
+**终态**：控制面（gateway + fleet registry + node-1）在 r730a02；cw 降级为第二 node（`--node-id cw`，
+门面 :18478 → daemon 3676；等 clawsgo 消费方切端点后执行 `/tmp/cw-node-convert.sh`）；域名
+dormice.tun 不变，唯一入口 r730a02:18477。
+
+**关键步骤**（细节见 selfhosting-anything ops-audit.md 2026-11-06 段）：
+
+1. **预置**：gVisor 二进制 cw 内网拷贝（sha512 对拍 install.sh 常量）；base 镜像平移；daemon.json
+   合并（保留 .45 原 mirrors + 新增 runsc/icc/live-restore/log-opts，原文件备份）——**live-restore 先于
+   installer 落位**，此后 docker 重启不再杀容器。
+2. **安装**：install.sh 版本钉死 771dc1c 本地上传（不赌 ghfast）；预写 gateway.env 的
+   DORMICE_BASE_IMAGE 触发 `[skip] exists`（防 aliyun 慢速重 build，实测生效）；`--registry-addr
+   100.64.0.45:5000`（修掉 cw 时代 registry 绑 LAN IP 的遗留）。首跑因 env 半成品 token 不一致中止
+   （设计内），token 平移后重跑即绿。
+3. **token/端点**：token 从 cw env 经 ssh 管道直写 .45（零落盘零回显），消费方只改端点 IP。
+4. **模板迁移**：大模板镜像经「一次性 registry 容器（cw 127.0.0.1:5001）+ socat 转发
+   （192.168.3.30:5002）」分发——**绕开 docker save 对 97GB/31 层大镜像的可复现 futex 死锁**
+   （cw Docker 27.4.1 实证：28 分钟读 21KB；小镜像正常）。push 底座层跨仓库自动去重
+   （acp 镜像仅传 1 个 npm 层）。落地后 `registerTemplate` + E2E 探针（acquire→exec 双 bin→destroy）。
+5. **网络坑（fleet 通用）**：两机同交换机（ARP 直达）但 Tailscale table 52 学到 192.168.3.0/24
+   子网路由，把 LAN 流量劫进隧道形成非对称黑洞——双侧 `ip route replace <对端LAN IP> dev eno1
+   src <本机LAN IP> table 52`（/32 压过 /24，重启失效需重加）后恢复 0.23ms 千兆线速。管理面走
+   r730 跳板（headscale ACL 限源，非 ufw）。
+
+**遗留**：cw 侧 /32 补丁路由重启失效；.45 daemon.json 的临时 insecure-registries 待下次 docker
+restart 前移除；旧 fleet 账本归档于 cw `/var/lib/dormice.legacy-20261106`（含旧 clawsgo 沙箱盘，
+回滚窗口后删）。
