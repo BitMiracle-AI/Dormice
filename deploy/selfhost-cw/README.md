@@ -129,8 +129,8 @@ gVisor（`/usr/local/bin/runsc*` + daemon.json runtimes）按需一并清。
 
 ## 迁移记录（2026-11-06 cw → r730a02）
 
-**终态**：控制面（gateway + fleet registry + node-1）在 r730a02；cw 降级为第二 node（`--node-id cw`，
-门面 :18478 → daemon 3676；等 clawsgo 消费方切端点后执行 `/tmp/cw-node-convert.sh`）；域名
+**终态**：控制面（gateway + fleet registry + node-1）在 r730a02；cw 已降级为第二 node ✅（`--node-id cw`，
+门面 :18478 → daemon 3676，2026-11-06 17:08 入网，双节点调度实测通过）；域名
 dormice.tun 不变，唯一入口 r730a02:18477。
 
 **关键步骤**（细节见 selfhosting-anything ops-audit.md 2026-11-06 段）：
@@ -153,5 +153,10 @@ dormice.tun 不变，唯一入口 r730a02:18477。
    r730 跳板（headscale ACL 限源，非 ufw）。
 
 **遗留**：cw 侧 /32 补丁路由重启失效；.45 daemon.json 的临时 insecure-registries 待下次 docker
-restart 前移除；旧 fleet 账本归档于 cw `/var/lib/dormice.legacy-20261106`（含旧 clawsgo 沙箱盘，
-回滚窗口后删）。
+restart 前移除；旧 fleet 账本归档于 cw `/var/lib/dormice.legacy-20261106`（实测仅 1.7G，回滚窗口后
+删）；cw Caddyfile 的 :18477 旧门面块待择期删除（目标进程已停，无害）。
+
+**节点化两坑**：①gateway 机转 node 的官方路径 = 先 stop+disable 旧 gateway/registry + 旧 env 挪开
+（installer 会拒绝在原 gateway 机上跑 --role node）；②daemon 防孤儿安全检查——空账本撞现存沙箱
+容器拒启，需按 `docker ps -a --filter label=dormice.sandbox` 精确移除旧容器；Paused gVisor 容器
+rm -f 可能报 no exit event/zombie，处理后再删。
