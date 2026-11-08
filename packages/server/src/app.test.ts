@@ -607,6 +607,45 @@ describe('POST /execCommand', () => {
     expect(res.json().message).toMatch(/no sandbox named/);
   });
 
+  // 2026-11-06 a fleet acceptance run reported a 128-char base64 argument
+  // landing in the sandbox as an unknown 10-char string (issue #1). The
+  // daemon-side chain (route → schema → executor) must be a courier: what
+  // the caller sent is what the executor receives, byte for byte — no
+  // length threshold, no character rewriting, no truncation. These shapes
+  // cover the report's suspects: exact 128, real-document base64 with the
+  // full alphabet (+ / =), and = + / as infix characters, not just tails.
+  class RecordingExecutor extends FakeExecutor {
+    readonly commands: string[] = [];
+    override async exec(
+      sandboxId: string,
+      opts: Parameters<FakeExecutor['exec']>[1],
+    ): Promise<Awaited<ReturnType<FakeExecutor['exec']>>> {
+      this.commands.push(opts.command);
+      return super.exec(sandboxId, opts);
+    }
+  }
+
+  it('hands the command to the executor byte-for-byte — long, base64, exact 128 (issue #1 regression)', async () => {
+    const executor = new RecordingExecutor();
+    const { app } = testApp(executor);
+    await acquire(app, { name: 'alice' });
+    const shapes = [
+      'A'.repeat(128),
+      // A full base64 alphabet exercise: upper, lower, digits, + / =.
+      'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0NTY3ODkrLz0=',
+      'AB=CD' + 'A'.repeat(118) + '=DE', // = as infix, not a tail
+      'AB+CD' + 'A'.repeat(118) + '+DE', // + as infix
+      'AB/CD' + 'A'.repeat(118) + '/DE', // / as infix
+      'A'.repeat(240), // the report's other observed length
+    ];
+    for (const command of shapes) {
+      const res = await rpc(app, '/execCommand', { name: 'alice', command });
+      expect(res.statusCode).toBe(200);
+      expect(executor.commands.at(-1)).toBe(command);
+    }
+    expect(executor.commands).toHaveLength(shapes.length);
+  });
+
   it('wakes a frozen sandbox before running the command', async () => {
     const { app, db, executor, locks } = testApp();
     const created = (await acquire(app, { name: 'alice' })).json();
