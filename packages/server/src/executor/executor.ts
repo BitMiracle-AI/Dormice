@@ -246,6 +246,15 @@ export class PermissionDeniedError extends Error {}
 export class DiskFullError extends Error {}
 
 /**
+ * A template image could not be pulled at a cold wake: the registry
+ * refused it (a gate, a missing tag) or never answered. Only the real
+ * executor produces it — the fake has no registry. Routes map it to a
+ * 502 naming the source, so a stale template's failure reads as upstream
+ * trouble, never as the caller's mistake.
+ */
+export class ImagePullError extends Error {}
+
+/**
  * The per-sandbox resource knobs — runtime settings, so a live view: read
  * at each birth (a disk's at provisioning, a container's at launch) so a
  * console edit applies to the next birth without a restart. Both executors

@@ -1,9 +1,11 @@
 import {
   listTemplatesResponseSchema,
+  namesRegistry,
   registerTemplateRequestSchema,
   registerTemplateResponseSchema,
   removeTemplateRequestSchema,
   removeTemplateResponseSchema,
+  templatePullCheckResponseSchema,
   templateUsersResponseSchema,
 } from '@dormice/shared';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -17,6 +19,14 @@ import {
 } from '../db/templates';
 import type { Fleet } from '../fleet';
 import { RETRY_AFTER_SECONDS } from '../raw';
+
+/**
+ * The registration pre-check's deadline. A node's own probe runs two
+ * hops at most under 8 seconds; the ask of every node runs in parallel,
+ * so fifteen here outlasts any honest probe without hanging the caller
+ * on a node that has gone quiet.
+ */
+const PULL_CHECK_TIMEOUT_MS = 15_000;
 
 export interface TemplateRoutesOptions {
   db: Db;
@@ -34,6 +44,23 @@ export interface TemplateRoutesOptions {
  * arrive later, and a node whose Docker lacks it fails the create with
  * Docker's own honest error, as the daemon always has.
  *
+ * One exception, asked at registration because it cannot answer later:
+ * an image that names its own registry (Docker's rule — a host as the
+ * first path component) is pulled *without* the fleet credential, so a
+ * private gate or a dead endpoint would turn every cold wake of every
+ * sandbox from it into a bare upstream error. For that shape, and only
+ * that shape, every node is asked whether the image would pull
+ * (templatePullCheck — a registry manifest read, no pull), and a
+ * registry that answered no — refused or unreachable, as judged on a
+ * node — refuses the registration with a 422 that names the way out: a
+ * bare reference under the fleet registry, or a registry pullable
+ * without credentials (the gate itself stays closed; adding fleet
+ * credentials to foreign pulls is a fleet-owner decision, not a
+ * registration error message's to suggest). A node that does not answer
+ * is not a verdict: registration stays config (late arrival included),
+ * the silent nodes are logged, and the cold wake's own error — a 502
+ * since the pull failure became an ImagePullError — covers the residue.
+ *
  * Removal is the one verb that needs the nodes: a template deleted under
  * a sandbox would wake it onto a dangling name, and the sandboxes live on
  * the nodes' ledgers. So every node is asked (templateUsers, two seconds,
@@ -49,10 +76,47 @@ export const templateRoutes: FastifyPluginAsyncZod<
     {
       schema: {
         body: registerTemplateRequestSchema,
-        response: { 200: registerTemplateResponseSchema },
+        response: {
+          200: registerTemplateResponseSchema,
+          422: z.object({ message: z.string() }),
+        },
       },
     },
-    async (request) => {
+    async (request, reply) => {
+      const { name, image } = request.body;
+      if (namesRegistry(image)) {
+        const answers = await Promise.all(
+          fleet.all().map(async (node) => ({
+            node,
+            asked: await ask(
+              node,
+              'templatePullCheck',
+              { image },
+              templatePullCheckResponseSchema,
+              { timeoutMs: PULL_CHECK_TIMEOUT_MS },
+            ),
+          })),
+        );
+        const bad = answers.flatMap(({ node, asked }) =>
+          asked.kind === 'answer' && asked.value.verdict !== 'ok'
+            ? [
+                `${node.id}: ${asked.value.verdict}${asked.value.why ? ` (${asked.value.why})` : ''}`,
+              ]
+            : [],
+        );
+        if (bad.length > 0) {
+          return reply.code(422).send({
+            message: `template '${name}' would not pull as registered — '${image}' names its own registry, and ${bad.join('; ')} — register it under a bare reference served by the fleet registry instead, or make the registry pullable without credentials; the registry's auth gate itself stays closed`,
+          });
+        }
+        const silent = answers.filter(({ asked }) => asked.kind === 'silent');
+        if (silent.length > 0) {
+          request.log.info(
+            { template: name, nodes: silent.map(({ node }) => node.id) },
+            'template pull pre-check skipped silent nodes; their cold wakes meet the registry themselves (a 502 if it refuses)',
+          );
+        }
+      }
       const template = registerTemplate(db, request.body);
       request.log.info(
         { template: template.name, image: template.image },
