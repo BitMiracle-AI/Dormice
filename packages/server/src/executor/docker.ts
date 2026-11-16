@@ -18,6 +18,7 @@ import {
   EXEC_END_GRACE_SECONDS,
   EXEC_OUTPUT_LIMIT_BYTES,
   FILE_SIZE_LIMIT_BYTES,
+  namesRegistry,
   ROOTFS_LIMIT_GB,
   resolveSandboxPath,
 } from '@dormice/shared';
@@ -81,6 +82,7 @@ import {
   FileNotFoundError,
   FileTooLargeError,
   type FileToWrite,
+  ImagePullError,
   type ImportDiskOptions,
   NotADirectoryError,
   NotAFileError,
@@ -174,18 +176,12 @@ export function rootfsBytesOf(annotation: string | undefined): number | null {
 }
 
 /**
- * Whether an image reference names its registry — Docker's own rule: the
- * first path component is a host when it contains a dot or a colon, or is
- * `localhost`. `docker.io/library/python:3.12` and `ghcr.io/x/y` do; the
- * fleet's own `dormice-base:20260831` and `clawsgo_20260808_base:20260907`
- * do not (a bare reference; its colon is the tag's).
+ * Whether an image reference names its registry lives in @dormice/shared
+ * now: the gateway's registration pre-check must split references exactly
+ * as the pull does (bare under the fleet credential, registry-naming
+ * without). Re-exported for the executor's own callers and tests.
  */
-export function namesRegistry(image: string): boolean {
-  const slash = image.indexOf('/');
-  if (slash === -1) return false;
-  const first = image.slice(0, slash);
-  return first.includes('.') || first.includes(':') || first === 'localhost';
-}
+export { namesRegistry };
 
 /**
  * Messages for the structured permission refusal (exit PERMISSION_DENIED_EXIT).
@@ -414,7 +410,7 @@ export class DockerExecutor implements Executor {
     const registry = this.opts.registry.address();
     const fromFleet = !namesRegistry(image);
     if (fromFleet && registry === null) {
-      throw new Error(
+      throw new ImagePullError(
         `image ${image} is not on this host and the fleet has no registry — build or docker pull it under that name on this host, or run the fleet registry (install.sh runs one beside the gateway) and push it there`,
       );
     }
@@ -449,7 +445,7 @@ export class DockerExecutor implements Executor {
       );
     } catch (err) {
       const why = err instanceof Error ? err.message : String(err);
-      throw new Error(
+      throw new ImagePullError(
         fromFleet
           ? `image ${image} is not on this host, and pulling ${source} from the fleet registry failed: ${why} — push it from a machine that has it: docker login ${registry} -u dormice (the password is the fleet token), then docker tag ${image} ${source} && docker push ${source}`
           : `image ${image} is not on this host, and pulling it failed: ${why}`,

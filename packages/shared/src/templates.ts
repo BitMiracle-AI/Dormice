@@ -113,3 +113,67 @@ export const templateUsersResponseSchema = z.object({
 });
 
 export type TemplateUsersResponse = z.infer<typeof templateUsersResponseSchema>;
+
+/**
+ * Whether an image reference names its registry — Docker's own rule: the
+ * first path component is a host when it contains a dot or a colon, or is
+ * `localhost`. `docker.io/library/python:3.12` and `ghcr.io/x/y` do; a
+ * bare reference (`dormice-base:20260831`, the fleet's own shape) does not
+ * — its colon is the tag's.
+ *
+ * Shared because the two sides of the fleet must split references the same
+ * way: the node pulls a bare reference under the fleet credential but a
+ * registry-naming one as written, without credentials — and the gateway
+ * pre-checks exactly the second shape at registration time, because that
+ * is the shape whose failure mode (a registry auth gate, a dead endpoint)
+ * turns every cold wake into a bare error instead of a refused
+ * registration.
+ */
+export function namesRegistry(image: string): boolean {
+  const slash = image.indexOf('/');
+  if (slash === -1) return false;
+  const first = image.slice(0, slash);
+  return first.includes('.') || first.includes(':') || first === 'localhost';
+}
+
+/**
+ * templatePullCheck({ image }) — "would this image actually pull from
+ * here, the way a cold wake would pull it?" The gateway asks it of every
+ * node before accepting a template whose image names its own registry.
+ * The node does not pull: it reads the registry the way the pull's first
+ * hop does — a v2 manifest HEAD with no credentials, following the
+ * anonymous token dance one step when the registry challenges (public
+ * registries like docker.io answer a bare HEAD with 401 but hand an
+ * anonymous pull token freely; a private gate hands one that does not
+ * help). The answer is a verdict:
+ *
+ * - `ok` — reachable and answerable; nothing deterministic stands between
+ *   a cold wake and its pull.
+ * - `refused` — the registry answered, and the answer was no: the
+ *   manifest is not there, or the gate holds without credentials.
+ * - `unreachable` — no answer at all: DNS, a refused connection, a
+ *   timeout. What this node cannot reach, its Docker could not either.
+ *
+ * Deliberately absent: a verdict for a certificate the node's own TLS
+ * stack does not trust. Docker pulls under the daemon's trust (an
+ * installed CA, an insecure-registries entry), which a probe cannot see;
+ * judging it would block pulls that work. The pull's own failure, if it
+ * comes, is the cold wake's 502, never a blocked registration.
+ */
+export const templatePullCheckRequestSchema = z.object({
+  image: z.string().min(1),
+});
+
+export type TemplatePullCheckRequest = z.infer<
+  typeof templatePullCheckRequestSchema
+>;
+
+export const templatePullCheckResponseSchema = z.object({
+  verdict: z.enum(['ok', 'refused', 'unreachable']),
+  /** The registry's word or the transport's, for the refusal message. */
+  why: z.string().optional(),
+});
+
+export type TemplatePullCheckResponse = z.infer<
+  typeof templatePullCheckResponseSchema
+>;

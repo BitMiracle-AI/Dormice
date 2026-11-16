@@ -71,6 +71,7 @@ import {
   type Executor,
   FileNotFoundError,
   FileTooLargeError,
+  ImagePullError,
   NotAFileError,
   PermissionDeniedError,
 } from '../executor/executor';
@@ -300,6 +301,7 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
         response: {
           200: acquireResponseSchema,
           400: z.object({ message: z.string() }),
+          502: z.object({ message: z.string() }),
         },
       },
     },
@@ -345,15 +347,26 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
         });
       }
 
-      const outcome = await locks.run(name, () =>
-        findOrCreate(
-          name,
-          policy,
-          template ?? null,
-          serializeMetadata(metadata),
-          spec,
-        ),
-      );
+      const outcome = await locks.run(name, async () => {
+        try {
+          return await findOrCreate(
+            name,
+            policy,
+            template ?? null,
+            serializeMetadata(metadata),
+            spec,
+          );
+        } catch (error) {
+          // A template whose registry will not serve it fails the create,
+          // not the caller: 502, upstream, naming the source. The wake
+          // path lands in the same catch — a cold sandbox of a stale
+          // template cannot be woken either.
+          if (error instanceof ImagePullError) {
+            throw httpError(502, error.message);
+          }
+          throw error;
+        }
+      });
       if (outcome.status === 'restoring') {
         return {
           status: 'restoring' as const,

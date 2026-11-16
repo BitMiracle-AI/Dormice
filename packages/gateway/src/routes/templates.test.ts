@@ -9,20 +9,43 @@ const authed = { authorization: `Bearer ${TEST_TOKEN}` };
  * A fleet whose nodes answer templateUsers from a script: which names
  * each node reports for a template, or silence. The route is about the
  * decision, not the transport (ask.ts httpAsk is the transport, and
- * app.test.ts exercises it over sockets).
+ * app.test.ts exercises it over sockets). `pulls` scripts the pull
+ * pre-check's answers the same way; `askedPulls` records which nodes
+ * were asked it, so a test can prove a bare reference asked nobody.
  */
-function templatesGateway(users: Record<string, string[] | 'silent'>) {
+function templatesGateway(
+  users: Record<string, string[] | 'silent'>,
+  pulls?: Record<
+    string,
+    'silent' | { verdict: 'ok' | 'refused' | 'unreachable'; why?: string }
+  >,
+) {
+  const askedPulls: string[] = [];
   const askVerb: AskVerb = async (node, verb, _body, schema) => {
-    if (verb !== 'templateUsers') throw new Error(`unexpected verb ${verb}`);
-    const answer = users[node.id];
-    if (answer === undefined || answer === 'silent') {
-      return { kind: 'silent', why: 'ECONNREFUSED' };
+    if (verb === 'templateUsers') {
+      const answer = users[node.id];
+      if (answer === undefined || answer === 'silent') {
+        return { kind: 'silent', why: 'ECONNREFUSED' };
+      }
+      return {
+        kind: 'answer',
+        value: schema.parse({ sandboxNames: answer }),
+        headers: new Headers(),
+      };
     }
-    return {
-      kind: 'answer',
-      value: schema.parse({ sandboxNames: answer }),
-      headers: new Headers(),
-    };
+    if (verb === 'templatePullCheck') {
+      askedPulls.push(node.id);
+      const answer = pulls?.[node.id];
+      if (answer === undefined || answer === 'silent') {
+        return { kind: 'silent', why: 'ECONNREFUSED' };
+      }
+      return {
+        kind: 'answer',
+        value: schema.parse(answer),
+        headers: new Headers(),
+      };
+    }
+    throw new Error(`unexpected verb ${verb}`);
   };
   const { app, db, fleet } = testGateway({}, { askVerb });
   let host = 1;
@@ -30,7 +53,7 @@ function templatesGateway(users: Record<string, string[] | 'silent'>) {
     const outcome = fleet.checkIn(checkInOf(id, `http://10.0.0.${host++}:80`));
     if ('refused' in outcome) throw new Error(outcome.refused);
   }
-  return { app, db };
+  return { app, db, askedPulls };
 }
 
 type App = ReturnType<typeof templatesGateway>['app'];
@@ -158,5 +181,95 @@ describe('templates on the gateway', () => {
     expect((await rpc(app, '/removeTemplate', { name: 'py' })).json()).toEqual({
       removed: true,
     });
+  });
+});
+
+describe('registerTemplate pre-checks a registry-naming image', () => {
+  const REGISTRY_IMAGE = 'registry.example:5000/acme/svg:1';
+
+  it('a bare reference is registration as it always was — no node is asked', async () => {
+    const { app, askedPulls } = templatesGateway(
+      { b: [] },
+      { b: { verdict: 'refused', why: 'would refuse everything' } },
+    );
+    const res = await rpc(app, '/registerTemplate', {
+      name: 'py',
+      image: 'img-a',
+    });
+    expect(res.statusCode).toBe(200);
+    expect(askedPulls).toEqual([]);
+  });
+
+  it('every node answers ok: registered, the config version counts up', async () => {
+    const { app, db } = templatesGateway(
+      { b: [], c: [] },
+      { b: { verdict: 'ok' }, c: { verdict: 'ok' } },
+    );
+    const version = readConfigVersion(db);
+    const res = await rpc(app, '/registerTemplate', {
+      name: 'py',
+      image: REGISTRY_IMAGE,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().template).toMatchObject({
+      name: 'py',
+      image: REGISTRY_IMAGE,
+    });
+    expect(readConfigVersion(db)).toBe(version + 1);
+  });
+
+  it('a node whose registry refuses refuses the registration: 422 naming node and verdict, pointing at the fleet registry — the gate stays closed', async () => {
+    const { app, db } = templatesGateway(
+      { b: [], c: [] },
+      {
+        b: {
+          verdict: 'refused',
+          why: 'the registry demands credentials (HTTP 401, and its token endpoint answered 401)',
+        },
+        c: { verdict: 'ok' },
+      },
+    );
+    const version = readConfigVersion(db);
+    const res = await rpc(app, '/registerTemplate', {
+      name: 'py',
+      image: REGISTRY_IMAGE,
+    });
+    expect(res.statusCode).toBe(422);
+    const { message } = res.json();
+    expect(message).toContain('b: refused');
+    expect(message).toContain('HTTP 401');
+    expect(message).toContain('fleet registry');
+    expect(message).toContain('auth gate itself stays closed');
+    expect(readConfigVersion(db)).toBe(version); // refused registrations write nothing
+  });
+
+  it('unreachable is a verdict too: 422, for what this node cannot reach its Docker cannot either', async () => {
+    const { app } = templatesGateway(
+      { b: [], c: [] },
+      {
+        b: { verdict: 'ok' },
+        c: { verdict: 'unreachable', why: 'ECONNREFUSED' },
+      },
+    );
+    const res = await rpc(app, '/registerTemplate', {
+      name: 'py',
+      image: REGISTRY_IMAGE,
+    });
+    expect(res.statusCode).toBe(422);
+    expect(res.json().message).toContain('c: unreachable');
+  });
+
+  it('a silent node is not a verdict: the registration proceeds past it', async () => {
+    const { app, db } = templatesGateway(
+      { b: [], c: [] },
+      { b: { verdict: 'ok' }, c: 'silent' },
+    );
+    const res = await rpc(app, '/registerTemplate', {
+      name: 'py',
+      image: REGISTRY_IMAGE,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().template).toMatchObject({ name: 'py' });
+    expect(readConfigVersion(db)).toBe(2);
   });
 });

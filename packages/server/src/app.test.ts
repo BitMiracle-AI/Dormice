@@ -18,6 +18,7 @@ import { objectKey } from './archive/store';
 import { loadConfig } from './config';
 import { migrateDb, openDb } from './db/db';
 import { createSandbox, findById, transition } from './db/ledger';
+import { ImagePullError } from './executor/executor';
 import { FakeExecutor } from './executor/fake';
 import { KeyedQueue } from './keyed-queue';
 import { ARCHIVE_DEFAULT_SECONDS } from './policy';
@@ -1628,6 +1629,36 @@ describe('templates on the node: the copy at work', () => {
     // A template-less acquire stays on the base image, template null.
     const plain = (await acquire(app, { name: 'bob' })).json().sandbox;
     expect(plain.template).toBeNull();
+  });
+
+  it('a registry that will not serve the template fails the create as a 502 naming the source — upstream, not the caller', async () => {
+    class PullFailingExecutor extends FakeExecutor {
+      override async create(): Promise<void> {
+        throw new ImagePullError(
+          'image img-a is not on this host, and pulling it failed: denied',
+        );
+      }
+    }
+    const { app } = testApp(new PullFailingExecutor(), {
+      templates: [{ name: 'py', image: 'img-a' }],
+    });
+    const res = await acquire(app, { name: 'alice', template: 'py' });
+    expect(res.statusCode).toBe(502);
+    expect(res.json().message).toContain('img-a');
+    expect(res.json().message).toContain('denied');
+    // Nothing was written: the next acquire retries from a clean slate.
+    expect(await rpc(app, '/listSandboxes', {}).then((r) => r.json())).toEqual({
+      sandboxes: [],
+    });
+  });
+
+  it('templatePullCheck answers a bare reference without touching any registry', async () => {
+    const { app } = testApp();
+    const res = await rpc(app, '/templatePullCheck', {
+      image: 'dormice-base:20260831',
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ verdict: 'ok' });
   });
 
   it('rejects an unknown template with 400, on the wake path too', async () => {

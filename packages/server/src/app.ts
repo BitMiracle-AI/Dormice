@@ -31,6 +31,7 @@ import { envdTokenRoutes } from './routes/envd-token';
 import { hostRoutes } from './routes/host';
 import { lookupRoutes } from './routes/lookup';
 import { sandboxRoutes } from './routes/sandboxes';
+import { templatePullCheckRoutes } from './routes/template-pull-check';
 import { templateUsersRoutes } from './routes/template-users';
 import { upgradeRoutes } from './routes/upgrade';
 import { createSandboxProxy } from './sandbox-proxy';
@@ -293,6 +294,7 @@ export function buildApp({
     });
     await api.register(lookupRoutes, { db, locks, envdSigningSecret });
     await api.register(templateUsersRoutes, { db });
+    await api.register(templatePullCheckRoutes, {});
     await api.register(hostRoutes, { config, db, executor });
     await api.register(upgradeRoutes, { updater });
     await api.register(envdTokenRoutes, { envdSigningSecret });
