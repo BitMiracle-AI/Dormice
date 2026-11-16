@@ -182,16 +182,24 @@ describe('probeRegistryManifest', () => {
     expect(verdict.why).toContain('503');
   });
 
-  it('a token endpoint that fails or offers nothing is refused, not unreachable', async () => {
-    for (const body of [null, {}]) {
+  it('a token endpoint that fails, offers nothing, or answers non-JSON is refused, not unreachable', async () => {
+    for (const mode of ['500', 'empty-object', 'null-body', 'html']) {
       let realm = '';
       const { server, url } = await served((req, res) => {
         if (req.url?.startsWith('/token')) {
-          if (body === null) {
+          if (mode === '500') {
             res.writeHead(500);
-          } else {
+          } else if (mode === 'empty-object') {
             res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(JSON.stringify(body));
+            res.end(JSON.stringify({}));
+          } else if (mode === 'null-body') {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end('null');
+          } else {
+            res.writeHead(200, { 'content-type': 'text/html' });
+            res.end(
+              '<html>a fallback page the gate never meant to serve</html>',
+            );
           }
           res.end();
           return;
@@ -209,6 +217,12 @@ describe('probeRegistryManifest', () => {
       );
       expect(verdict.verdict).toBe('refused');
       expect(verdict.why).toContain('token endpoint');
+      if (mode === 'html') {
+        expect(verdict.why).toContain('not a token grant');
+      }
+      if (mode === 'null-body') {
+        expect(verdict.why).toContain('offered none');
+      }
     }
   });
 

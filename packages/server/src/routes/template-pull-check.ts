@@ -136,10 +136,26 @@ export async function probeRegistryManifest(
         why: `the registry demands credentials (HTTP ${first.status}, and its token endpoint answered ${tokenRes.status})`,
       };
     }
-    const { token, access_token: accessToken } = (await tokenRes.json()) as {
-      token?: string;
-      access_token?: string;
-    };
+    // A 200 that is not a token grant (a fallback page, an HTML wall) is
+    // the registry's own gate misbehaving — refused, not unreachable: the
+    // endpoint answered, so sending an operator to check the network
+    // would be the wrong page of the runbook.
+    let granted: { token?: string; access_token?: string };
+    try {
+      granted = (await tokenRes.json()) as {
+        token?: string;
+        access_token?: string;
+      };
+    } catch {
+      return {
+        verdict: 'refused',
+        why: `the registry demands credentials (HTTP ${first.status}, and its token endpoint answered ${tokenRes.status} with something that is not a token grant)`,
+      };
+    }
+    // `?? {}` — a literal `null` body is valid JSON that parses without
+    // throwing; destructuring it would throw into the transport catch and
+    // misread the gate as unreachable. Folded into the offered-none branch.
+    const { token, access_token: accessToken } = granted ?? {};
     const bearer = token ?? accessToken;
     if (bearer === undefined) {
       return {
