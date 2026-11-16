@@ -42,6 +42,7 @@ const CONNECT_STATUS: Record<string, number> = {
   unauthenticated: 401,
   not_found: 404,
   already_exists: 409,
+  permission_denied: 403,
   resource_exhausted: 429,
   internal: 500,
   unimplemented: 501,

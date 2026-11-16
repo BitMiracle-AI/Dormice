@@ -26,6 +26,7 @@ export const NOT_A_FILE_EXIT = 45;
 export const TOO_LARGE_EXIT = 46;
 export const NOT_A_DIR_EXIT = 47;
 export const ALREADY_EXISTS_EXIT = 48;
+export const PERMISSION_DENIED_EXIT = 49;
 
 /**
  * $1 = absolute path. Refuses a target that exists but is not a regular
@@ -37,6 +38,15 @@ export const ALREADY_EXISTS_EXIT = 48;
  */
 export const WRITE_FILE_SCRIPT = [
   `[ ! -e "$1" ] || [ -f "$1" ] || exit ${NOT_A_FILE_EXIT}`,
+  // Walk up to the nearest existing ancestor and demand write permission
+  // there — that is the directory mkdir -p will actually create into (or
+  // pass through). Root-level absolute paths (the caller's /svg/... land
+  // on /) fail here with a structured refusal instead of mkdir's bare
+  // "Permission denied"; a missing ancestor does not, since its nearest
+  // existing parent may well be writable (that is the whole point of -p).
+  'dir="$1"; while [ ! -d "$dir" ]; do dir="$(dirname -- "$dir")"; done',
+  `[ -w "$dir" ] || exit ${PERMISSION_DENIED_EXIT}`,
+  `[ ! -e "$1" ] || [ -w "$1" ] || exit ${PERMISSION_DENIED_EXIT}`,
   'mkdir -p -- "$(dirname -- "$1")" && exec cat > "$1"',
 ].join('\n');
 
@@ -44,6 +54,7 @@ export const WRITE_FILE_SCRIPT = [
 export const READ_FILE_SCRIPT = [
   `[ -e "$1" ] || exit ${NO_SUCH_FILE_EXIT}`,
   `[ -f "$1" ] || exit ${NOT_A_FILE_EXIT}`,
+  `[ -r "$1" ] || exit ${PERMISSION_DENIED_EXIT}`,
   'size=$(stat -c %s -- "$1") || exit 1',
   `[ "$size" -le "$2" ] || { echo "$size" >&2; exit ${TOO_LARGE_EXIT}; }`,
   'exec cat -- "$1"',
@@ -63,6 +74,7 @@ export const LIST_OUTPUT_LIMIT_BYTES = 8 * 1024 * 1024;
 export const READ_FILE_STREAM_SCRIPT = [
   `[ -e "$1" ] || exit ${NO_SUCH_FILE_EXIT}`,
   `[ -f "$1" ] || exit ${NOT_A_FILE_EXIT}`,
+  `[ -r "$1" ] || exit ${PERMISSION_DENIED_EXIT}`,
   'exec cat -- "$1"',
 ].join('\n');
 
@@ -75,6 +87,7 @@ export const READ_FILE_STREAM_SCRIPT = [
 export const READ_FILE_RANGE_SCRIPT = [
   `[ -e "$1" ] || exit ${NO_SUCH_FILE_EXIT}`,
   `[ -f "$1" ] || exit ${NOT_A_FILE_EXIT}`,
+  `[ -r "$1" ] || exit ${PERMISSION_DENIED_EXIT}`,
   'exec dd if="$1" iflag=skip_bytes,count_bytes skip="$2" count="$3" bs=65536 status=none',
 ].join('\n');
 

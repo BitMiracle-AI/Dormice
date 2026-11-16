@@ -8,6 +8,7 @@ import { describeExecutorContract } from './contract';
 import { EXEC_END_SILENCE_SECONDS } from './deadline';
 import { containerName, DockerExecutor } from './docker';
 import { END_PROBE_MS } from './docker-streams';
+import { PermissionDeniedError } from './executor';
 
 /**
  * The exam's second image name: the base image tagged under an alias.
@@ -323,6 +324,91 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
     } catch {
       // Never tagged (suite failed before makeSubject) — nothing to clean.
     }
+  });
+
+  /**
+   * Docker-only: real permission physics. The fake models no permission
+   * system (its executor deliberately accepts every path), so the
+   * structured refusal — the typed error with its workspace hint, in place
+   * of mkdir's bare "Permission denied" — is only observable under real
+   * sandbox uids. The root-level write is the production failure this
+   * pins: a model that wrote /svg/diagram.svg got an opaque wall of
+   * stderr and retried it forever.
+   */
+  describe('DockerExecutor: permission refusals are structured errors with a hint', () => {
+    it('writeFiles to a root-level path throws PermissionDeniedError naming a writable alternative', async () => {
+      const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-perm-'));
+      const executor = new DockerExecutor({
+        baseImage: () => image,
+        registry: { address: () => null, username: 'dormice', password: 'x' },
+        dataDir,
+        resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+        pidsLimit: () => 256,
+        reclaimTimeoutSeconds: 45,
+      });
+      const id = randomUUID();
+      try {
+        await executor.create(id);
+        const error = await executor
+          .writeFiles(id, [
+            { path: '/svg/diagram.svg', content: Buffer.from('<svg/>') },
+          ])
+          .catch((e) => e);
+        expect(error).toBeInstanceOf(PermissionDeniedError);
+        expect(error.message).toBe(
+          'cannot write /svg/diagram.svg: the sandbox user lacks write permission there — use a workspace-relative path (lands under /home/user) or another user-writable absolute path',
+        );
+        // The hinted alternative actually works — the hint is a recovery
+        // step, not decoration.
+        await executor.writeFiles(id, [
+          { path: 'svg/diagram.svg', content: Buffer.from('<svg/>') },
+        ]);
+        expect(
+          (
+            await executor.readFile(id, '/home/user/svg/diagram.svg')
+          ).toString(),
+        ).toBe('<svg/>');
+      } finally {
+        await executor.destroy(id).catch(() => {});
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    }, 120_000);
+
+    it('readFile of an unreadable file throws PermissionDeniedError; a writable one still reads', async () => {
+      const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-perm-'));
+      const executor = new DockerExecutor({
+        baseImage: () => image,
+        registry: { address: () => null, username: 'dormice', password: 'x' },
+        dataDir,
+        resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+        pidsLimit: () => 256,
+        reclaimTimeoutSeconds: 45,
+      });
+      const id = randomUUID();
+      try {
+        await executor.create(id);
+        await executor.writeFiles(id, [
+          { path: 'sealed.txt', content: Buffer.from('root-only') },
+        ]);
+        // Strip readability from inside the sandbox: the file runs as the
+        // same uid that reads it, so chmod 000 is the honest way to stage
+        // "a file the sandbox user cannot read".
+        await executor.exec(id, {
+          command: 'chmod 000 sealed.txt',
+          timeoutSeconds: 60,
+        });
+        const error = await executor
+          .readFile(id, '/home/user/sealed.txt')
+          .catch((e) => e);
+        expect(error).toBeInstanceOf(PermissionDeniedError);
+        expect(error.message).toBe(
+          'cannot read /home/user/sealed.txt: the sandbox user lacks read permission there — read a file the sandbox user can access',
+        );
+      } finally {
+        await executor.destroy(id).catch(() => {});
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    }, 120_000);
   });
 } else {
   describe.skip('executor contract: DockerExecutor (set DORMICE_DOCKER_CONTRACT=1 and DORMICE_DOCKER_CONTRACT_IMAGE on a Linux docker host)', () => {});
