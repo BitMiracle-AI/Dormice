@@ -45,6 +45,7 @@ import {
   NO_SUCH_FILE_EXIT,
   NOT_A_DIR_EXIT,
   NOT_A_FILE_EXIT,
+  PERMISSION_DENIED_EXIT,
   PTY_WRAPPER,
   parseInotifyLine,
   READ_FILE_RANGE_SCRIPT,
@@ -83,6 +84,7 @@ import {
   type ImportDiskOptions,
   NotADirectoryError,
   NotAFileError,
+  PermissionDeniedError,
   type PidsConvergence,
   type PtySize,
   type SandboxEntry,
@@ -183,6 +185,19 @@ export function namesRegistry(image: string): boolean {
   if (slash === -1) return false;
   const first = image.slice(0, slash);
   return first.includes('.') || first.includes(':') || first === 'localhost';
+}
+
+/**
+ * Messages for the structured permission refusal (exit PERMISSION_DENIED_EXIT).
+ * The hint is the point: a model told "Permission denied" retries the same
+ * root-level path forever — told where it can write, it recovers in one step.
+ */
+function cannotWriteMessage(path: string): string {
+  return `cannot write ${path}: the sandbox user lacks write permission there — use a workspace-relative path (lands under /home/user) or another user-writable absolute path`;
+}
+
+function cannotReadMessage(path: string): string {
+  return `cannot read ${path}: the sandbox user lacks read permission there — read a file the sandbox user can access`;
 }
 
 /**
@@ -1563,6 +1578,9 @@ export class DockerExecutor implements Executor {
       if (run.exitCode === NOT_A_FILE_EXIT) {
         throw new NotAFileError(`not a regular file: ${path}`);
       }
+      if (run.exitCode === PERMISSION_DENIED_EXIT) {
+        throw new PermissionDeniedError(cannotWriteMessage(path));
+      }
       if (run.exitCode !== 0) {
         throw new Error(
           `writing ${path} in ${sandboxId} failed (exit ${run.exitCode}): ${run.stderr.text().trim()}`,
@@ -1597,6 +1615,9 @@ export class DockerExecutor implements Executor {
     }
     if (run.exitCode === NOT_A_FILE_EXIT) {
       throw new NotAFileError(`not a regular file: ${resolved}`);
+    }
+    if (run.exitCode === PERMISSION_DENIED_EXIT) {
+      throw new PermissionDeniedError(cannotReadMessage(resolved));
     }
     if (run.exitCode === TOO_LARGE_EXIT) {
       const size = Number(run.stderr.text().trim());
@@ -1654,6 +1675,9 @@ export class DockerExecutor implements Executor {
     if (exitCode === NOT_A_FILE_EXIT) {
       throw new NotAFileError(`not a regular file: ${resolved}`);
     }
+    if (exitCode === PERMISSION_DENIED_EXIT) {
+      throw new PermissionDeniedError(cannotReadMessage(resolved));
+    }
     if (exitCode !== 0) {
       throw new Error(
         `reading ${resolved} in ${sandboxId} failed (exit ${exitCode}): ${stderr.text().trim()}`,
@@ -1679,6 +1703,9 @@ export class DockerExecutor implements Executor {
     });
     if (run.exitCode === NOT_A_FILE_EXIT) {
       throw new NotAFileError(`not a regular file: ${resolved}`);
+    }
+    if (run.exitCode === PERMISSION_DENIED_EXIT) {
+      throw new PermissionDeniedError(cannotWriteMessage(resolved));
     }
     if (run.exitCode !== 0) {
       const message = run.stderr.text().trim();

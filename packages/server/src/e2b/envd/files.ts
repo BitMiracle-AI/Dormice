@@ -7,6 +7,7 @@ import {
   DiskFullError,
   FileNotFoundError,
   NotAFileError,
+  PermissionDeniedError,
   type SandboxEntry,
 } from '../../executor/executor';
 import { EXPOSED_FILE_HEADERS, sendPreflight } from '../cors';
@@ -311,6 +312,9 @@ export async function serveFileDownload(
       reply.raw.destroy();
       return;
     }
+    if (error instanceof PermissionDeniedError) {
+      throw new E2bError(403, 'permission_denied', error.message);
+    }
     throw error;
   } finally {
     stopHeartbeat();
@@ -341,6 +345,9 @@ export async function serveFileUpload(
       } catch (error) {
         if (error instanceof NotAFileError) {
           throw new E2bError(400, 'invalid_argument', error.message);
+        }
+        if (error instanceof PermissionDeniedError) {
+          throw new E2bError(403, 'permission_denied', error.message);
         }
         if (error instanceof DiskFullError) {
           throw new E2bError(507, 'not_enough_space', error.message);

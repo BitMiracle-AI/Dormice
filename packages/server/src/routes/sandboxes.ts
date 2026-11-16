@@ -72,6 +72,7 @@ import {
   FileNotFoundError,
   FileTooLargeError,
   NotAFileError,
+  PermissionDeniedError,
 } from '../executor/executor';
 import { resolveBucketSeconds, resolveWindow } from '../history';
 import { httpError } from '../http-error';
@@ -595,6 +596,8 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     if (error instanceof FileNotFoundError) throw httpError(404, error.message);
     if (error instanceof NotAFileError) throw httpError(400, error.message);
     if (error instanceof FileTooLargeError) throw httpError(413, error.message);
+    if (error instanceof PermissionDeniedError)
+      throw httpError(403, error.message);
     throw error;
   }
 

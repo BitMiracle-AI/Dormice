@@ -231,12 +231,13 @@ export interface DiskUsage {
  * The file-op error taxonomy, shared by both executors down to the message
  * (the contract exam holds them to it) and mapped to HTTP statuses by the
  * routes: not found -> 404, not a regular file / not a directory -> 400,
- * too large -> 413, disk full -> 507.
+ * too large -> 413, disk full -> 507, permission denied -> 403.
  */
 export class FileNotFoundError extends Error {}
 export class NotAFileError extends Error {}
 export class NotADirectoryError extends Error {}
 export class FileTooLargeError extends Error {}
+export class PermissionDeniedError extends Error {}
 /**
  * The sandbox disk ran out of room mid-write. Only the real executor can
  * produce it (the fake's memory disk has no edge), so unlike the rest of the
