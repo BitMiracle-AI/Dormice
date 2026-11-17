@@ -105,6 +105,14 @@ const envSchema = z.object({
   /** Sandbox disk images and their mount points live here (docker executor only). */
   DORMICE_DATA_DIR: z.string().default('/var/lib/dormice'),
   /**
+   * The OCI runtime Docker launches sandboxes with. The default is what
+   * every gVisor host (and production) runs; a host without runsc — the
+   * box running the docker e2e — sets runc. The gVisor-only overlay
+   * annotation travels with the same births and is inert elsewhere, so
+   * nothing else has to switch.
+   */
+  DORMICE_DOCKER_RUNTIME: z.string().regex(/^\S+$/).default('runsc'),
+  /**
    * Comma-separated template names whose freshly provisioned disks get
    * seeded from the template image's /home/user before the first launch —
    * the docker named-volume copy-up, spelled by hand for loop-mounted

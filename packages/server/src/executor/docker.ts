@@ -152,6 +152,13 @@ export interface DockerExecutorOptions {
   pidsLimit: () => number;
   /** How long one memory.reclaim write may take before its subprocess is killed. */
   reclaimTimeoutSeconds: number;
+  /**
+   * The OCI runtime for container births. Optional because every caller
+   * wants the production default (runsc, a gVisor host) — only a host
+   * without runsc (the docker e2e box) passes runc. The gVisor overlay
+   * annotation is inert under other runtimes, so nothing else switches.
+   */
+  containerRuntime?: string;
   log?: (msg: string) => void;
 }
 
@@ -183,7 +190,8 @@ function withTimeout<T>(promise: Promise<T>, what: string): Promise<T> {
     promise,
     new Promise<never>((_, reject) => {
       timer = setTimeout(
-        () => reject(new Error(`${what} timed out after ${PREFILL_TIMEOUT_MS}ms`)),
+        () =>
+          reject(new Error(`${what} timed out after ${PREFILL_TIMEOUT_MS}ms`)),
         PREFILL_TIMEOUT_MS,
       );
     }),
@@ -895,7 +903,7 @@ export class DockerExecutor implements Executor {
   async prefillHomeFromImage(sandboxId: string, image: string): Promise<void> {
     const mnt = this.mountDir(sandboxId);
     const entries = await readdir(mnt);
-    if (!entries.every((name) => name === "lost+found")) {
+    if (!entries.every((name) => name === 'lost+found')) {
       this.log(`prefill skipped for ${sandboxId}: disk is not empty`);
       return;
     }
@@ -907,7 +915,7 @@ export class DockerExecutor implements Executor {
     const donor = await withTimeout(
       this.docker.createContainer({
         Image: image,
-        Labels: { "dormice.prefill-donor": sandboxId },
+        Labels: { 'dormice.prefill-donor': sandboxId },
       }),
       `prefill donor create for ${sandboxId}`,
     );
@@ -918,7 +926,7 @@ export class DockerExecutor implements Executor {
       // removed by the finally once docker lets go of the stream, and the
       // label marks it for manual cleanup until then).
       const archive = await withTimeout(
-        donor.getArchive({ path: "/home/user" }),
+        donor.getArchive({ path: '/home/user' }),
         `prefill archive read for ${sandboxId}`,
       );
       // The archive's top entry is user/, so strip it: HOME itself is the
@@ -926,10 +934,10 @@ export class DockerExecutor implements Executor {
       // Readable.from hands tar a proper Readable over the same bytes. tar
       // gets its own SIGKILL deadline — a wedged stream deadlocks a plain
       // tar on stdin, and back-pressure stops the docker side with it.
-      await execa("tar", ["-xpf", "-", "--strip-components=1", "-C", mnt], {
+      await execa('tar', ['-xpf', '-', '--strip-components=1', '-C', mnt], {
         input: Readable.from(archive),
         timeout: PREFILL_TIMEOUT_MS,
-        killSignal: "SIGKILL",
+        killSignal: 'SIGKILL',
       });
       this.log(
         `prefilled ${sandboxId} /home/user from ${image} in ${Math.round((Date.now() - started) / 1000)}s`,
@@ -2279,7 +2287,7 @@ export class DockerExecutor implements Executor {
       // the same decision is runsc's --allow-suid, registered by
       // install.sh — without it the sentry ignores SUID bits and sudo
       // stays dead no matter what this HostConfig says.
-      Runtime: 'runsc',
+      Runtime: this.opts.containerRuntime ?? 'runsc',
       Init: true,
       NanoCpus: Math.round((opts?.cpus ?? this.opts.resources().cpus) * 1e9),
       Memory: Math.round(

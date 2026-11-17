@@ -117,6 +117,7 @@ function buildExecutor(cfg: Config, log: (msg: string) => void): Executor {
       password: cfg.DORMICE_API_TOKEN,
     },
     dataDir: cfg.DORMICE_DATA_DIR,
+    containerRuntime: cfg.DORMICE_DOCKER_RUNTIME,
     resources,
     pidsLimit,
     reclaimTimeoutSeconds: cfg.DORMICE_RECLAIM_TIMEOUT_SECONDS,

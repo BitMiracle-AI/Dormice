@@ -142,6 +142,8 @@ async function bootDaemon(spec: DaemonSpec) {
     'DORMICE_BASE_IMAGE',
     'DORMICE_DATA_DIR',
     'DORMICE_HOME_PREFILL_TEMPLATES',
+    // A host without gVisor (this exam box) launches births with runc.
+    'DORMICE_DOCKER_RUNTIME',
   ]) {
     const value = process.env[name];
     if (value !== undefined) {
