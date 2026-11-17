@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import {
   DEFAULT_LIFECYCLE_POLICY,
   Dormice,
@@ -573,6 +576,72 @@ describe('native API over a real daemon', () => {
     expect(await viaDoor().removeTemplate('native-tpl-v2')).toEqual({
       removed: true,
     });
+
+  // The prefill seed is an acceleration, never a gate: any failure in it
+  // (here: an archive that does not exist, standing in for a wedged
+  // stream or a timeout) must fall back to a cold first install and leave
+  // the birth alive with a bare disk. Runs only in a docker e2e whose
+  // daemon was started with DORMICE_HOME_PREFILL_TEMPLATES naming the
+  // template this test registers (the list's first entry).
+  const prefillList = process.env.DORMICE_HOME_PREFILL_TEMPLATES;
+  it.runIf(
+    process.env.DORMICE_EXECUTOR === 'docker' && prefillList !== undefined,
+  )(
+    'a failed prefill falls back to a cold install: the birth survives, HOME stays bare',
+    async () => {
+      const base = process.env.DORMICE_BASE_IMAGE;
+      if (!base) throw new Error('docker e2e requires DORMICE_BASE_IMAGE');
+      const list = process.env.DORMICE_HOME_PREFILL_TEMPLATES;
+      if (!list) throw new Error('prefill e2e requires DORMICE_HOME_PREFILL_TEMPLATES');
+      const template = (list.split(',')[0] ?? '').trim();
+      if (!template) throw new Error('empty DORMICE_HOME_PREFILL_TEMPLATES');
+      // A sibling of the base image with /home/user removed — the archive
+      // read then answers 404, which fails the prefill after the disk was
+      // provisioned.
+      const nohome = 'dormice-e2e:prefill-nohome';
+      const ctx = mkdtempSync(path.join(tmpdir(), 'dormice-prefill-'));
+      writeFileSync(
+        path.join(ctx, 'Dockerfile'),
+        `FROM ${base}\nRUN rm -rf /home/user\n`,
+      );
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const build = spawn('docker', ['build', '-q', '-t', nohome, ctx], {
+            stdio: 'pipe',
+          });
+          build.on('exit', (code) =>
+            code === 0
+              ? resolve()
+              : reject(new Error(`docker build exited ${code}`)),
+          );
+          build.on('error', reject);
+        });
+        await registerTemplate(template, nohome);
+        const created = await client().acquireSandbox('prefill-fail-key', {
+          template,
+        });
+        expect(created.sandbox.template).toBe(template);
+        // The birth survived the failed seed. The fallback rebuilds an
+        // empty disk, so the image's own /home/user is gone and nothing
+        // of a half seed is there either.
+        const probe = await client().execCommand(
+          'prefill-fail-key',
+          'ls -A /home/user',
+        );
+        expect(probe.exitCode).not.toBe(0);
+        expect(probe.stderr).toMatch(/No such file/);
+        await client().destroySandbox('prefill-fail-key');
+        await viaDoor().removeTemplate(template);
+      } finally {
+        rmSync(ctx, { recursive: true, force: true });
+      }
+      await new Promise<void>((resolve) => {
+        const rmi = spawn('docker', ['rmi', nohome], { stdio: 'pipe' });
+        rmi.on('exit', () => resolve());
+        rmi.on('error', () => resolve());
+      });
+    },
+  );
   });
 
   it('API keys: the rolling-rotation story at the door — mint, work, park, revoke, the fleet token survives; a node knows only the fleet token', async () => {

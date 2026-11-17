@@ -169,6 +169,27 @@ export function containerName(sandboxId: string): string {
  */
 const OVERLAY_ANNOTATION = 'dev.gvisor.flag.overlay2';
 
+/** Prefill is bounded: a stuck archive stream or a wedged tar must not stall a birth (fork#148-style hangs live on these channels). */
+const PREFILL_TIMEOUT_MS = 60_000;
+
+/**
+ * Race a promise against a deadline. The loser keeps running in the
+ * background (its own cleanup applies); only the timer is retired here, so
+ * a settled race can never fire an unhandled rejection later.
+ */
+function withTimeout<T>(promise: Promise<T>, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`${what} timed out after ${PREFILL_TIMEOUT_MS}ms`)),
+        PREFILL_TIMEOUT_MS,
+      );
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 /** The cap a shell's overlay annotation names, bytes; null when it names none (a shell born before the cap). */
 export function rootfsBytesOf(annotation: string | undefined): number | null {
   const size = annotation?.match(/(?:^|,)size=(\d+)g(?:,|$)/);
@@ -476,10 +497,23 @@ export class DockerExecutor implements Executor {
     await this.ensureImage(opts?.image ?? this.opts.baseImage());
     await this.provisionDisk(sandboxId, opts?.diskGb);
     if (opts?.prefillHome) {
-      await this.prefillHomeFromImage(
-        sandboxId,
-        opts?.image ?? this.opts.baseImage(),
-      );
+      try {
+        await this.prefillHomeFromImage(
+          sandboxId,
+          opts?.image ?? this.opts.baseImage(),
+        );
+      } catch (err) {
+        // Prefill is an acceleration, never a gate: rebuild the empty disk
+        // and let the birth proceed — the first install just runs cold.
+        // A failure here is a provisioning problem on our side (the image
+        // reached ensureImage fine), so the birth itself stays alive.
+        this.log(
+          `prefill failed for ${sandboxId}, falling back to a cold first install: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        await this.provisionDisk(sandboxId, opts?.diskGb);
+      }
     }
     await this.launchContainer(sandboxId, opts);
   }
@@ -866,23 +900,45 @@ export class DockerExecutor implements Executor {
       return;
     }
     const started = Date.now();
-    const donor = await this.docker.createContainer({
-      Image: image,
-      Labels: { "dormice.prefill-donor": sandboxId },
-    });
+    // The donor is created, never started: it exists only so the archive
+    // API can read its rootfs, and carries a label so a crashed birth's
+    // leftovers stay identifiable. The create call itself is raced — a
+    // wedged dockerd answer must not stall the birth either.
+    const donor = await withTimeout(
+      this.docker.createContainer({
+        Image: image,
+        Labels: { "dormice.prefill-donor": sandboxId },
+      }),
+      `prefill donor create for ${sandboxId}`,
+    );
     try {
-      const archive = await donor.getArchive({ path: "/home/user" });
+      // Reading the archive runs the risk fork#148 exposed on exec
+      // channels: a stream that never answers. The race retires the wait;
+      // the archive read loses quietly in the background (its donor is
+      // removed by the finally once docker lets go of the stream, and the
+      // label marks it for manual cleanup until then).
+      const archive = await withTimeout(
+        donor.getArchive({ path: "/home/user" }),
+        `prefill archive read for ${sandboxId}`,
+      );
       // The archive's top entry is user/, so strip it: HOME itself is the
       // disk root. dockerode types the body as a bare NodeJS.ReadableStream;
-      // Readable.from hands tar a proper Readable over the same bytes.
+      // Readable.from hands tar a proper Readable over the same bytes. tar
+      // gets its own SIGKILL deadline — a wedged stream deadlocks a plain
+      // tar on stdin, and back-pressure stops the docker side with it.
       await execa("tar", ["-xpf", "-", "--strip-components=1", "-C", mnt], {
         input: Readable.from(archive),
+        timeout: PREFILL_TIMEOUT_MS,
+        killSignal: "SIGKILL",
       });
       this.log(
         `prefilled ${sandboxId} /home/user from ${image} in ${Math.round((Date.now() - started) / 1000)}s`,
       );
     } catch (err) {
-      await this.teardownDisk(sandboxId);
+      // A failed or timed-out prefill can leave half a HOME on the disk:
+      // tear it down and let create() rebuild it empty (cold-install
+      // fallback), never fail the birth over a seed.
+      await this.teardownDisk(sandboxId).catch(() => {});
       throw err;
     } finally {
       await this.docker
