@@ -576,6 +576,7 @@ describe('native API over a real daemon', () => {
     expect(await viaDoor().removeTemplate('native-tpl-v2')).toEqual({
       removed: true,
     });
+  });
 
   // The prefill seed is an acceleration, never a gate: any failure in it
   // (here: an archive that does not exist, standing in for a wedged
@@ -641,8 +642,10 @@ describe('native API over a real daemon', () => {
         rmi.on('error', () => resolve());
       });
     },
+    // A real docker birth (provision, cold install, health) rides along;
+    // the suite default is tuned for the native executor.
+    60_000,
   );
-  });
 
   it('API keys: the rolling-rotation story at the door — mint, work, park, revoke, the fleet token survives; a node knows only the fleet token', async () => {
     const { apiKey, token } = await viaDoor().createApiKey('rotation');
