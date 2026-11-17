@@ -61,6 +61,34 @@ describe('loadConfig executor knobs', () => {
   });
 });
 
+describe('the home prefill knob', () => {
+  it('defaults to no prefilled templates', () => {
+    expect(loadConfig(TOKEN).DORMICE_HOME_PREFILL_TEMPLATES).toEqual([]);
+  });
+
+  it('splits the comma-separated list and trims the names', () => {
+    expect(
+      loadConfig({
+        ...TOKEN,
+        DORMICE_HOME_PREFILL_TEMPLATES: ' clawsgo-acp , sci-desktop-acp,',
+      }).DORMICE_HOME_PREFILL_TEMPLATES,
+    ).toEqual(['clawsgo-acp', 'sci-desktop-acp']);
+  });
+});
+
+describe('the docker runtime knob', () => {
+  it('defaults to runsc — the production gVisor runtime', () => {
+    expect(loadConfig(TOKEN).DORMICE_DOCKER_RUNTIME).toBe('runsc');
+  });
+
+  it('accepts another OCI runtime for hosts without runsc', () => {
+    expect(
+      loadConfig({ ...TOKEN, DORMICE_DOCKER_RUNTIME: 'runc' })
+        .DORMICE_DOCKER_RUNTIME,
+    ).toBe('runc');
+  });
+});
+
 describe('the metrics sampler knobs', () => {
   it('defaults: 30s interval, 168h retention', () => {
     const config = loadConfig(TOKEN);

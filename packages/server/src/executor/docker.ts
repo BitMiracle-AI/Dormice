@@ -13,7 +13,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
-import { type Duplex, Transform, type Writable } from 'node:stream';
+import { type Duplex, Readable, Transform, type Writable } from 'node:stream';
 import {
   EXEC_END_GRACE_SECONDS,
   EXEC_OUTPUT_LIMIT_BYTES,
@@ -152,6 +152,13 @@ export interface DockerExecutorOptions {
   pidsLimit: () => number;
   /** How long one memory.reclaim write may take before its subprocess is killed. */
   reclaimTimeoutSeconds: number;
+  /**
+   * The OCI runtime for container births. Optional because every caller
+   * wants the production default (runsc, a gVisor host) — only a host
+   * without runsc (the docker e2e box) passes runc. The gVisor overlay
+   * annotation is inert under other runtimes, so nothing else switches.
+   */
+  containerRuntime?: string;
   log?: (msg: string) => void;
 }
 
@@ -168,6 +175,28 @@ export function containerName(sandboxId: string): string {
  * with `size` its cap (ROOTFS_LIMIT_GB).
  */
 const OVERLAY_ANNOTATION = 'dev.gvisor.flag.overlay2';
+
+/** Prefill is bounded: a stuck archive stream or a wedged tar must not stall a birth (fork#148-style hangs live on these channels). */
+const PREFILL_TIMEOUT_MS = 60_000;
+
+/**
+ * Race a promise against a deadline. The loser keeps running in the
+ * background (its own cleanup applies); only the timer is retired here, so
+ * a settled race can never fire an unhandled rejection later.
+ */
+function withTimeout<T>(promise: Promise<T>, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(new Error(`${what} timed out after ${PREFILL_TIMEOUT_MS}ms`)),
+        PREFILL_TIMEOUT_MS,
+      );
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 /** The cap a shell's overlay annotation names, bytes; null when it names none (a shell born before the cap). */
 export function rootfsBytesOf(annotation: string | undefined): number | null {
@@ -475,6 +504,25 @@ export class DockerExecutor implements Executor {
     // pull. A pull that fails then leaves nothing behind either.
     await this.ensureImage(opts?.image ?? this.opts.baseImage());
     await this.provisionDisk(sandboxId, opts?.diskGb);
+    if (opts?.prefillHome) {
+      try {
+        await this.prefillHomeFromImage(
+          sandboxId,
+          opts?.image ?? this.opts.baseImage(),
+        );
+      } catch (err) {
+        // Prefill is an acceleration, never a gate: rebuild the empty disk
+        // and let the birth proceed — the first install just runs cold.
+        // A failure here is a provisioning problem on our side (the image
+        // reached ensureImage fine), so the birth itself stays alive.
+        this.log(
+          `prefill failed for ${sandboxId}, falling back to a cold first install: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        await this.provisionDisk(sandboxId, opts?.diskGb);
+      }
+    }
     await this.launchContainer(sandboxId, opts);
   }
 
@@ -838,6 +886,73 @@ export class DockerExecutor implements Executor {
       // Leave no half-disk behind the verb's own failure.
       await this.teardownDisk(sandboxId);
       throw err;
+    }
+  }
+
+  /**
+   * Seed a freshly provisioned, still-empty disk from the image's
+   * /home/user — the docker named-volume first-mount copy-up, spelled by
+   * hand: the disk is a loop-mounted ext4 tree, not a volume, so nothing
+   * copies it for us. The donor is created, never started: it exists only
+   * so the archive API can read its rootfs, and carries a label so a
+   * crashed birth's leftovers stay identifiable. tar -p as root restores
+   * the recorded owners — uid-1000 files stay uid 1000, the same contract
+   * importDisk relies on. Any failure tears the half-filled disk down, so
+   * a birth retries on a clean slate instead of booting a partial HOME.
+   */
+  async prefillHomeFromImage(sandboxId: string, image: string): Promise<void> {
+    const mnt = this.mountDir(sandboxId);
+    const entries = await readdir(mnt);
+    if (!entries.every((name) => name === 'lost+found')) {
+      this.log(`prefill skipped for ${sandboxId}: disk is not empty`);
+      return;
+    }
+    const started = Date.now();
+    // The donor is created, never started: it exists only so the archive
+    // API can read its rootfs, and carries a label so a crashed birth's
+    // leftovers stay identifiable. The create call itself is raced — a
+    // wedged dockerd answer must not stall the birth either.
+    const donor = await withTimeout(
+      this.docker.createContainer({
+        Image: image,
+        Labels: { 'dormice.prefill-donor': sandboxId },
+      }),
+      `prefill donor create for ${sandboxId}`,
+    );
+    try {
+      // Reading the archive runs the risk fork#148 exposed on exec
+      // channels: a stream that never answers. The race retires the wait;
+      // the archive read loses quietly in the background (its donor is
+      // removed by the finally once docker lets go of the stream, and the
+      // label marks it for manual cleanup until then).
+      const archive = await withTimeout(
+        donor.getArchive({ path: '/home/user' }),
+        `prefill archive read for ${sandboxId}`,
+      );
+      // The archive's top entry is user/, so strip it: HOME itself is the
+      // disk root. dockerode types the body as a bare NodeJS.ReadableStream;
+      // Readable.from hands tar a proper Readable over the same bytes. tar
+      // gets its own SIGKILL deadline — a wedged stream deadlocks a plain
+      // tar on stdin, and back-pressure stops the docker side with it.
+      await execa('tar', ['-xpf', '-', '--strip-components=1', '-C', mnt], {
+        input: Readable.from(archive),
+        timeout: PREFILL_TIMEOUT_MS,
+        killSignal: 'SIGKILL',
+      });
+      this.log(
+        `prefilled ${sandboxId} /home/user from ${image} in ${Math.round((Date.now() - started) / 1000)}s`,
+      );
+    } catch (err) {
+      // A failed or timed-out prefill can leave half a HOME on the disk:
+      // tear it down and let create() rebuild it empty (cold-install
+      // fallback), never fail the birth over a seed.
+      await this.teardownDisk(sandboxId).catch(() => {});
+      throw err;
+    } finally {
+      await this.docker
+        .getContainer(donor.id)
+        .remove({ force: true })
+        .catch(() => {});
     }
   }
 
@@ -2172,7 +2287,7 @@ export class DockerExecutor implements Executor {
       // the same decision is runsc's --allow-suid, registered by
       // install.sh — without it the sentry ignores SUID bits and sudo
       // stays dead no matter what this HostConfig says.
-      Runtime: 'runsc',
+      Runtime: this.opts.containerRuntime ?? 'runsc',
       Init: true,
       NanoCpus: Math.round((opts?.cpus ?? this.opts.resources().cpus) * 1e9),
       Memory: Math.round(

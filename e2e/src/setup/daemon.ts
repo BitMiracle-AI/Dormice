@@ -129,16 +129,21 @@ async function bootDaemon(spec: DaemonSpec) {
   const endpoint = `http://127.0.0.1:${spec.port}`;
   // An explicit allowlist instead of inheriting the whole environment:
   // whatever DORMICE_* knobs happen to be exported in the developer's shell
-  // must not silently reconfigure the daemon under test. The three docker
+  // must not silently reconfigure the daemon under test. The docker
   // variables pass through on purpose — the documented real-machine e2e run
   // works by exporting exactly those (the daemon's own startup guard is
-  // what protects that machine's real sandboxes, not this list).
+  // what protects that machine's real sandboxes, not this list). The
+  // prefill list joins them for the same reason: the fallback test needs a
+  // daemon that prefills, and it names the template the test registers.
   const inherited: Record<string, string> = {};
   for (const name of [
     'PATH',
     'DORMICE_EXECUTOR',
     'DORMICE_BASE_IMAGE',
     'DORMICE_DATA_DIR',
+    'DORMICE_HOME_PREFILL_TEMPLATES',
+    // A host without gVisor (this exam box) launches births with runc.
+    'DORMICE_DOCKER_RUNTIME',
   ]) {
     const value = process.env[name];
     if (value !== undefined) {
