@@ -593,7 +593,8 @@ describe('native API over a real daemon', () => {
       const base = process.env.DORMICE_BASE_IMAGE;
       if (!base) throw new Error('docker e2e requires DORMICE_BASE_IMAGE');
       const list = process.env.DORMICE_HOME_PREFILL_TEMPLATES;
-      if (!list) throw new Error('prefill e2e requires DORMICE_HOME_PREFILL_TEMPLATES');
+      if (!list)
+        throw new Error('prefill e2e requires DORMICE_HOME_PREFILL_TEMPLATES');
       const template = (list.split(',')[0] ?? '').trim();
       if (!template) throw new Error('empty DORMICE_HOME_PREFILL_TEMPLATES');
       // A sibling of the base image with /home/user removed — the archive
@@ -625,14 +626,14 @@ describe('native API over a real daemon', () => {
         });
         expect(created.sandbox.template).toBe(template);
         // The birth survived the failed seed. The fallback rebuilds an
-        // empty disk, so the image's own /home/user is gone and nothing
-        // of a half seed is there either.
+        // empty disk, so /home/user — every sandbox's mount point, there
+        // even on a cold first install — holds nothing: bare, not absent.
         const probe = await client().execCommand(
           'prefill-fail-key',
           'ls -A /home/user',
         );
-        expect(probe.exitCode).not.toBe(0);
-        expect(probe.stderr).toMatch(/No such file/);
+        expect(probe.exitCode).toBe(0);
+        expect(probe.stdout.trim()).toBe('');
         await client().destroySandbox('prefill-fail-key');
         await viaDoor().removeTemplate(template);
       } finally {
