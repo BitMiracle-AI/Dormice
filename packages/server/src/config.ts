@@ -131,6 +131,23 @@ const envSchema = z.object({
         .filter(Boolean),
     ),
   /**
+   * Total budget, seconds, for seeding one fresh disk from its template
+   * image (executor/docker.ts prefillHomeFromImage). The three waits —
+   * donor create, archive read, tar — share this one deadline instead of
+   * each carrying their own, so a slow or wedged seed falls back to the
+   * cold install while the caller is still waiting: the OMA adapter's
+   * client-side acquire timeout is 90s, and a birth that survives inside
+   * it never costs the caller a wasted request. Baked-template archives
+   * normally land in seconds; 45 keeps the worst case well inside that.
+   * A Node timer, capped like the intervals (MAX_TIMER_SECONDS).
+   */
+  DORMICE_HOME_PREFILL_BUDGET_SECONDS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(MAX_TIMER_SECONDS)
+    .default(45),
+  /**
    * Upper bound on a freeze's memory.reclaim write (executor/docker.ts
    * reclaimMemory) — a SIGKILL deadline on the writer, so a Node timer
    * too, and capped like the intervals (MAX_TIMER_SECONDS): overflowed,

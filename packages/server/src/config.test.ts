@@ -76,6 +76,19 @@ describe('the home prefill knob', () => {
   });
 });
 
+describe('the home prefill budget knob', () => {
+  it('defaults to 45s — inside the OMA adapter\'s 90s acquire timeout even at the worst case', () => {
+    expect(loadConfig(TOKEN).DORMICE_HOME_PREFILL_BUDGET_SECONDS).toBe(45);
+  });
+
+  it('parses overrides as whole seconds', () => {
+    expect(
+      loadConfig({ ...TOKEN, DORMICE_HOME_PREFILL_BUDGET_SECONDS: '120' })
+        .DORMICE_HOME_PREFILL_BUDGET_SECONDS,
+    ).toBe(120);
+  });
+});
+
 describe('the docker runtime knob', () => {
   it('defaults to runsc — the production gVisor runtime', () => {
     expect(loadConfig(TOKEN).DORMICE_DOCKER_RUNTIME).toBe('runsc');
@@ -117,6 +130,8 @@ describe('the metrics sampler knobs', () => {
       // execa's timeout is the same timer: overflowed, every freeze's
       // memory.reclaim would be killed after one millisecond.
       'DORMICE_RECLAIM_TIMEOUT_SECONDS',
+      // and every prefill wait hangs off this one deadline.
+      'DORMICE_HOME_PREFILL_BUDGET_SECONDS',
     ]) {
       const atTheCeiling = loadConfig({ ...TOKEN, [knob]: '86400' }) as Record<
         string,

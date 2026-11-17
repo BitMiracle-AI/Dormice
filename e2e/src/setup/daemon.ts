@@ -142,6 +142,9 @@ async function bootDaemon(spec: DaemonSpec) {
     'DORMICE_BASE_IMAGE',
     'DORMICE_DATA_DIR',
     'DORMICE_HOME_PREFILL_TEMPLATES',
+    // The prefill budget rides along the same way: the fallback test runs
+    // on the default, but an exported value must not silently differ.
+    'DORMICE_HOME_PREFILL_BUDGET_SECONDS',
     // A host without gVisor (this exam box) launches births with runc.
     'DORMICE_DOCKER_RUNTIME',
   ]) {

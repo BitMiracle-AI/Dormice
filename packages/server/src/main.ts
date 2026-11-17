@@ -118,6 +118,7 @@ function buildExecutor(cfg: Config, log: (msg: string) => void): Executor {
     },
     dataDir: cfg.DORMICE_DATA_DIR,
     containerRuntime: cfg.DORMICE_DOCKER_RUNTIME,
+    prefillBudgetSeconds: cfg.DORMICE_HOME_PREFILL_BUDGET_SECONDS,
     resources,
     pidsLimit,
     reclaimTimeoutSeconds: cfg.DORMICE_RECLAIM_TIMEOUT_SECONDS,

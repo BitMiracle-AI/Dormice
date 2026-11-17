@@ -159,6 +159,13 @@ export interface DockerExecutorOptions {
    * annotation is inert under other runtimes, so nothing else switches.
    */
   containerRuntime?: string;
+  /**
+   * The total budget, seconds, one home prefill may spend across its three
+   * waits (donor create, archive read, tar). Optional because every caller
+   * wants the default; the config knob DORMICE_HOME_PREFILL_BUDGET_SECONDS
+   * feeds it.
+   */
+  prefillBudgetSeconds?: number;
   log?: (msg: string) => void;
 }
 
@@ -176,23 +183,28 @@ export function containerName(sandboxId: string): string {
  */
 const OVERLAY_ANNOTATION = 'dev.gvisor.flag.overlay2';
 
-/** Prefill is bounded: a stuck archive stream or a wedged tar must not stall a birth (fork#148-style hangs live on these channels). */
-const PREFILL_TIMEOUT_MS = 60_000;
+/** Prefill is bounded: a stuck archive stream or a wedged tar must not stall a birth (fork#148-style hangs live on these channels). The three waits share one budget (DORMICE_HOME_PREFILL_BUDGET_SECONDS, default 45s) so the worst case stays inside the OMA adapter's 90s acquire timeout and the fallback to a cold install happens while the caller is still waiting. */
+const DEFAULT_PREFILL_BUDGET_SECONDS = 45;
 
 /**
  * Race a promise against a deadline. The loser keeps running in the
  * background (its own cleanup applies); only the timer is retired here, so
- * a settled race can never fire an unhandled rejection later.
+ * a settled race can never fire an unhandled rejection later. budgetMs is
+ * whatever is left of the prefill budget at call time; Node fires a
+ * non-positive timer immediately, so an exhausted budget rejects at once.
  */
-function withTimeout<T>(promise: Promise<T>, what: string): Promise<T> {
+function withTimeout<T>(
+  promise: Promise<T>,
+  what: string,
+  budgetMs: number,
+): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   return Promise.race([
     promise,
     new Promise<never>((_, reject) => {
       timer = setTimeout(
-        () =>
-          reject(new Error(`${what} timed out after ${PREFILL_TIMEOUT_MS}ms`)),
-        PREFILL_TIMEOUT_MS,
+        () => reject(new Error(`${what} timed out after ${budgetMs}ms`)),
+        budgetMs,
       );
     }),
   ]).finally(() => clearTimeout(timer));
@@ -908,6 +920,15 @@ export class DockerExecutor implements Executor {
       return;
     }
     const started = Date.now();
+    // The three waits share one deadline: whatever a stage leaves of the
+    // budget is all the next one gets, so the worst case is the budget
+    // itself, never the sum of three caps. An exhausted budget rejects at
+    // once (a non-positive timer fires immediately) and the birth falls
+    // back to a cold install below.
+    const budgetMs =
+      (this.opts.prefillBudgetSeconds ?? DEFAULT_PREFILL_BUDGET_SECONDS) *
+      1000;
+    const deadline = Date.now() + budgetMs;
     // The donor is created, never started: it exists only so the archive
     // API can read its rootfs, and carries a label so a crashed birth's
     // leftovers stay identifiable. The create call itself is raced — a
@@ -918,6 +939,7 @@ export class DockerExecutor implements Executor {
         Labels: { 'dormice.prefill-donor': sandboxId },
       }),
       `prefill donor create for ${sandboxId}`,
+      deadline - Date.now(),
     );
     try {
       // Reading the archive runs the risk fork#148 exposed on exec
@@ -928,15 +950,18 @@ export class DockerExecutor implements Executor {
       const archive = await withTimeout(
         donor.getArchive({ path: '/home/user' }),
         `prefill archive read for ${sandboxId}`,
+        deadline - Date.now(),
       );
       // The archive's top entry is user/, so strip it: HOME itself is the
       // disk root. dockerode types the body as a bare NodeJS.ReadableStream;
       // Readable.from hands tar a proper Readable over the same bytes. tar
       // gets its own SIGKILL deadline — a wedged stream deadlocks a plain
-      // tar on stdin, and back-pressure stops the docker side with it.
+      // tar on stdin, and back-pressure stops the docker side with it. The
+      // floor of 1ms matters: execa reads timeout 0 as "no timeout", and a
+      // budget spent by the two waits above must kill tar, not free it.
       await execa('tar', ['-xpf', '-', '--strip-components=1', '-C', mnt], {
         input: Readable.from(archive),
-        timeout: PREFILL_TIMEOUT_MS,
+        timeout: Math.max(1, deadline - Date.now()),
         killSignal: 'SIGKILL',
       });
       this.log(
