@@ -598,12 +598,14 @@ describe('native API over a real daemon', () => {
       if (!template) throw new Error('empty DORMICE_HOME_PREFILL_TEMPLATES');
       // A sibling of the base image with /home/user removed — the archive
       // read then answers 404, which fails the prefill after the disk was
-      // provisioned.
+      // provisioned. USER root because the sandbox image runs as the
+      // sandbox user, who cannot delete their own home; WORKDIR / because
+      // docker recreates the working directory at build time.
       const nohome = 'dormice-e2e:prefill-nohome';
       const ctx = mkdtempSync(path.join(tmpdir(), 'dormice-prefill-'));
       writeFileSync(
         path.join(ctx, 'Dockerfile'),
-        `FROM ${base}\nRUN rm -rf /home/user\n`,
+        `FROM ${base}\nUSER root\nWORKDIR /\nRUN rm -rf /home/user\n`,
       );
       try {
         await new Promise<void>((resolve, reject) => {
