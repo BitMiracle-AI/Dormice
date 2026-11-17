@@ -328,6 +328,9 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
         const id = randomUUID();
         await executor.create(id, {
           image: resolveImage(db, template),
+          prefillHome:
+            template !== null &&
+            config.DORMICE_HOME_PREFILL_TEMPLATES.includes(template),
         });
         return createSandbox(db, {
           id,

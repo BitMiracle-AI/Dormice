@@ -13,7 +13,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
-import { type Duplex, Transform, type Writable } from 'node:stream';
+import { type Duplex, Readable, Transform, type Writable } from 'node:stream';
 import {
   EXEC_END_GRACE_SECONDS,
   EXEC_OUTPUT_LIMIT_BYTES,
@@ -475,6 +475,12 @@ export class DockerExecutor implements Executor {
     // pull. A pull that fails then leaves nothing behind either.
     await this.ensureImage(opts?.image ?? this.opts.baseImage());
     await this.provisionDisk(sandboxId, opts?.diskGb);
+    if (opts?.prefillHome) {
+      await this.prefillHomeFromImage(
+        sandboxId,
+        opts?.image ?? this.opts.baseImage(),
+      );
+    }
     await this.launchContainer(sandboxId, opts);
   }
 
@@ -838,6 +844,51 @@ export class DockerExecutor implements Executor {
       // Leave no half-disk behind the verb's own failure.
       await this.teardownDisk(sandboxId);
       throw err;
+    }
+  }
+
+  /**
+   * Seed a freshly provisioned, still-empty disk from the image's
+   * /home/user — the docker named-volume first-mount copy-up, spelled by
+   * hand: the disk is a loop-mounted ext4 tree, not a volume, so nothing
+   * copies it for us. The donor is created, never started: it exists only
+   * so the archive API can read its rootfs, and carries a label so a
+   * crashed birth's leftovers stay identifiable. tar -p as root restores
+   * the recorded owners — uid-1000 files stay uid 1000, the same contract
+   * importDisk relies on. Any failure tears the half-filled disk down, so
+   * a birth retries on a clean slate instead of booting a partial HOME.
+   */
+  async prefillHomeFromImage(sandboxId: string, image: string): Promise<void> {
+    const mnt = this.mountDir(sandboxId);
+    const entries = await readdir(mnt);
+    if (!entries.every((name) => name === "lost+found")) {
+      this.log(`prefill skipped for ${sandboxId}: disk is not empty`);
+      return;
+    }
+    const started = Date.now();
+    const donor = await this.docker.createContainer({
+      Image: image,
+      Labels: { "dormice.prefill-donor": sandboxId },
+    });
+    try {
+      const archive = await donor.getArchive({ path: "/home/user" });
+      // The archive's top entry is user/, so strip it: HOME itself is the
+      // disk root. dockerode types the body as a bare NodeJS.ReadableStream;
+      // Readable.from hands tar a proper Readable over the same bytes.
+      await execa("tar", ["-xpf", "-", "--strip-components=1", "-C", mnt], {
+        input: Readable.from(archive),
+      });
+      this.log(
+        `prefilled ${sandboxId} /home/user from ${image} in ${Math.round((Date.now() - started) / 1000)}s`,
+      );
+    } catch (err) {
+      await this.teardownDisk(sandboxId);
+      throw err;
+    } finally {
+      await this.docker
+        .getContainer(donor.id)
+        .remove({ force: true })
+        .catch(() => {});
     }
   }
 

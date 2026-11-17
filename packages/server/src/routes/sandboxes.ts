@@ -251,7 +251,13 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     // The override's pinned knobs travel; absent knobs stay absent so the
     // executor's live default (resources()) is the single fallback — and
     // the row stores NULL, keeping the sandbox on the fleet-wide knob.
-    await executor.create(id, { image: resolveImage(db, template), ...spec });
+    await executor.create(id, {
+      image: resolveImage(db, template),
+      prefillHome:
+        template !== null &&
+        config.DORMICE_HOME_PREFILL_TEMPLATES.includes(template),
+      ...spec,
+    });
     return {
       status: 'ready',
       created: true,

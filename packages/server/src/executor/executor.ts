@@ -298,6 +298,13 @@ export interface ShellOptions {
 export interface CreateOptions extends ShellOptions {
   /** Nominal disk size, GiB; absent means the executor's live default. */
   diskGb?: number;
+  /**
+   * Seed the freshly provisioned disk from the image's /home/user before
+   * the first launch (named-volume copy-up). The caller — not the
+   * executor — decides which templates opt in; a disk that is not empty
+   * is never touched.
+   */
+  prefillHome?: boolean;
 }
 
 /**
