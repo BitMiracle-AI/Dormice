@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import {
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  readlink,
+  rm,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import Docker from 'dockerode';
@@ -249,6 +256,66 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
         });
       } finally {
         await shell.cleanup();
+      }
+    }, 120_000);
+  });
+
+  /**
+   * Docker-only: importDisk's source is a file on the host and its sink is
+   * tar — two real streams, where the fake's archive is one JSON read.
+   * What is pinned is the source's two bad ends (docker.ts importDisk): an
+   * archive that cannot be read fails the verb and not the process, and
+   * an archive tar refuses is closed, not held open.
+   */
+  describe('DockerExecutor: a failed import lets go of its archive', () => {
+    it('an archive that cannot be read fails the import, one tar refuses is closed, and neither leaves a disk', async () => {
+      const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-contract-'));
+      const executor = new DockerExecutor({
+        baseImage: () => image,
+        registry: { address: () => null, username: 'dormice', password: 'x' },
+        dataDir,
+        resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+        pidsLimit: () => 256,
+        reclaimTimeoutSeconds: 45,
+      });
+      try {
+        // A directory opens and then fails its first read: a read error
+        // with no failing disk to stage it on.
+        const unreadable = randomUUID();
+        await expect(executor.importDisk(unreadable, dataDir)).rejects.toThrow(
+          /EISDIR/,
+        );
+        expect(await executor.listDisks()).not.toContain(unreadable);
+
+        // 64 MiB that is no archive: zstd refuses it at its first bytes,
+        // with nearly all of the file still to be read.
+        const refused = path.join(dataDir, 'not-an-archive');
+        const file = await open(refused, 'w');
+        await file.truncate(64 * 1024 ** 2);
+        await file.close();
+        const id = randomUUID();
+        await expect(executor.importDisk(id, refused)).rejects.toThrow(
+          /exit code \d+: tar /,
+        );
+        expect(await executor.listDisks()).not.toContain(id);
+        // No descriptor of this process is on the archive. The archiver
+        // deletes it next, and a file deleted while open keeps its blocks
+        // on the data disk for as long as the daemon runs.
+        const held = async () => {
+          const links = await Promise.all(
+            (await readdir('/proc/self/fd')).map((fd) =>
+              readlink(`/proc/self/fd/${fd}`).catch(() => ''),
+            ),
+          );
+          return links.filter((link) => link === refused).length;
+        };
+        const deadline = Date.now() + 5_000;
+        while ((await held()) > 0 && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        expect(await held()).toBe(0);
+      } finally {
+        await rm(dataDir, { recursive: true, force: true });
       }
     }, 120_000);
   });

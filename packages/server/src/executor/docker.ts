@@ -15,6 +15,7 @@ import {
 import path from 'node:path';
 import {
   type Duplex,
+  pipeline,
   finished as streamFinished,
   Transform,
   type Writable,
@@ -819,7 +820,11 @@ export class DockerExecutor implements Executor {
           callback(null, chunk);
         },
       });
-      createReadStream(srcPath).pipe(meter);
+      // pipeline, not pipe: a read error is the meter's, and so tar's and
+      // this verb's, instead of an 'error' nobody listens for — the
+      // daemon's end — and a tar that fails first closes the archive
+      // instead of leaving it open, deleted, until the daemon restarts.
+      pipeline(createReadStream(srcPath), meter, () => {});
       // -p as root restores the recorded owners — uid-1000 files stay
       // uid 1000 (measured in the predecessor system).
       await execa(
