@@ -95,7 +95,13 @@ export interface SandboxRoutesOptions {
 /** What acquire's slot work resolves to — the wire union's two arms. */
 type AcquireOutcome =
   /** `created` — names converge instead of erroring, so this flag is how a caller sees which happened. */
-  | { status: 'ready'; created: boolean; row: SandboxRow }
+  | {
+      status: 'ready';
+      created: boolean;
+      /** Whether this acquire ran the home prefill (only ever on create). */
+      prefilled: boolean;
+      row: SandboxRow;
+    }
   | { status: 'restoring'; row: SandboxRow; progress: RestoreProgress };
 
 /** The daemon answering: its node id and where it is dialled — the same for every row of its ledger. */
@@ -231,7 +237,12 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       // take effect only when this acquire creates the sandbox (metadata
       // has its own update verb, updateMetadata).
       const awake = await wakeSandbox(db, executor, existing, watchers);
-      return { status: 'ready', created: false, row: touch(db, awake.id) };
+      return {
+        status: 'ready',
+        created: false,
+        prefilled: false,
+        row: touch(db, awake.id),
+      };
     }
 
     // No count-based cap: a ledger row is not a resource (design record
@@ -251,16 +262,18 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     // The override's pinned knobs travel; absent knobs stay absent so the
     // executor's live default (resources()) is the single fallback — and
     // the row stores NULL, keeping the sandbox on the fleet-wide knob.
+    const prefillHome =
+      template !== null &&
+      config.DORMICE_HOME_PREFILL_TEMPLATES.includes(template);
     await executor.create(id, {
       image: resolveImage(db, template),
-      prefillHome:
-        template !== null &&
-        config.DORMICE_HOME_PREFILL_TEMPLATES.includes(template),
+      prefillHome,
       ...spec,
     });
     return {
       status: 'ready',
       created: true,
+      prefilled: prefillHome,
       row: createSandbox(db, {
         id,
         name,
@@ -382,6 +395,19 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
           progress: outcome.progress,
         };
       }
+      // One success line per acquire, so a journal can be reconciled against
+      // creations (without it a created sandbox leaves no trace and reads
+      // as a dropped line). `created` tells new from reused.
+      request.log.info(
+        {
+          sandbox: outcome.row.name,
+          id: outcome.row.id,
+          template: outcome.row.template,
+          created: outcome.created,
+          prefilled: outcome.prefilled,
+        },
+        'sandbox acquired',
+      );
       return {
         status: 'ready' as const,
         created: outcome.created,
