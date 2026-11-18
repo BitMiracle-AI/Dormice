@@ -82,6 +82,16 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
           : `sandbox ${sandboxId} is paused`,
       );
     }
+    // Traffic wakes what a wake can bring back in its own time. An
+    // archive is minutes of restore, and what comes back is a cold start
+    // with nothing listening yet — so traffic does not begin one, and
+    // says why, where the wake's own refusal of an archived row read as
+    // "sandbox proxy failed".
+    if (row.state === 'archived' || row.state === 'restoring') {
+      throw new ProxyRefusal(
+        `sandbox ${sandboxId} is archived — acquire it to restore it, then start what serves this port`,
+      );
+    }
     return row;
   }
 

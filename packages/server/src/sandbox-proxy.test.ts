@@ -3,11 +3,13 @@ import http from 'node:http';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { parseSandboxHost } from '@dormice/shared';
+import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
 import { loadConfig } from './config';
 import { migrateDb, openDb } from './db/db';
 import { findById } from './db/ledger';
+import { sandboxes } from './db/schema';
 import { getOrCreateSigningSecret } from './db/secrets';
 import { mintEnvdToken } from './e2b/protocol';
 import { FakeExecutor } from './executor/fake';
@@ -430,6 +432,20 @@ describe('sandbox port proxy', () => {
       }, 2000);
     });
     expect(outcome).toBe('closed');
+  });
+
+  it('names an archived sandbox instead of failing: traffic does not start a restore', async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    t.db
+      .update(sandboxes)
+      .set({ state: 'archived' })
+      .where(eq(sandboxes.id, sandboxId))
+      .run();
+    const res = await rawGet(t.port, '/', `8000-${sandboxId}.${DOMAIN}`);
+    expect(res.status).toBe(502);
+    expect(JSON.parse(res.body).message).toContain('is archived');
+    expect(findById(t.db, sandboxId)?.state).toBe('archived');
   });
 
   it('survives a client reset while the upgrade is still waking the sandbox', async () => {
