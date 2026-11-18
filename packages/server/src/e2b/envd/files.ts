@@ -32,18 +32,25 @@ export function registerFileRoutes(
   app: FastifyInstance,
   ctx: EnvdContext,
 ): void {
+  // The three routes a browser comes to with a signed URL, and they say
+  // so: the surface's hooks ask the route (index.ts, config.signedUrl).
+  const config = { signedUrl: true };
+
   // The browser preflight (see cors.ts); the auth hook waves OPTIONS
   // through — preflights are credential-less by spec.
-  app.options('/files', async (request, reply) =>
+  app.options('/files', { config }, async (request, reply) =>
     sendPreflight(request, reply),
   );
 
-  app.get('/files', async (request, reply) =>
+  app.get('/files', { config }, async (request, reply) =>
     serveFileDownload(ctx, sandboxIdOf(request), request, reply),
   );
 
-  app.post('/files', { bodyLimit: UNLIMITED_BODY_BYTES }, (request, reply) =>
-    serveFileUpload(ctx, sandboxIdOf(request), request, reply),
+  app.post(
+    '/files',
+    { config, bodyLimit: UNLIMITED_BODY_BYTES },
+    (request, reply) =>
+      serveFileUpload(ctx, sandboxIdOf(request), request, reply),
   );
 }
 

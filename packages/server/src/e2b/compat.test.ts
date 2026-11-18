@@ -3024,6 +3024,57 @@ describe('browser-direct signed files: the 49983 subdomain form and CORS', () =>
     });
     expect(rpc.statusCode).toBe(401);
   });
+
+  it("a '#' in the request target moves neither rule: only /health is open, and a signed query opens only /files", async () => {
+    // Over a real socket: inject() drops a fragment before the server sees
+    // the target, and Node's parser hands it on. The router ends a path at
+    // the first '?' or '#'; a hook that reads the URL's text for itself —
+    // to its end, as the /health exemption did, or to the first '?', as
+    // the test for /files did — takes the two requests below for /health
+    // and for /files.
+    const t = testApp();
+    const { sandboxID, envdAccessToken } = await createSandbox(t);
+    await putFile(t, sandboxID, 'secret.txt', 'the tenant keeps this\n');
+    // What a browser holds: a signature to write one path.
+    const signature = encodeURIComponent(
+      sdkSignature({ path: 'up.txt', operation: 'write', envdAccessToken }),
+    );
+    const list = JSON.stringify({ path: '/home/user' });
+    await t.app.listen({ port: 0, host: '127.0.0.1' });
+    try {
+      const address = t.app.server.address();
+      if (address === null || typeof address === 'string') {
+        throw new Error('no port');
+      }
+      const answerTo = (head: string, body = '') =>
+        new Promise<string>((resolve, reject) => {
+          const chunks: Buffer[] = [];
+          const socket = net.connect(address.port, '127.0.0.1', () =>
+            socket.write(
+              `${head}\r\nHost: x\r\nE2b-Sandbox-Id: ${sandboxID}\r\nConnection: close\r\n\r\n${body}`,
+            ),
+          );
+          socket.on('data', (chunk: Buffer) => chunks.push(chunk));
+          socket.on('close', () => resolve(Buffer.concat(chunks).toString()));
+          socket.on('error', reject);
+        });
+
+      const read = await answerTo(
+        'GET /e2b/envd/files?path=secret.txt&x=1#/health HTTP/1.1',
+      );
+      expect(read).toMatch(/^HTTP\/1\.1 401 /);
+      expect(read).not.toContain('the tenant keeps this');
+
+      const listed = await answerTo(
+        `POST /e2b/envd/filesystem.Filesystem/ListDir#/files?x=1&path=up.txt&signature=${signature} HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(list)}`,
+        list,
+      );
+      expect(listed).toMatch(/^HTTP\/1\.1 401 /);
+      expect(listed).not.toContain('secret.txt');
+    } finally {
+      await t.app.close();
+    }
+  });
 });
 
 describe('E2B templates', () => {

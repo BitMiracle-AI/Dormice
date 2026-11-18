@@ -21,6 +21,12 @@ declare module 'fastify' {
   interface FastifyContextConfig {
     /** An envd route that answers without the sandbox's access token. /health is the only one. */
     open?: boolean;
+    /**
+     * An envd route a browser comes to with a signed URL: the URL's query
+     * may stand in for the access token, and the answers carry CORS. The
+     * /files routes (files.ts).
+     */
+    signedUrl?: boolean;
   }
 }
 
@@ -76,23 +82,27 @@ export const e2bEnvdRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
     });
   });
 
-  /** Path-only /files match; the query never changes what a URL names. */
-  const isFilesRequest = (url: string) => {
-    const q = url.indexOf('?');
-    return (q === -1 ? url : url.slice(0, q)).endsWith('/files');
-  };
-
+  // The file face is the routes that say so (config.signedUrl), as /health
+  // says it is open: which route a request is, the router decides, once.
+  // A hook that read the URL's text for itself ended the path at the
+  // first '?', where the router ends it at the first '?' or '#' — so
+  // `POST /process.Process/Start#/files?…&signature=…` was a file request
+  // to the hook and a process start to the router, and a signed upload
+  // URL, minted to write one path, opened every POST route of its sandbox
+  // to whoever held it, wherever a '#' reaches this server unescaped
+  // (found by review, 2026-11-18).
+  //
   // CORS rides in FRONT of auth on the file face (hooks run in
   // registration order): a browser must be able to read the 401, or every
   // refusal collapses into an opaque "CORS error" (see cors.ts).
   app.addHook('onRequest', async (request, reply) => {
-    if (isFilesRequest(request.url)) allowCorsOrigin(reply);
+    if (request.routeOptions.config.signedUrl === true) allowCorsOrigin(reply);
   });
 
   // Auth: X-Access-Token must be the HMAC minted for exactly this sandbox.
   // /health stays open like real envd's — it is how isRunning() probes —
-  // and says so itself, on its own route (config.open below): for the
-  // exemption, the route the request matched is asked, never the URL.
+  // and says so itself, on its own route (config.open below): the route
+  // the request matched is asked, never the URL.
   // The URL carries the query, and a hook that let through whatever
   // ended in "/health" let through `GET /files?path=…&x=/health` — any
   // file of any sandbox, read as any user, by whoever knew its id, which
@@ -112,7 +122,7 @@ export const e2bEnvdRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
       // exactly the header's sandbox (the pin — a signature minted for
       // another sandbox opens nothing here).
       const query = request.query as SignedFileQuery;
-      if (isFilesRequest(request.url) && query.signature) {
+      if (request.routeOptions.config.signedUrl === true && query.signature) {
         authenticateSignedQuery({
           db,
           signingSecret: deps.envdSigningSecret,
