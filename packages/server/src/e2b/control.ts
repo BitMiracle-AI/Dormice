@@ -628,7 +628,26 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
       const wanted = new Set(
         (state ? state.split(',') : ['running', 'paused']).map((s) => s.trim()),
       );
-      const filters = [...new URLSearchParams(metadata ?? '')];
+      // The filter arrives as a query string inside a query parameter —
+      // and each key and value in it percent-encoded once more: both
+      // official SDKs encode the pairs themselves before building the
+      // string (the JavaScript one's encodeURIComponent, then
+      // URLSearchParams; the Python one's quote, then urlencode), and the
+      // real control plane takes that layer off as well. Without it a
+      // value was compared with its own escapes still on, and a filter
+      // on anything but letters and digits — an email, a path, a space —
+      // found nothing, silently. A part that is no valid encoding is
+      // taken as written.
+      const plain = (part: string) => {
+        try {
+          return decodeURIComponent(part);
+        } catch {
+          return part;
+        }
+      };
+      const filters = [...new URLSearchParams(metadata ?? '')].map(
+        ([key, value]) => [plain(key), plain(value)] as const,
+      );
 
       const now = new Date();
       const all = listSandboxes(db)

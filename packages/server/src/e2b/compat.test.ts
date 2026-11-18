@@ -690,6 +690,49 @@ describe('E2B control plane', () => {
     });
   });
 
+  it('finds by a metadata value that needs escaping, encoded as the official SDKs encode it', async () => {
+    const t = testApp();
+    const metadata = {
+      owner: 'alice@example.com',
+      'path/key': 'a b/c:d 100% 中文+',
+    };
+    const mine = await createSandbox(t, { metadata });
+    await createSandbox(t, { metadata: { owner: 'bob@example.com' } });
+    // The SDK's own three layers (its list paginator): each key and value
+    // through encodeURIComponent, the pairs through URLSearchParams, and
+    // the resulting string as one query parameter's value.
+    const sdkFilter = (pairs: Record<string, string>) =>
+      encodeURIComponent(
+        new URLSearchParams(
+          Object.fromEntries(
+            Object.entries(pairs).map(([key, value]) => [
+              encodeURIComponent(key),
+              encodeURIComponent(value),
+            ]),
+          ),
+        ).toString(),
+      );
+    const found = await control(
+      t,
+      'GET',
+      `/v2/sandboxes?metadata=${sdkFilter(metadata)}`,
+    );
+    expect(found.statusCode).toBe(200);
+    expect(found.json().map((s: { sandboxID: string }) => s.sandboxID)).toEqual(
+      [mine.sandboxID],
+    );
+    // A value that is no valid encoding is compared as written.
+    const literal = await createSandbox(t, { metadata: { rate: '50%' } });
+    const byLiteral = await control(
+      t,
+      'GET',
+      `/v2/sandboxes?metadata=${encodeURIComponent('rate=50%')}`,
+    );
+    expect(
+      byLiteral.json().map((s: { sandboxID: string }) => s.sandboxID),
+    ).toEqual([literal.sandboxID]);
+  });
+
   it('lists with metadata and state filters, paginating via x-next-token', async () => {
     const t = testApp();
     const blue1 = await createSandbox(t, { metadata: { team: 'blue' } });

@@ -279,6 +279,26 @@ describe('official e2b SDK against the daemon', () => {
     }
   });
 
+  it('finds by a metadata value that needs escaping: an email, a path, a space', async () => {
+    // The SDK percent-encodes each key and value itself before the filter
+    // string is built and encoded; a server one layer short compares the
+    // escapes and finds nothing, without an error.
+    const metadata = {
+      owner: 'alice@example.com',
+      'path/key': 'a b/c:d 100% 中文+',
+    };
+    const sbx = await Sandbox.create({ ...connection(), metadata });
+    try {
+      const found = await Sandbox.list({
+        ...connection(),
+        query: { metadata },
+      }).nextItems();
+      expect(found.map((s) => s.sandboxId)).toEqual([sbx.sandboxId]);
+    } finally {
+      await sbx.kill();
+    }
+  });
+
   it('getMetrics answers at least one sample; a killed sandbox refuses', async () => {
     const sbx = await Sandbox.create(connection());
     try {
