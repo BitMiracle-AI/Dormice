@@ -10,8 +10,13 @@ import { closeWithGrace, trackConnections } from './shutdown';
  * under test is the grace-then-cut arithmetic, not any route.
  */
 function hangingServer() {
+  let entered: () => void = () => {};
+  const inFlight = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
   const server = http.createServer((_req, _res) => {
     // Never responds; the socket stays in flight until someone destroys it.
+    entered();
   });
   const sockets = trackConnections(server);
   const app = {
@@ -20,7 +25,7 @@ function hangingServer() {
         server.close((error) => (error ? reject(error) : resolve()));
       }),
   };
-  return { server, sockets, app };
+  return { server, sockets, app, inFlight };
 }
 
 function listen(server: http.Server): Promise<number> {
@@ -33,19 +38,21 @@ function listen(server: http.Server): Promise<number> {
 }
 
 /**
- * Opens a request and resolves once the server has accepted the socket —
- * on the server's own 'connection' event, the one the inventory listens
- * to; the client's connect callback fires on a different socket and gives
- * no ordering.
+ * Opens a request and resolves once it is in flight — the handler has it.
+ * An accepted socket is not that yet: until its request is parsed the
+ * connection is idle, and close() closes idle connections at once (Node
+ * 26 does so for a socket whose request bytes are still unread; measured
+ * 2026-11-17, where waiting on 'connection' alone had close() finish in
+ * 1 ms with nothing left to cut).
  */
-function openRequest(server: http.Server, port: number): Promise<net.Socket> {
-  const accepted = new Promise<void>((resolve) =>
-    server.once('connection', () => resolve()),
-  );
+function openRequest(
+  port: number,
+  inFlight: Promise<void>,
+): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
     const socket = net.connect(port, '127.0.0.1', () => {
       socket.write('GET /hang HTTP/1.1\r\nHost: x\r\n\r\n');
-      accepted.then(() => resolve(socket));
+      inFlight.then(() => resolve(socket));
     });
     socket.on('error', reject);
   });
@@ -58,9 +65,9 @@ describe('closeWithGrace', () => {
   });
 
   it('cuts the sockets still open when the grace period ends, and close() then finishes', async () => {
-    const { server, sockets, app } = hangingServer();
+    const { server, sockets, app, inFlight } = hangingServer();
     const port = await listen(server);
-    const client = await openRequest(server, port);
+    const client = await openRequest(port, inFlight);
     cleanups.push(() => client.destroy());
     expect(sockets.size).toBe(1);
 
