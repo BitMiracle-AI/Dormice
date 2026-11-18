@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import {
   access,
   chown,
+  lstat,
   mkdir,
   open,
   readdir,
@@ -339,6 +340,16 @@ function isDockerApiError(err: unknown): err is DockerApiError {
     typeof (err as DockerApiError).statusCode === 'number'
   );
 }
+
+/**
+ * fork#174: directories on the sandbox disk that back paths outside HOME.
+ * The directory name is hidden inside HOME (the disk root).
+ */
+const PERSIST_DIR = '.dormice';
+const PERSISTED_MOUNTS = [
+  { sub: 'workspace', target: '/workspace' },
+  { sub: 'session-outputs', target: '/mnt/session/outputs' },
+] as const;
 
 /**
  * The real executor: Docker + gVisor for isolation, one loopback-mounted
@@ -933,7 +944,12 @@ export class DockerExecutor implements Executor {
   async prefillHomeFromImage(sandboxId: string, image: string): Promise<void> {
     const mnt = this.mountDir(sandboxId);
     const entries = await readdir(mnt);
-    if (!entries.every((name) => name === 'lost+found')) {
+    // PERSIST_DIR is ours (launchContainer creates it): its presence must
+    // not turn a fresh disk into "not empty", whichever order the two run in
+    // (fork#174) — otherwise a launch before the copy-up silently loses it.
+    if (
+      !entries.every((name) => name === 'lost+found' || name === PERSIST_DIR)
+    ) {
       this.log(`prefill skipped for ${sandboxId}: disk is not empty`);
       return;
     }
@@ -2284,6 +2300,76 @@ export class DockerExecutor implements Executor {
     return path.join(this.opts.dataDir, 'mnt', sandboxId);
   }
 
+  /**
+   * Binds that put the OMA working directories on the sandbox's own disk.
+   * The container layer under gVisor does not survive a start (measured
+   * 2026-09-30), so /workspace and /mnt/session/outputs — where the agent
+   * stack installs environments, keeps memory and leaves results — vanished
+   * with every rebuild (fork#174). Their backing directories live in the
+   * disk root under PERSIST_DIR (a hidden dir of HOME: the disk root *is*
+   * HOME, and the disk is the one thing that already follows the sandbox
+   * through export, import and destroy).
+   *
+   * Runs at every launch — birth and rebuild alike — so a sandbox born
+   * before this existed gains the directories at its next rebuild (what it
+   * had in the old layer was lost by that very rebuild). Only after the
+   * disk-root emptiness check of prefillHomeFromImage, which create() runs
+   * first. launchContainer runs only while no container exists, so nothing
+   * races these checks. Disk content is sandbox-controlled: an entry that
+   * is not a real directory (a planted symlink) is never followed or
+   * chowned — that mount is skipped with a warning, never a failed birth.
+   * Directories made here are chowned to uid 1000 like the disk root;
+   * existing ones are left as the sandbox owns them.
+   */
+  private async persistentBinds(sandboxId: string): Promise<string[]> {
+    const root = path.join(this.mountDir(sandboxId), PERSIST_DIR);
+    const binds: string[] = [];
+    try {
+      if (!(await this.ensureOwnDir(root))) {
+        this.log(
+          `${sandboxId}: ${PERSIST_DIR} on the disk is not a directory; /workspace stays in the container layer`,
+        );
+        return binds;
+      }
+      for (const { sub, target } of PERSISTED_MOUNTS) {
+        const dir = path.join(root, sub);
+        if (await this.ensureOwnDir(dir)) {
+          binds.push(`${dir}:${target}`);
+        } else {
+          this.log(
+            `${sandboxId}: ${PERSIST_DIR}/${sub} is not a directory; ${target} stays in the container layer`,
+          );
+        }
+      }
+    } catch (err) {
+      // A seed of durability, never a gate on the birth.
+      this.log(
+        `${sandboxId}: persistent directories not set up (${
+          err instanceof Error ? err.message : String(err)
+        })`,
+      );
+    }
+    return binds;
+  }
+
+  /** True when `dir` is (now) a real directory; creates and owns it when absent, never follows a symlink. */
+  private async ensureOwnDir(dir: string): Promise<boolean> {
+    try {
+      return (await lstat(dir)).isDirectory();
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    await mkdir(dir, { mode: 0o755 });
+    try {
+      await chown(dir, 1000, 1000);
+    } catch (err) {
+      // Never leave a root-owned directory for the next launch to adopt.
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+      throw err;
+    }
+    return true;
+  }
+
   private async diskExists(sandboxId: string): Promise<boolean> {
     try {
       await access(this.imagePath(sandboxId));
@@ -2341,7 +2427,10 @@ export class DockerExecutor implements Executor {
       Annotations: {
         [OVERLAY_ANNOTATION]: `root:self,size=${ROOTFS_LIMIT_GB}g`,
       },
-      Binds: [`${this.mountDir(sandboxId)}:/home/user`],
+      Binds: [
+        `${this.mountDir(sandboxId)}:/home/user`,
+        ...(await this.persistentBinds(sandboxId)),
+      ],
       // Life and death belong to the daemon's state machine; Docker
       // must not resurrect anything on its own.
       RestartPolicy: { Name: 'no' },

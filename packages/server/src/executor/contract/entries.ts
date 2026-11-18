@@ -62,16 +62,22 @@ export function entryTests(ctx: ContractContext) {
           { path: '/home/user/a.txt', content: Buffer.from('a') },
           { path: '/home/user/sub/b.txt', content: Buffer.from('b') },
         ]);
-        // Depth 1: the file, the created dir — and lost+found, the mkfs
-        // artifact every real disk root carries; the listing shows reality.
+        // Depth 1: the file, the created dir — and the two artifacts every
+        // real disk root carries: lost+found (mkfs) and .dormice (the
+        // persistent /workspace + outputs backing dirs launch creates,
+        // fork#174); the listing shows reality.
         const one = await ctx.executor.listDir(id, '/home/user', 1);
         expect(one.map((e) => [e.path, e.type])).toEqual([
+          ['/home/user/.dormice', 'dir'],
           ['/home/user/a.txt', 'file'],
           ['/home/user/lost+found', 'dir'],
           ['/home/user/sub', 'dir'],
         ]);
         const two = await ctx.executor.listDir(id, '/home/user', 2);
         expect(two.map((e) => e.path)).toEqual([
+          '/home/user/.dormice',
+          '/home/user/.dormice/session-outputs',
+          '/home/user/.dormice/workspace',
           '/home/user/a.txt',
           '/home/user/lost+found',
           '/home/user/sub',

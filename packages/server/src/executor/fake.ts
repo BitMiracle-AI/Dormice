@@ -61,6 +61,12 @@ const BUILTIN_DIRS: Record<string, { owner: string; mode: number }> = {
   '/home': { owner: 'root', mode: 0o755 },
   '/home/user': { owner: 'user', mode: 0o755 },
   '/home/user/lost+found': { owner: 'user', mode: 0o700 },
+  // fork#174: launchContainer creates these in the disk root (the backing
+  // dirs of /workspace and /mnt/session/outputs), so a real listing shows
+  // them at every depth.
+  '/home/user/.dormice': { owner: 'user', mode: 0o755 },
+  '/home/user/.dormice/workspace': { owner: 'user', mode: 0o755 },
+  '/home/user/.dormice/session-outputs': { owner: 'user', mode: 0o755 },
   '/tmp': { owner: 'root', mode: 0o1777 },
 };
 
