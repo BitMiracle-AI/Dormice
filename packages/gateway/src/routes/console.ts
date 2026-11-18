@@ -159,6 +159,13 @@ export const consoleRoutes: FastifyPluginAsyncZod<
           message: 'no account exists yet — complete setup with the API token',
         });
       }
+      // Counted before it is judged, and uncounted by the success below:
+      // the judging waits on scrypt, and a guess counted only after its
+      // wait let every guess that arrived meanwhile past the check above —
+      // a burst of two hundred was two hundred passwords tried, where the
+      // backoff allows six (found by review, 2026-11-17). The check and
+      // the count are one synchronous step now; nothing arrives between.
+      throttle.recordFailure(request.ip);
       // Evaluate both factors unconditionally so a wrong username costs the
       // same time as a wrong password.
       const usernameOk = tokensEqual(request.body.username, account.username);
@@ -167,7 +174,6 @@ export const consoleRoutes: FastifyPluginAsyncZod<
         account.passwordHash,
       );
       if (!usernameOk || !passwordOk) {
-        throttle.recordFailure(request.ip);
         return reply
           .code(401)
           .send({ message: 'invalid username or password' });

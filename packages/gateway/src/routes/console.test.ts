@@ -225,6 +225,22 @@ describe('login throttle over the wire', () => {
     expect((await setup(app)).statusCode).toBe(429);
   });
 
+  it('a burst of guesses is judged as far as the backoff allows, however many arrive at once', async () => {
+    const app = testApp();
+    await setup(app);
+    // Two hundred at once, the right password among them: every one of
+    // them is in before the first has been judged.
+    const burst = await Promise.all(
+      Array.from({ length: 200 }, (_, i) =>
+        login(app, i === 150 ? {} : { password: `guess number ${i}` }),
+      ),
+    );
+    const judged = burst.filter((res) => res.statusCode !== 429);
+    // Five free failures, and the one that starts the backoff.
+    expect(judged).toHaveLength(6);
+    expect(burst.some((res) => res.statusCode === 200)).toBe(false);
+  });
+
   it('a success clears the slate', async () => {
     const app = testApp();
     await setup(app);
