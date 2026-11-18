@@ -27,6 +27,7 @@ import { Heartbeat } from './heartbeat';
 import { gib, HostDiskGrower } from './host-disk';
 import { CpuSampler } from './host-metrics';
 import { KeyedQueue } from './keyed-queue';
+import { setLifecycleLogger } from './lifecycle';
 import { sampleOnce } from './metrics-sampler';
 import { applyConfig } from './node-config';
 import { sweepPidsLimit } from './pids-sweep';
@@ -48,6 +49,7 @@ const logDest = destination({ dest: 1 });
 logObs.watch(logDest);
 const log = pino({ mixin: logObs.mixin }, logDest);
 logObs.start(log);
+setLifecycleLogger(log);
 
 /** An operator mistake, not a bug: one honest line, no stack trace. */
 function fatal(message: string): never {
