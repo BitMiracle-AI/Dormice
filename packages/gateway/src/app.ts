@@ -33,6 +33,7 @@ import { readSettings } from './db/settings';
 import { renderError } from './errors';
 import type { Finder } from './find';
 import type { Fleet } from './fleet';
+import { statusOf } from './http-error';
 import type { Ingress } from './ingress';
 import type { PlacementKnobs } from './placement';
 import { createRawFaces } from './raw';
@@ -222,7 +223,7 @@ export function buildGatewayApp({
   // the gateway itself produces is { message }. Errors a node produced are
   // forwarded as they came, in whichever dialect that face speaks.
   app.setErrorHandler((error: FastifyError, request, reply) => {
-    const status = error.statusCode ?? 500;
+    const status = statusOf(error);
     if (status >= 500) {
       request.log.error(error, 'request failed');
     }

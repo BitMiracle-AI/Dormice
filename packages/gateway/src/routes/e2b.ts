@@ -9,6 +9,7 @@ import { relay } from '../errors';
 import type { Finder } from '../find';
 import type { Fleet, NodeState } from '../fleet';
 import { forwardStream, replay } from '../forward';
+import { statusOf } from '../http-error';
 import { askEach } from '../merge';
 import { type PlacementKnobs, refusalMessage } from '../placement';
 import { RETRY_AFTER_SECONDS } from '../raw';
@@ -66,7 +67,7 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bRoutesOptions> = async (
     (_request, body, done) => done(null, body),
   );
   app.setErrorHandler((error: FastifyError, request, reply) => {
-    const status = error.statusCode ?? 500;
+    const status = statusOf(error);
     if (status >= 500) request.log.error(error, 'request failed');
     reply.code(status).send({ code: status, message: error.message });
   });

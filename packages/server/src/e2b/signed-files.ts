@@ -3,6 +3,7 @@ import multipart from '@fastify/multipart';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { readRuntimeSettings } from '../db/settings';
+import { statusOf } from '../http-error';
 import { allowCorsOrigin, sendPreflight } from './cors';
 import type { E2bDeps } from './deps';
 import { serveFileDownload, serveFileUpload } from './envd/files';
@@ -60,7 +61,7 @@ export const signedFileRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
         .code(error.statusCode)
         .send({ code: error.code, message: error.message });
     }
-    const status = (error as { statusCode?: number }).statusCode ?? 500;
+    const status = statusOf(error);
     if (status >= 500) {
       request.log.error(error, 'signed file request failed');
     }

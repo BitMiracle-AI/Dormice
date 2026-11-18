@@ -1,6 +1,7 @@
 import multipart from '@fastify/multipart';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { findById } from '../../db/ledger';
+import { statusOf } from '../../http-error';
 import { allowCorsOrigin } from '../cors';
 import type { E2bDeps } from '../deps';
 import { E2bError, verifyEnvdToken } from '../protocol';
@@ -59,7 +60,7 @@ export const e2bEnvdRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
         .code(error.statusCode)
         .send({ code: error.code, message: error.message });
     }
-    const status = (error as { statusCode?: number }).statusCode ?? 500;
+    const status = statusOf(error);
     if (status >= 500) {
       request.log.error(error, 'e2b envd request failed');
     }

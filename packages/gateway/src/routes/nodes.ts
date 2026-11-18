@@ -15,6 +15,7 @@ import type { Db } from '../db/db';
 import { readNodeConfig } from '../db/node-config';
 import { readConfigVersion } from '../db/settings';
 import { downReason, type Fleet, type NodeState } from '../fleet';
+import { httpError } from '../http-error';
 import { RETRY_AFTER_SECONDS } from '../raw';
 import type { Rolling } from '../rolling';
 
@@ -28,11 +29,6 @@ export interface CheckInRoutesOptions {
 export interface NodeRoutesOptions {
   fleet: Fleet;
   cache: NameCache;
-}
-
-/** A refusal in the native dialect, rendered by the app's error handler as `{ message }` under its status. */
-function refusal(statusCode: number, message: string): Error {
-  return Object.assign(new Error(message), { statusCode });
 }
 
 /**
@@ -85,7 +81,7 @@ export const checkInRoutes: FastifyPluginAsyncZod<
           { nodeId: request.body.nodeId, endpoint: request.body.endpoint },
           outcome.refused,
         );
-        throw refusal(409, outcome.refused);
+        throw httpError(409, outcome.refused);
       }
       const { node, joined, movedFrom } = outcome;
       if (joined) {
@@ -206,7 +202,7 @@ export const nodeRoutes: FastifyPluginAsyncZod<NodeRoutesOptions> = async (
       const { id, swapGb } = request.body;
       const node = fleet.get(id);
       if (node === undefined) {
-        throw refusal(
+        throw httpError(
           404,
           `no node with id '${id}' — listNodes shows which exist`,
         );
@@ -221,13 +217,13 @@ export const nodeRoutes: FastifyPluginAsyncZod<NodeRoutesOptions> = async (
       // is never said of a node that has reported once.
       if (node.reading === null) {
         reply.header('retry-after', String(RETRY_AFTER_SECONDS));
-        throw refusal(
+        throw httpError(
           503,
           `node ${id} has never checked in, so whether its daemon manages swap is unknown — retry after its first check-in`,
         );
       }
       if (node.reading.managedSwap === null) {
-        throw refusal(
+        throw httpError(
           400,
           `node ${id} cannot manage swap: its daemon reports no managed-swap capability (a Linux host running the docker executor has it) — a target there would never be applied, so none is stored`,
         );
@@ -270,7 +266,7 @@ export const nodeRoutes: FastifyPluginAsyncZod<NodeRoutesOptions> = async (
           const ago = Math.round(
             (now.getTime() - node.lastCheckInAt.getTime()) / 1000,
           );
-          throw refusal(
+          throw httpError(
             409,
             `node ${node.id} checked in ${ago}s ago — it is running, and its names would be placed elsewhere before it checked in again and come back as a 409 on two nodes; stop its daemon, wait two of its intervals (${node.intervalSeconds}s each), then remove it`,
           );

@@ -405,6 +405,25 @@ describe('static console at /console', () => {
     expect(res.body).toContain('dormice console');
   });
 
+  it("answers a range past an asset's end, and a precondition the asset fails, with the file sender's own refusals", async () => {
+    // @fastify/static refuses these itself, with errors that carry the
+    // status to answer with: the client's, not failures of the gateway.
+    const app = testApp(fixtureDist());
+    const asset = '/console/assets/app-abc123.js';
+    const beyond = await app.inject({
+      method: 'GET',
+      url: asset,
+      headers: { range: 'bytes=999999-' },
+    });
+    expect(beyond.statusCode).toBe(416);
+    const unmet = await app.inject({
+      method: 'GET',
+      url: asset,
+      headers: { 'if-match': '"another"' },
+    });
+    expect(unmet.statusCode).toBe(412);
+  });
+
   it('answers an honest 404 when the console is not built', async () => {
     const res = await testApp().inject({ method: 'GET', url: '/console' });
     expect(res.statusCode).toBe(404);

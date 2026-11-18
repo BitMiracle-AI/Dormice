@@ -16,6 +16,7 @@ import type { SandboxRow } from '../db/schema';
 import { archiveEnabled, readRuntimeSettings } from '../db/settings';
 import { findTemplate, resolveImage } from '../db/templates';
 import { resolveBucketSeconds, resolveWindow } from '../history';
+import { statusOf } from '../http-error';
 import {
   destroySandbox,
   freezeSandbox,
@@ -173,7 +174,7 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
         .code(error.statusCode)
         .send({ code: error.code, message: error.message });
     }
-    const status = error.statusCode ?? 500;
+    const status = statusOf(error);
     if (status >= 500) {
       request.log.error(error, 'e2b control request failed');
     }

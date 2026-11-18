@@ -26,6 +26,7 @@ import { registerE2bCompat } from './e2b';
 import { ProcessTable } from './e2b/process-table';
 import { WatcherTable } from './e2b/watcher-table';
 import type { Executor } from './executor/executor';
+import { statusOf } from './http-error';
 import type { KeyedQueue } from './keyed-queue';
 import { envdTokenRoutes } from './routes/envd-token';
 import { hostRoutes } from './routes/host';
@@ -210,7 +211,7 @@ export function buildApp({
   // validation failures leak its native multi-field shape on routes that
   // declare no error schema — two error dialects on one API.
   app.setErrorHandler((error: FastifyError, request, reply) => {
-    const status = error.statusCode ?? 500;
+    const status = statusOf(error);
     if (status >= 500) {
       // 4xx name the caller's mistake and are expected traffic; 5xx are ours.
       request.log.error(error, 'request failed');

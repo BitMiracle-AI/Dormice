@@ -2224,6 +2224,71 @@ describe('the request log', () => {
   });
 });
 
+describe("an error's status", () => {
+  it('is passed on only when the error was made to be answered with: what dockerd refused leaves as 500 on the native face and on the E2B one, and reaches the log as a failure', async () => {
+    const db = openDb(':memory:');
+    migrateDb(db, MIGRATIONS);
+    const config = loadConfig({
+      DORMICE_DB_PATH: ':memory:',
+      DORMICE_NODE_ID: 'node-test',
+      DORMICE_API_TOKEN: TOKEN,
+    });
+    configureNode(db, {});
+    const lines: string[] = [];
+    const executor = new FakeExecutor();
+    const app = buildApp({
+      config,
+      db,
+      executor,
+      locks: new KeyedQueue(),
+      logger: pino(
+        { level: 'info' },
+        { write: (line: string) => lines.push(line) },
+      ),
+    });
+    // What dockerode throws when the engine refuses a verb: an Error with
+    // Docker's own HTTP status on it.
+    const refuse = (statusCode: number, message: string) => {
+      executor.create = async () => {
+        throw Object.assign(new Error(message), { statusCode });
+      };
+    };
+
+    refuse(403, '(HTTP code 403) unexpected - endpoint already exists');
+    const native = await rpc(app, '/acquireSandbox', { name: 'refused' });
+    expect(native.statusCode).toBe(500);
+    expect(native.json().message).toContain('endpoint already exists');
+
+    refuse(404, '(HTTP code 404) no such container - No such container');
+    const e2b = await app.inject({
+      method: 'POST',
+      url: '/e2b/api/sandboxes',
+      headers: { 'x-api-key': `e2b_${TOKEN}` },
+      payload: { templateID: 'base', timeout: 60 },
+    });
+    expect(e2b.statusCode).toBe(500);
+    // `code: 404` is what the official SDK reads as "no such sandbox".
+    expect(e2b.json().code).toBe(500);
+
+    expect(
+      lines
+        .map((l) => JSON.parse(l) as Record<string, unknown>)
+        .filter((l) => l.msg === 'request ended in an error status'),
+    ).toEqual([
+      expect.objectContaining({
+        level: 40,
+        path: '/acquireSandbox',
+        statusCode: 500,
+      }),
+      expect.objectContaining({
+        level: 40,
+        path: '/e2b/api/sandboxes',
+        statusCode: 500,
+      }),
+    ]);
+  });
+});
+
 describe('the upgrade verbs on a node', () => {
   it("applyUpgrade refuses nodeId: the hand on a stuck node is the gateway's verb, and a node upgrades only itself", async () => {
     const { app } = testApp();
