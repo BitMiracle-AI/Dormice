@@ -31,6 +31,20 @@ export interface FinderLog {
 }
 
 /**
+ * A lookup's question as the log may hold it. A name or an id is an
+ * operator's handle; the signed form's query string is a credential — the
+ * signature that opens the file, valid until the sandbox dies unless it
+ * names an expiration — and the node keeps the query off its own log for
+ * that reason (server app.ts, the onResponse hook). Which door was asked
+ * for is what the line needs.
+ */
+function loggable(query: LookupQuery): object {
+  return 'signed' in query
+    ? { signed: { operation: query.signed.operation } }
+    : query;
+}
+
+/**
  * Finds a sandbox by asking. The cache answers first; on a miss every
  * node in the fleet is asked in parallel (ask.ts), and exactly one
  * "yes" wins — the sandbox is wherever it says it is, whether or not some
@@ -129,7 +143,7 @@ export class Finder {
           // known to be there — the same refusal a silent stranger earns.
           const silent = [{ nodeId: node.id, why: answer.why }];
           this.log.warn(
-            { query, silent },
+            { query: loggable(query), silent },
             'lookup: the cached node did not confirm; the name cannot be treated as new',
           );
           return { kind: 'unsure', silent };
@@ -173,7 +187,7 @@ export class Finder {
     );
     if (silent.length > 0) {
       this.log.warn(
-        { query, silent },
+        { query: loggable(query), silent },
         'lookup: a node did not answer; a name it may hold cannot be treated as new',
       );
       return { kind: 'unsure', silent };
