@@ -1,4 +1,5 @@
-import { PassThrough } from 'node:stream';
+import { PassThrough, pipeline } from 'node:stream';
+import { createGunzip } from 'node:zlib';
 import { EXEC_END_GRACE_SECONDS } from '@dormice/shared';
 import type Docker from 'dockerode';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -388,6 +389,39 @@ describe('DockerExecutor exec pipeline', () => {
     take();
     await vi.advanceTimersByTimeAsync(1);
     expect(reached).toEqual(['a']);
+  });
+
+  it('a source that failed before the exec was made fails the write: a body that is not the gzip it claims', async () => {
+    const { docker, execs } = stubDocker();
+    // The route's own construction (e2b/envd/files.ts): the body decoded
+    // through a pipeline. Garbage is refused at its first bytes — here,
+    // long before the executor has an exec to attach the stream to.
+    const body = new PassThrough();
+    const gunzip = createGunzip();
+    pipeline(body, gunzip, () => {});
+    body.end(Buffer.from('this is not gzip at all'));
+    await vi.waitFor(() => expect(gunzip.destroyed).toBe(true));
+
+    const written = executor(docker).writeFileStream('box', 'up.bin', gunzip);
+    await expect(written).rejects.toMatchObject({ code: 'Z_DATA_ERROR' });
+    // The exec's stream is let go with it, not left for its deadline.
+    expect((await started(execs, 0)).stream.destroyed).toBe(true);
+  });
+
+  it('a source closed without an end, and with no error, fails the write at once, not at the hour', async () => {
+    const { docker, execs } = stubDocker();
+    // What a multipart part cut off mid-file was under @fastify/multipart
+    // 10.0.0: destroyed, with no error. 10.1.9 destroys it with one; the
+    // bare close is still any stream's to make.
+    const part = new PassThrough();
+    part.write('half a file');
+    const written = executor(docker).writeFileStream('box', 'up.bin', part);
+    const exec = await started(execs, 0);
+    part.destroy();
+    await expect(written).rejects.toMatchObject({
+      code: 'ERR_STREAM_PREMATURE_CLOSE',
+    });
+    expect(exec.stream.destroyed).toBe(true);
   });
 
   it('a start that answers after its deadline has its stream destroyed on arrival', async () => {

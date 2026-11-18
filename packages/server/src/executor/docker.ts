@@ -13,7 +13,12 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
-import { type Duplex, Transform, type Writable } from 'node:stream';
+import {
+  type Duplex,
+  finished as streamFinished,
+  Transform,
+  type Writable,
+} from 'node:stream';
 import {
   EXEC_END_GRACE_SECONDS,
   EXEC_OUTPUT_LIMIT_BYTES,
@@ -2071,11 +2076,24 @@ export class DockerExecutor implements Executor {
       if (Buffer.isBuffer(spec.stdin)) {
         stream.end(spec.stdin);
       } else {
-        // pipe() forwards the source's end as the exec's stdin EOF. A source
-        // error would otherwise leave the in-container reader waiting for
-        // the timeout wrapper to kill it — destroying the stream surfaces
-        // the failure now instead.
-        spec.stdin.on('error', (err) => stream.destroy(err));
+        // pipe() forwards the source's end as the exec's stdin EOF, and
+        // only its end. Any other fate of the source is the exec's too —
+        // an error, or a close without an end and with no error at all,
+        // which is how an upload its client abandoned mid-part ended
+        // under @fastify/multipart 10.0.0 (it destroyed the part's stream
+        // bare; 10.1.9 destroys it with the request's error): left to
+        // pipe(), the in-container reader then waited out its deadline,
+        // an hour for an upload, the sandbox held awake under it (Hong
+        // Kong, since 2026-09-07: one to twelve a day; on a test machine,
+        // 2026-11-18: the writer still there 40 s after the cut).
+        // stream.finished says so whenever the fate was met, before this
+        // line too — a body that was not the gzip it claimed fails while
+        // the exec is still being made, where a listener attached now
+        // would never hear of it. Destroying the stream surfaces the
+        // failure at once.
+        streamFinished(spec.stdin, (err) => {
+          if (err) stream.destroy(err);
+        });
         spec.stdin.pipe(stream);
       }
     }

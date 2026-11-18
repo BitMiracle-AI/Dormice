@@ -1,3 +1,4 @@
+import { pipeline } from 'node:stream';
 import { createGunzip } from 'node:zlib';
 import { resolveSandboxPath } from '@dormice/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -342,6 +343,15 @@ export async function serveFileUpload(
         if (error instanceof NotAFileError) {
           throw new E2bError(400, 'invalid_argument', error.message);
         }
+        // zlib's own refusals (Z_DATA_ERROR, Z_BUF_ERROR): the body was
+        // not the gzip its Content-Encoding said — the caller's mistake.
+        if (String((error as NodeJS.ErrnoException).code).startsWith('Z_')) {
+          throw new E2bError(
+            400,
+            'invalid_argument',
+            `the body is not valid gzip, though Content-Encoding says gzip: ${(error as Error).message}`,
+          );
+        }
         if (error instanceof DiskFullError) {
           throw new E2bError(507, 'not_enough_space', error.message);
         }
@@ -381,8 +391,17 @@ export async function serveFileUpload(
       // 2026-07-10 under the Python SDK, whose write(gzip=True) uses this).
       let content = request.body as NodeJS.ReadableStream;
       if (request.headers['content-encoding'] === 'gzip') {
+        // pipeline, not pipe: the decoder's errors have their home in the
+        // tick it is made. A body that is not gzip is refused at its
+        // first bytes, while the executor is still three dockerd round
+        // trips from listening to this stream — and an 'error' nobody
+        // listens for is the daemon's end: one such upload, from anyone
+        // holding a sandbox's token or a signed URL, took the process
+        // down and every sandbox's streams with it (found by review,
+        // 2026-11-17). The executor learns the stream's fate when it gets
+        // there (docker.ts startInContainer).
         const gunzip = createGunzip();
-        content.pipe(gunzip);
+        pipeline(content, gunzip, () => {});
         content = gunzip;
       }
       await writeOne(query.path, content);

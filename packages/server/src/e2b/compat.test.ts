@@ -828,6 +828,70 @@ describe('E2B envd surface', () => {
     expect(down.body).toBe(plain);
   });
 
+  it("a body that is not the gzip its Content-Encoding claims is the caller's 400", async () => {
+    const t = testApp();
+    const { sandboxID } = await createSandbox(t);
+    const res = await t.app.inject({
+      method: 'POST',
+      url: '/e2b/envd/files?path=claimed.txt&username=user',
+      headers: {
+        ...envdHeaders(t, sandboxID),
+        'content-type': 'application/octet-stream',
+        'content-encoding': 'gzip',
+      },
+      payload: 'this is not gzip at all',
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: 'invalid_argument' });
+    expect(res.json().message).toContain('not valid gzip');
+    // The fake writes a file once its stream has ended, so here there is
+    // none; a real sandbox's writer has made the file by then and leaves
+    // it empty.
+    const down = await t.app.inject({
+      method: 'GET',
+      url: '/e2b/envd/files?path=claimed.txt&username=user',
+      headers: envdHeaders(t, sandboxID),
+    });
+    expect(down.statusCode).toBe(404);
+  });
+
+  it('a decoder that has failed before the executor listens to it leaves no error for the process, and is still the 400', async () => {
+    // The real executor is three engine round trips from listening when
+    // the route hands it the decoder, and zlib has refused the body by
+    // then. The fake listens in the tick it is called, which hid this:
+    // here it listens late.
+    const executor = new FakeExecutor();
+    const t = testApp(executor);
+    const { sandboxID } = await createSandbox(t);
+    const write = executor.writeFileStream.bind(executor);
+    executor.writeFileStream = async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return write(...args);
+    };
+    // An 'error' nobody listens for is thrown out of the emitter: the
+    // daemon has no uncaughtException handler, so it is the daemon's end.
+    const crashes: unknown[] = [];
+    const onUncaught = (err: unknown) => crashes.push(err);
+    process.on('uncaughtException', onUncaught);
+    try {
+      const res = await t.app.inject({
+        method: 'POST',
+        url: '/e2b/envd/files?path=late.txt&username=user',
+        headers: {
+          ...envdHeaders(t, sandboxID),
+          'content-type': 'application/octet-stream',
+          'content-encoding': 'gzip',
+        },
+        payload: 'this is not gzip at all',
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().message).toContain('not valid gzip');
+      expect(crashes).toEqual([]);
+    } finally {
+      process.off('uncaughtException', onUncaught);
+    }
+  });
+
   it('speaks the filesystem service: Stat, ListDir, MakeDir, Move, Remove', async () => {
     const t = testApp();
     const { sandboxID } = await createSandbox(t);
