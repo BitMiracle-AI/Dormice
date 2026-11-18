@@ -11,7 +11,7 @@
 
 Cloud sandbox platforms charge for every second a sandbox exists, so their sandboxes are disposable. Dormice inverts that: you run it on a machine you already pay for, and sandboxes are **permanent** — they just get cheaper to keep the longer they sit idle.
 
-- **`acquireSandbox(userKey)` is the entire mental model.** Idempotent: the same key always comes back to the same sandbox, whatever state it was in. No sandbox → create; frozen → wake; stopped → start; archived → restore.
+- **`acquireSandbox(name)` is the entire mental model.** Idempotent: the same name always comes back to the same sandbox, whatever state it was in. No sandbox → create; frozen → wake; stopped → start; archived → restore.
 - **Idle is free.** Sandboxes cool down on their own — `active → frozen → stopped → archived` — one rung at a time, and any acquire brings them back. Measured on real hardware: freezing takes an idle sandbox holding 1 GiB down to ~5 MiB of resident memory, and waking it takes ~50 ms.
 - **Deploys like a single binary.** One daemon, one SQLite ledger, one port. No Kubernetes, no external database.
 - **[E2B compatible](#e2b-compatibility)**: the official `e2b` SDK works against Dormice by changing two URLs.
@@ -119,7 +119,7 @@ official package*, and has passed against a real Docker + gVisor daemon:
 | `uploadUrl()` / `downloadUrl()` | signed URLs: expiry enforced, a tampered signature is a 401 |
 | `files.list` / `exists` / `makeDir` / `rename` / `remove` | typed errors match the SDK's expectations |
 | `files.watchDir` | streamed events, and the polling watcher API the Python sync SDK uses |
-| `getHost(port)` | port proxy with wake-on-traffic (set `DORMICE_SANDBOX_DOMAIN`) |
+| `getHost(port)` | port proxy with wake-on-traffic (configure a sandbox domain in the console) |
 | `getMetrics()` | the sampled history of the window asked for (the last hour by default), oldest first; observing never wakes a frozen sandbox |
 
 Deliberate deltas from the hosted product:
@@ -133,8 +133,8 @@ Deliberate deltas from the hosted product:
 - **Permanence stays the default.** Sandboxes created through the E2B
   surface get real deadlines, as E2B semantics demand; deadlines are never
   imposed on natively created sandboxes.
-- **`metadata.externalId`** turns `Sandbox.create` into Dormice's idempotent
-  acquire: the same key returns the same sandbox instead of a new one.
+- **`metadata.name`** turns `Sandbox.create` into Dormice's idempotent
+  acquire: the same name returns the same sandbox instead of a new one.
 - **Not implemented**, answered with an honest `unimplemented` on the
   wire: `Process/StreamInput` (the JS SDK never calls it) and xattr-based
   file metadata. The daemon reports envd `0.6.1`, so the SDK itself gates

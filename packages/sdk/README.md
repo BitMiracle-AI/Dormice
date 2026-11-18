@@ -33,7 +33,7 @@ await client.writeFiles('my-agent', [
 const file = await client.readFile('my-agent', 'notes.txt');
 console.log(new TextDecoder().decode(file.content));
 
-await client.releaseSandbox('my-agent'); // destroy, idempotent
+await client.destroySandbox('my-agent'); // idempotent
 ```
 
 Idle sandboxes freeze (RAM squeezed out, ~50 ms wake), then stop (disk only);
@@ -45,13 +45,13 @@ lifecycle policy is set at creation: `freezeAfterSeconds`, `stopAfterSeconds`
 
 | Method | What it does |
 | --- | --- |
-| `acquireSandbox(userKey, { policy?, template? })` | Create or wake the sandbox behind a key (idempotent); both options apply only when this call creates it |
+| `acquireSandbox(name, { policy?, template? })` | Create or wake the sandbox behind a name (idempotent); both options apply only when this call creates it |
 | `listSandboxes()` | `{ sandboxes, silent? }` — every sandbox with its current lifecycle state; at the gateway, every node's, `silent` naming a node it could not include |
-| `execCommand(userKey, command, opts?)` | Run a shell command; buffered stdout/stderr and the real exit code |
-| `writeFiles(userKey, files)` | Write files onto the sandbox disk (relative paths land under `/home/user`) |
-| `readFile(userKey, path)` | Read a file back as bytes |
-| `rebuildSandbox(userKey)` | Swap the container, keep `/home/user` — next use starts on the current image of its template (or the base image) |
-| `releaseSandbox(userKey)` | Destroy the sandbox (idempotent) |
+| `execCommand(name, command, opts?)` | Run a shell command; buffered stdout/stderr and the real exit code |
+| `writeFiles(name, files)` | Write files onto the sandbox disk (relative paths land under `/home/user`) |
+| `readFile(name, path)` | Read a file back as bytes |
+| `rebuildSandbox(name)` | Swap the container, keep `/home/user` — next use starts on the current image of its template (or the base image) |
+| `destroySandbox(name)` | Destroy the sandbox (idempotent) |
 | `registerTemplate(name, image)` | Name a Docker image on the host as a template (an upsert — re-register to upgrade) |
 | `listTemplates()` | Every registered template |
 | `removeTemplate(name)` | Remove a template's registration; refused (409) while sandboxes use it |

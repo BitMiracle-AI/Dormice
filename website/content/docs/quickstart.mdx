@@ -77,13 +77,17 @@ The full wire surface is in the [HTTP API reference](/docs/http-api).
 ## Use the CLI instead
 
 The `dor` command (long form: `dormice`) covers the same ground from a
-shell. It connects with the two environment variables from step 1:
+shell. It connects with the two environment variables from step 1.
+
+The CLI works on sandboxes that exist; it does not create one. Create
+`my-agent` first with the one `acquireSandbox` call of the
+[curl](#use-curl-instead) section above, then:
 
 ```sh
-dor sandbox ls                        # every sandbox, with lifecycle state (lists: the daemon's address, step 1)
+dor sandbox ls                        # every sandbox, with lifecycle state
 dor sandbox exec my-agent 'uname -r'  # run a command, exit code passes through
 dor sandbox push my-agent ./data.csv  # copy a file in…
-dor sandbox pull my-agent notes.txt   # …and out
+dor sandbox pull my-agent data.csv    # …and out
 dor sandbox rebuild my-agent          # fresh container, /home/user kept
 dor sandbox destroy my-agent          # destroy
 dor doctor                            # can this machine run sandboxes?

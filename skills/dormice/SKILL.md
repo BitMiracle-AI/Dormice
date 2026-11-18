@@ -23,21 +23,21 @@ acquire brings them back. Two facts drive every workflow below:
 
 ## Connecting
 
-Two doors, both bound to `127.0.0.1` only: the gateway on `3677` (the
-console, templates, API keys, settings, and every per-sandbox verb, which
-it forwards to the node) and the daemon on `3676` (the sandbox verbs plus
-the list and observation verbs the gateway does not answer yet). On the
-server itself use those addresses directly; from another machine the
-operator has either an SSH tunnel (`ssh -L 3677:127.0.0.1:3677 -L
-3676:127.0.0.1:3676 root@host`) or a reverse-proxy domain in front of the
-gateway (then use `https://their-domain`). Auth is one API token (created
-by the installer, hex): ask the user for the endpoint and token,
-conventionally held in `DORMICE_ENDPOINT` / `DORMICE_API_TOKEN`. API keys
-minted in the console (or with `dor apikey create <name>`) open the
-gateway wherever the token does — same variables, revocable per client —
-except the verbs that configure the fleet (keys, settings, templates,
-domains), which require the token (keys cannot manage keys); a daemon
-knows only the token.
+One door, bound to `127.0.0.1` only: the gateway on `3677`. It answers
+the console, templates, API keys, settings and the fleet's own figures
+itself, puts the lists together from every node's, and forwards every
+per-sandbox verb — and a host reading — to the node concerned (the
+daemon behind it, on `3676`, is the gateway's to talk to). On the
+server itself use that address directly; from another machine the
+operator has either an SSH tunnel (`ssh -L 3677:127.0.0.1:3677
+root@host`) or a reverse-proxy domain in front of the gateway (then use
+`https://their-domain`). Auth is one API token (created by the installer,
+hex): ask the user for the endpoint and token, conventionally held in
+`DORMICE_ENDPOINT` / `DORMICE_API_TOKEN`. API keys minted in the console
+(or with `dor apikey create <name>`) open the gateway wherever the token
+does — same variables, revocable per client — except the verbs that
+configure the fleet (keys, settings, templates, domains), which require
+the token (keys cannot manage keys).
 
 ## Pick an entry path
 
@@ -155,7 +155,7 @@ status flips to `ready`.
 dor sandbox ls                        # every sandbox, with lifecycle state
 dor sandbox exec my-agent 'uname -r'  # exit code passes through
 dor sandbox push my-agent ./data.csv  # → /home/user/data.csv
-dor sandbox pull my-agent notes.txt
+dor sandbox pull my-agent data.csv
 dor sandbox rebuild my-agent          # fresh container, /home/user kept
 dor sandbox meta my-agent app=crawler # replace labels (no args = show)
 dor sandbox destroy my-agent

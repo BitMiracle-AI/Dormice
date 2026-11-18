@@ -38,5 +38,5 @@ console.log(visit.stdout.trimEnd());
 
 // Deliberately NOT destroyed — a resident agent's sandbox outlives every run
 // of this script. When you are done playing:
-//   dor sandbox release example-resident-agent
+//   dor sandbox destroy example-resident-agent
 console.log('\nleft running; the journal will still be here tomorrow.');
