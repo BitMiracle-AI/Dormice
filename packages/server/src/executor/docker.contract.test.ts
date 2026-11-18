@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { execa } from 'execa';
 import Docker from 'dockerode';
 import { afterAll, describe, expect, it } from 'vitest';
 import { describeExecutorContract } from './contract';
@@ -404,6 +407,70 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
         expect(error.message).toBe(
           'cannot read /home/user/sealed.txt: the sandbox user lacks read permission there — read a file the sandbox user can access',
         );
+      } finally {
+        await executor.destroy(id).catch(() => {});
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    }, 120_000);
+  });
+
+  /**
+   * Docker-only: the busy-mount semantics of teardownDisk need a real
+   * loop mount and a real holder process — the fake has no mount to hold
+   * busy. One exam, all four physical layers: the image file survives a
+   * busy destroy (no deleted-open leak), the mount stays, the loop stays
+   * associated; once the holder is gone, a retry clears every layer and
+   * detaches the loop explicitly.
+   */
+  describe('DockerExecutor: teardownDisk keeps a busy mount intact and clears all four layers once freed', () => {
+    it('a live holder under the mount makes destroy report busy with the image untouched; a retry after it exits leaves no layer behind', async () => {
+      const dataDir = await mkdtemp(
+        path.join(tmpdir(), 'dormice-teardown-contract-'),
+      );
+      const executor = new DockerExecutor({
+        baseImage: () => image,
+        registry: { address: () => null, username: 'dormice', password: 'x' },
+        dataDir,
+        resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+        pidsLimit: () => 256,
+        reclaimTimeoutSeconds: 45,
+      });
+      const id = randomUUID();
+      const img = path.join(dataDir, 'disks', `${id}.img`);
+      const mnt = path.join(dataDir, 'mnt', id);
+      try {
+        await executor.create(id);
+        // A holder whose cwd lives under the mount: umount cannot get past
+        // it (EBUSY), the exact shape a leaked sandbox leaves behind.
+        const holder = spawn('sleep', ['120'], { cwd: mnt, stdio: 'ignore' });
+        try {
+          await expect(executor.destroy(id)).rejects.toThrow(
+            /disk busy: .+ still mounted/,
+          );
+          expect(existsSync(img)).toBe(true);
+          expect(
+            (await execa('mountpoint', ['-q', mnt], { reject: false }))
+              .exitCode,
+          ).toBe(0);
+          expect(
+            (await execa('losetup', ['-j', img], { reject: false })).exitCode,
+          ).toBe(0);
+        } finally {
+          holder.kill('SIGKILL');
+        }
+        // Freed: the retry clears all four layers — image, mount, and the
+        // loop association, swept from the full loop list (the ledger row
+        // is lifecycle's exam, via listDisks). losetup -j cannot be the
+        // judge here: with the backing file gone it exits 0 regardless.
+        await executor.destroy(id);
+        expect(existsSync(img)).toBe(false);
+        expect(
+          (await execa('mountpoint', ['-q', mnt], { reject: false })).exitCode,
+        ).not.toBe(0);
+        const allLoops = (
+          await execa('losetup', ['-a'], { reject: false })
+        ).stdout;
+        expect(allLoops).not.toContain(id);
       } finally {
         await executor.destroy(id).catch(() => {});
         await rm(dataDir, { recursive: true, force: true });
