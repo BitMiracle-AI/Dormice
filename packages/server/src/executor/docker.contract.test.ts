@@ -448,6 +448,69 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
     }, 120_000);
   });
 
+  /**
+   * Docker-only: the fake's file tree has no links — a path there is the
+   * node itself. What is pinned is the scripts' side (docker-scripts.ts
+   * STAT_SCRIPT, LIST_DIR_SCRIPT): the path asked about is followed, as
+   * every script that opens it follows it.
+   */
+  describe('DockerExecutor: a path that is a link is what it points at', () => {
+    it('a linked file stats and streams as a file, a linked directory lists its entries, a link to nothing is no such file', async () => {
+      const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-contract-'));
+      const executor = new DockerExecutor({
+        baseImage: () => image,
+        registry: { address: () => null, username: 'dormice', password: 'x' },
+        dataDir,
+        resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+        pidsLimit: () => 256,
+        reclaimTimeoutSeconds: 45,
+      });
+      const id = randomUUID();
+      try {
+        await executor.create(id);
+        const made = await executor.exec(id, {
+          command: [
+            'cd /home/user',
+            'mkdir real && echo inner > real/inner.txt',
+            'ln -s real linked-dir',
+            'ln -s real/inner.txt linked-file',
+            'ln -s nowhere dangling',
+          ].join(' && '),
+          timeoutSeconds: 60,
+        });
+        expect(made.exitCode).toBe(0);
+
+        expect(await executor.statEntry(id, 'linked-file')).toMatchObject({
+          type: 'file',
+          sizeBytes: 6,
+        });
+        expect(await executor.statEntry(id, 'linked-dir')).toMatchObject({
+          type: 'dir',
+        });
+        const chunks: Buffer[] = [];
+        await executor.readFileStream(id, 'linked-file', (chunk) => {
+          chunks.push(chunk);
+        });
+        expect(Buffer.concat(chunks).toString()).toBe('inner\n');
+        // The entries of the directory the link points at, under the path
+        // that was asked for.
+        expect(
+          (await executor.listDir(id, 'linked-dir', 1)).map((e) => e.path),
+        ).toEqual(['/home/user/linked-dir/inner.txt']);
+        // On the stock image /bin is a link to usr/bin.
+        expect((await executor.listDir(id, '/bin', 1)).length).toBeGreaterThan(
+          10,
+        );
+        await expect(executor.statEntry(id, 'dangling')).rejects.toThrow(
+          /no such file/i,
+        );
+      } finally {
+        await executor.destroy(id);
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    }, 120_000);
+  });
+
   afterAll(async () => {
     try {
       await new Docker().getImage(ALT_IMAGE).remove();

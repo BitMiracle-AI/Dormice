@@ -82,17 +82,36 @@ export const READ_FILE_RANGE_SCRIPT = [
  * $1 = absolute dir, $2 = depth. One NUL-terminated record per entry, tab
  * separated with the path last, so a path containing tabs still parses
  * (nothing else can contain a tab, and a path cannot contain a NUL).
+ *
+ * -H: the path asked about is followed when it is a link, as the two
+ * tests above it follow it — without it a linked directory passed both
+ * and then listed nothing: `/bin`, `/lib` and `/sbin` are links on the
+ * stock image, and so is every package a pnpm install leaves in
+ * node_modules. Links met below it are not followed (-H is the
+ * command-line argument's alone), so a listing never walks out of the
+ * tree it was asked for. Real envd lists the same way: the root
+ * resolved, the walk not.
  */
 export const LIST_DIR_SCRIPT = [
   `[ -e "$1" ] || exit ${NO_SUCH_FILE_EXIT}`,
   `[ -d "$1" ] || exit ${NOT_A_DIR_EXIT}`,
-  `exec find "$1" -mindepth 1 -maxdepth "$2" -printf '%y\\t%s\\t%T@\\t%m\\t%u\\t%g\\t%p\\0'`,
+  `exec find -H "$1" -mindepth 1 -maxdepth "$2" -printf '%y\\t%s\\t%T@\\t%m\\t%u\\t%g\\t%p\\0'`,
 ].join('\n');
 
-/** $1 = absolute path. --printf, not -c: only --printf interprets \t. */
+/**
+ * $1 = absolute path. --printf, not -c: only --printf interprets \t.
+ *
+ * -L: a link is what it points at, as it is to the test above and to
+ * every script that opens the path — and to real envd, whose Stat types
+ * a link by its target and whose download opens it. Without it a link
+ * to a file was typed neither file nor directory and its download
+ * refused as "not a regular file" (`/etc/os-release`, a venv's
+ * `bin/python`), while the native readFile of the same path read it. A
+ * link to nothing is still "no such file": the test above follows too.
+ */
 export const STAT_SCRIPT = [
   `[ -e "$1" ] || exit ${NO_SUCH_FILE_EXIT}`,
-  `exec stat --printf '%F\\t%s\\t%Y\\t%a\\t%U\\t%G' -- "$1"`,
+  `exec stat -L --printf '%F\\t%s\\t%Y\\t%a\\t%U\\t%G' -- "$1"`,
 ].join('\n');
 
 /** $1 = absolute path. Exists (whatever it is) -> "already there", else mkdir -p. */
