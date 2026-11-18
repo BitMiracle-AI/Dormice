@@ -649,6 +649,38 @@ describe('E2B envd surface', () => {
     expect(res.json().code).toBe('unauthenticated');
   });
 
+  it('only the health route answers without the token: a query that ends in /health opens no other door', async () => {
+    const t = testApp();
+    const { sandboxID } = await createSandbox(t);
+    await putFile(t, sandboxID, 'secret.txt', 'the tenant keeps this\n');
+    const bare = (method: 'GET' | 'POST', url: string) =>
+      t.app.inject({
+        method,
+        url: `/e2b/envd${url}`,
+        headers: { 'e2b-sandbox-id': sandboxID },
+      });
+    // What the hook once let through: it judged the URL, query and all.
+    for (const url of [
+      '/files?path=secret.txt&x=/health',
+      '/files?path=secret.txt&username=root&x=/health',
+    ]) {
+      const res = await bare('GET', url);
+      expect(res.statusCode, url).toBe(401);
+      expect(res.body, url).not.toContain('the tenant keeps this');
+    }
+    // And what it never did: a path below /files, the plain request.
+    for (const url of [
+      '/files/health?path=secret.txt',
+      '/files?path=secret.txt',
+    ]) {
+      expect((await bare('GET', url)).statusCode, url).toBe(401);
+    }
+    // The probe itself is open — with a query too, which the old hook,
+    // reading the URL's end, refused.
+    expect((await bare('GET', '/health')).statusCode).toBe(204);
+    expect((await bare('GET', '/health?x=1')).statusCode).toBe(204);
+  });
+
   it('a token derived from the API token no longer opens the envd door', async () => {
     // The decoupling pin: envd tokens derive from the ledger's signing
     // secret. If someone re-couples them to the API token, this goes red.

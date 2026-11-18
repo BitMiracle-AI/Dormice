@@ -12,6 +12,13 @@ import { registerProcessRoutes } from './process';
 import { createEnvdContext, sandboxIdOf, UNLIMITED_BODY_BYTES } from './shared';
 import { registerWatchRoutes } from './watch';
 
+declare module 'fastify' {
+  interface FastifyContextConfig {
+    /** An envd route that answers without the sandbox's access token. /health is the only one. */
+    open?: boolean;
+  }
+}
+
 /**
  * The envd surface: what the official SDK reaches through its `sandboxUrl`
  * option. One origin serves every sandbox — the SDK attaches an
@@ -93,11 +100,18 @@ export const e2bEnvdRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
   });
 
   // Auth: X-Access-Token must be the HMAC minted for exactly this sandbox.
-  // /health stays open like real envd's — it is how isRunning() probes.
-  // Preflights pass by necessity: browsers send them credential-less, so
-  // there is nothing to judge — the actual request is.
+  // /health stays open like real envd's — it is how isRunning() probes —
+  // and says so itself, on its own route (config.open below): for the
+  // exemption, the route the request matched is asked, never the URL.
+  // The URL carries the query, and a hook that let through whatever
+  // ended in "/health" let through `GET /files?path=…&x=/health` — any
+  // file of any sandbox, read as any user, by whoever knew its id, which
+  // every preview URL spells out (found by review, 2026-11-17; in since
+  // the surface's first day). Preflights pass by necessity: browsers send
+  // them credential-less, so there is nothing to judge — the actual
+  // request is.
   app.addHook('onRequest', async (request) => {
-    if (request.method === 'GET' && request.url.endsWith('/health')) return;
+    if (request.routeOptions.config.open === true) return;
     if (request.method === 'OPTIONS') return;
     const sandboxId = sandboxIdOf(request);
     const header = request.headers['x-access-token'];
@@ -125,7 +139,7 @@ export const e2bEnvdRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
     }
   });
 
-  app.get('/health', async (request, reply) => {
+  app.get('/health', { config: { open: true } }, async (request, reply) => {
     // No auth, no wake — a probe must stay cheap and honest. 502 = not
     // running, the exact signal isRunning() keys on.
     const header = request.headers['e2b-sandbox-id'];
