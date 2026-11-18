@@ -110,7 +110,12 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
       return;
     }
     const body = JSON.stringify({ message });
-    res.writeHead(502, {
+    // The reason spelled out: a writeHead that threw (handleRequest's, on
+    // an answer HTTP cannot carry) may have left one on `res` before it
+    // did — Node's own for the status the app gave — and Node keeps the
+    // first: after an unchunked 200 with a Trailer, the status line read
+    // "502 OK".
+    res.writeHead(502, 'Bad Gateway', {
       'content-type': 'application/json',
       'content-length': String(Buffer.byteLength(body)),
     });
@@ -170,7 +175,23 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
         });
         req.pipe(upstream);
         upstream.on('response', (upRes) => {
-          res.writeHead(upRes.statusCode ?? 502, upRes.headers);
+          // The answer is the sandbox's to write, any bytes at all, and
+          // one this server cannot repeat must not throw here: an
+          // exception in a listener is the daemon's end, and every other
+          // sandbox's streams with it. Node reads "HTTP/1.1 099" as a
+          // response and then refuses to write status 99 (measured
+          // 2026-11-17: one such answer from inside a sandbox took the
+          // process down). The app's failure is a 502, like a port
+          // nobody listens on; closing `res` lets go of the upstream.
+          try {
+            res.writeHead(upRes.statusCode ?? 502, upRes.headers);
+          } catch {
+            refuse(
+              res,
+              `sandbox ${row.id} answered on port ${port} with a response HTTP cannot carry (status ${upRes.statusCode})`,
+            );
+            return;
+          }
           upRes.pipe(res);
         });
         upstream.on('error', () => {

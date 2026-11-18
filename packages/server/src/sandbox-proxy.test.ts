@@ -67,6 +67,7 @@ describe('sandbox port proxy', () => {
     },
   ): Promise<{
     status: number;
+    reason: string;
     body: string;
     headers: http.IncomingHttpHeaders;
   }> {
@@ -87,6 +88,7 @@ describe('sandbox port proxy', () => {
           res.on('end', () =>
             resolve({
               status: res.statusCode ?? 0,
+              reason: res.statusMessage ?? '',
               body,
               headers: res.headers,
             }),
@@ -205,6 +207,49 @@ describe('sandbox port proxy', () => {
     const native = await rawGet(t.port, '/healthz', 'localhost');
     expect(native.status).toBe(200);
     expect(JSON.parse(native.body)).toEqual({ status: 'ok' });
+  });
+
+  it('answers 502 for a sandbox app whose response HTTP cannot carry, and keeps serving', async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    // What any process in a sandbox can be: a socket that answers what
+    // Node parses and then refuses to write — a status below 100, a
+    // Trailer on a response that is not chunked.
+    for (const [answer, named] of [
+      ['HTTP/1.1 099 Weird\r\ncontent-length: 2\r\n\r\nok', 'status 99'],
+      [
+        'HTTP/1.1 200 OK\r\ntrailer: x-sum\r\ncontent-length: 2\r\n\r\nok',
+        'status 200',
+      ],
+    ] as const) {
+      const app = net.createServer((socket) => {
+        socket.on('error', () => {});
+        socket.on('data', () => socket.write(answer));
+      });
+      await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
+      cleanups.push(() => void app.close());
+      const address = app.address();
+      if (address === null || typeof address === 'string') {
+        throw new Error('no port');
+      }
+      t.executor.resolvePortTarget = async () => ({
+        host: '127.0.0.1',
+        port: address.port,
+      });
+
+      const res = await rawRequest(t.port, {
+        path: '/',
+        host: `8000-${sandboxId}.${DOMAIN}`,
+      });
+      expect(res.status, answer).toBe(502);
+      // The refusal's own status line, not the reason the refused answer
+      // had already left on the response.
+      expect(res.reason, answer).toBe('Bad Gateway');
+      expect(JSON.parse(res.body).message, answer).toContain(named);
+      // The daemon is still here: the same door answers the next request.
+      const next = await rawGet(t.port, '/healthz', 'localhost');
+      expect(next.status).toBe(200);
+    }
   });
 
   it('wakes a frozen sandbox on traffic — autoResume, applied to the web', async () => {
