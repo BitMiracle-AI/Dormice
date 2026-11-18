@@ -222,8 +222,10 @@ export function writeShellDeath(
 }
 
 /**
- * Sets or clears the E2B deadline. Both travel together: a deadline without
- * an action (or the reverse) would be a row the scanner cannot interpret.
+ * Sets or clears the E2B deadline. Both travel together here: a deadline
+ * without an action would be a row the scanner cannot interpret. (An
+ * action without a deadline is a sandbox whose pause took its clock off
+ * — setPausedByUser below.)
  */
 export function setDeadline(
   db: Db,
@@ -339,10 +341,22 @@ export function setDiskGb(db: Db, id: string, diskGb: number): SandboxRow {
   return row;
 }
 
-/** Marks an explicit E2B pause; wakes clear it (an awake sandbox is not paused). */
+/**
+ * Puts the user's pause on a sandbox, or takes it off — and the deadline
+ * off the row either way. A paused sandbox has no clock: the deadline is
+ * the running sandbox's, and the one a sandbox was paused under is not
+ * the resumed one's, which gets its own from the connect that resumes
+ * it. Left on the row, the old deadline was there for whatever took the
+ * pause off without setting a new one in the same step — a restore from
+ * the archive, a wake by the native face: the sandbox came back already
+ * past its deadline, the connect that had asked for it answered 404,
+ * and the next scan destroyed it. What the sandbox does at a deadline
+ * (onDeadline) stays: it is also the mark of a sandbox the E2B surface
+ * made.
+ */
 export function setPausedByUser(db: Db, id: string, paused: boolean): void {
   db.update(sandboxes)
-    .set({ pausedByUser: paused })
+    .set({ pausedByUser: paused, deadlineAt: null })
     .where(eq(sandboxes.id, id))
     .run();
 }

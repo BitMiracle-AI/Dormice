@@ -569,6 +569,15 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const { row } = findLive(id);
+      // A sandbox its user paused has no clock to set — the pause took
+      // it off (ledger.ts setPausedByUser) — and the connect that
+      // resumes it gives it one.
+      if (row.pausedByUser) {
+        throw apiError(
+          409,
+          'sandbox is paused — connect resumes it, and sets its timeout',
+        );
+      }
       // setTimeout overwrites in both directions, measured from now — but
       // only for E2B-created sandboxes; native ones stay immortal.
       if (row.onDeadline !== null) {

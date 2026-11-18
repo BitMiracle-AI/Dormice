@@ -135,8 +135,9 @@ Sandboxes created through the [E2B surface](/docs/e2b-sdks) additionally
 carry an absolute deadline (`timeoutMs`), because E2B semantics require
 one: at the deadline the sandbox is killed — or parked, with
 `lifecycle: { onTimeout: 'pause' }`. Activity does not extend a deadline;
-only `create`, `connect`, and `setTimeout()` do. The deadline rule runs
-before the idle rules above.
+only `create`, `connect`, and `setTimeout()` do. A sandbox you `pause()`
+has no deadline while it is paused: `connect` brings it back with a new
+one. The deadline rule runs before the idle rules above.
 
 Natively created sandboxes never get a deadline — permanence is the
 native default, and the E2B compatibility layer never imposes deadlines

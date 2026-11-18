@@ -72,7 +72,12 @@ export const sandboxes = sqliteTable('sandboxes', {
   envs: text('envs'),
   /** ISO 8601; the E2B timeout's absolute deadline. NULL = no deadline. */
   deadlineAt: text('deadline_at'),
-  /** What the scanner does when deadlineAt passes. Non-null iff deadlineAt is. */
+  /**
+   * What becomes of the sandbox when deadlineAt passes. Non-null on every
+   * sandbox the E2B surface created, with a deadline or without: a pause
+   * by its user takes the deadline off (ledger.ts setPausedByUser), and
+   * the next connect or timeout sets one.
+   */
   onDeadline: text('on_deadline', { enum: ['kill', 'pause'] }),
   /**
    * Explicitly paused through the E2B surface and not woken since. Only

@@ -1,5 +1,7 @@
 import { Dormice } from '@dormice/sdk';
+import { Sandbox } from 'e2b';
 import { describe, expect, inject, it } from 'vitest';
+import { door } from './helpers';
 
 // The archive lifecycle, black-box: the daemon runs against the exam's
 // mini S3 (see setup/daemon.ts), so the whole cold path — idle down to
@@ -70,6 +72,47 @@ describe('the archive lifecycle over a real daemon', () => {
 
     await dormice.destroySandbox('archive-key');
   });
+
+  it('a sandbox paused through the official E2B package comes back from the archive by connect, long past the deadline it was paused under', async () => {
+    const dormice = client();
+    const connection = {
+      apiKey: `e2b_${inject('dormiceToken')}`,
+      apiUrl: `${door()}/e2b/api`,
+      sandboxUrl: `${door()}/e2b/envd`,
+    };
+    const name = 'archive-paused-key';
+    const sbx = await Sandbox.create({ ...connection, metadata: { name } });
+    try {
+      await sbx.files.write('kept.txt', 'paused, archived, back');
+      await dormice.updatePolicy(name, {
+        freezeAfterSeconds: 1,
+        stopAfterSeconds: 2,
+        archiveAfterSeconds: 3,
+      });
+      // Killed at its deadline, three seconds on — unless it is paused.
+      await sbx.setTimeout(3_000);
+      expect(await sbx.pause()).toBe(true);
+
+      const deadline = Date.now() + 15_000;
+      for (;;) {
+        const { sandboxes } = await dormice.listSandboxes();
+        const mine = sandboxes.find((s) => s.name === name);
+        if (mine?.state === 'archived') break;
+        if (Date.now() > deadline) {
+          throw new Error(`never archived; last observed: ${mine?.state}`);
+        }
+        await sleep(0.25);
+      }
+
+      const revived = await Sandbox.connect(sbx.sandboxId, connection);
+      expect((await revived.getInfo()).state).toBe('running');
+      expect(await revived.files.read('kept.txt')).toBe(
+        'paused, archived, back',
+      );
+    } finally {
+      await Sandbox.kill(sbx.sandboxId, connection).catch(() => {});
+    }
+  }, 40_000);
 
   it('a destroyed archived sandbox is gone for good', async () => {
     const dormice = client();

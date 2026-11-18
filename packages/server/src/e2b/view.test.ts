@@ -63,13 +63,13 @@ describe('e2bView', () => {
     );
   });
 
-  it('an expired kill deadline outranks an explicit pause: dead is dead', () => {
+  it('an explicit pause outranks an expired kill deadline: a paused sandbox has no timeout running', () => {
     const past = new Date(NOW.getTime() - 1).toISOString();
     expect(
       e2bView(
         row({ deadlineAt: past, onDeadline: 'kill', pausedByUser: true }),
         NOW,
       ),
-    ).toBe('dead');
+    ).toBe('paused');
   });
 });

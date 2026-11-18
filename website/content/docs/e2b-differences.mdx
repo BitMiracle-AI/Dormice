@@ -19,7 +19,7 @@ daemon:
 | --- | --- |
 | `Sandbox.create` / `connect` / `kill` / `list` | `list` filters by state and metadata, and paginates |
 | Timeouts | `timeoutMs` and `setTimeout()` are real absolute deadlines; `lifecycle: { onTimeout: 'pause' }` parks the sandbox instead of killing it |
-| `pause()` / resume | explicit pause; `connect` revives it, files intact |
+| `pause()` / resume | explicit pause — a paused sandbox is not ended by its timeout; `connect` revives it, files intact |
 | `commands.run` | live streaming (`onStdout` / `onStderr`), background + `connect` / `disconnect`, `sendStdin`, `kill`, `list`, per-command `envs`, `user: 'root'`; a non-zero exit raises the SDK's own `CommandExitError` |
 | `pty.*` | `create` / `sendInput` / `resize` / `kill` — a real interactive bash |
 | `files` read / write | text or bytes, streamed, no artificial size cap — the disk quota is the cap |

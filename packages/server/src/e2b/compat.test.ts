@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { sql } from 'drizzle-orm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../app';
 import { Archiver } from '../archive/archiver';
 import { MemStore } from '../archive/mem-store';
@@ -482,6 +482,93 @@ describe('E2B control plane', () => {
     );
     expect(connect.statusCode).toBe(201);
     expect(t.executor.stateOf(sandboxID)).toBe('running');
+  });
+
+  it('a paused sandbox outlives the deadline it was created with: the pause takes its clock off, a scan a day later leaves it be — also one an older build paused, its deadline still on the row — and a connect revives it, files intact, with time ahead of it again', async () => {
+    const t = testApp();
+    // The SDK's defaults: five minutes, killed at the deadline.
+    const { sandboxID } = await createSandbox(t, { timeout: 300 });
+    await putFile(t, sandboxID, 'work.txt', 'a day of work\n');
+    await control(t, 'POST', `/sandboxes/${sandboxID}/pause`, {});
+    // Paused, it has no clock — what it is to do at a deadline stays, and
+    // the end the SDK is told of is far ahead.
+    expect(findById(t.db, sandboxID)).toMatchObject({
+      deadlineAt: null,
+      onDeadline: 'kill',
+    });
+    const info = (await control(t, 'GET', `/sandboxes/${sandboxID}`)).json();
+    expect(info.state).toBe('paused');
+    expect(Date.parse(info.endAt)).toBeGreaterThan(Date.now() + 300_000);
+    // And none can be set while the pause lasts.
+    const timeout = await control(
+      t,
+      'POST',
+      `/sandboxes/${sandboxID}/timeout`,
+      { timeout: 60 },
+    );
+    expect(timeout.statusCode).toBe(409);
+    expect(findById(t.db, sandboxID)?.deadlineAt).toBeNull();
+    // The row as a build before this rule left a paused sandbox: the
+    // pause, and the deadline it was created with, long past.
+    setDeadline(t.db, sandboxID, {
+      deadlineAt: new Date(Date.now() - 60_000).toISOString(),
+      onDeadline: 'kill',
+    });
+    // Beside it, a sandbox nobody paused.
+    const running = await createSandbox(t, { timeout: 300 });
+
+    // A day later the deadline both were created with is long past: the
+    // running one is dead by it, the paused one is where it was left.
+    const nextDay = new Date(Date.now() + 24 * 3600 * 1000);
+    const sweep = await scanOnce(t.db, t.executor, t.locks, nextDay);
+    expect(sweep.expiredKilled).toBe(1);
+    expect(findById(t.db, running.sandboxID)).toBeUndefined();
+    expect(findById(t.db, sandboxID)?.state).toBe('frozen');
+
+    const connect = await control(
+      t,
+      'POST',
+      `/sandboxes/${sandboxID}/connect`,
+      { timeout: 300 },
+    );
+    expect(connect.statusCode).toBe(201);
+    const back = await t.app.inject({
+      method: 'GET',
+      url: '/e2b/envd/files?path=work.txt',
+      headers: envdHeaders(t, sandboxID),
+    });
+    expect(back.body).toBe('a day of work\n');
+    // Running again, with its timeout ahead of it.
+    const deadline = findById(t.db, sandboxID)?.deadlineAt;
+    expect(Date.parse(deadline ?? '')).toBeGreaterThan(Date.now() + 290_000);
+  });
+
+  it('a paused sandbox the native face wakes runs on with no deadline, not under the one it was paused with', async () => {
+    const t = testApp();
+    const { sandboxID } = await createSandbox(t, { timeout: 300 });
+    await control(t, 'POST', `/sandboxes/${sandboxID}/pause`, {});
+    // As an older build left it: the deadline still on the row, and past.
+    setDeadline(t.db, sandboxID, {
+      deadlineAt: new Date(Date.now() - 60_000).toISOString(),
+      onDeadline: 'kill',
+    });
+    const name = findById(t.db, sandboxID)?.name;
+    const woken = await t.app.inject({
+      method: 'POST',
+      url: '/acquireSandbox',
+      headers: { authorization: `Bearer ${TOKEN}` },
+      payload: { name },
+    });
+    expect(woken.statusCode).toBe(200);
+    expect(findById(t.db, sandboxID)).toMatchObject({
+      state: 'active',
+      pausedByUser: false,
+      deadlineAt: null,
+    });
+    // The scan that used to destroy it under its caller's feet.
+    const sweep = await scanOnce(t.db, t.executor, t.locks, new Date());
+    expect(sweep.expiredKilled).toBe(0);
+    expect(findById(t.db, sandboxID)?.state).toBe('active');
   });
 
   it('pause with memory:false maps to stopped — filesystem only, cold boot on resume', async () => {
@@ -2972,10 +3059,10 @@ describe('E2B surface vs the archiver', () => {
   }
 
   /**
-   * Walks an autoPause sandbox down to archived. Only pause-type sandboxes
-   * can ever get there on this surface: a kill-type deadline destroys the
-   * sandbox long before any archive threshold — which is why every test
-   * here creates with autoPause.
+   * Walks an autoPause sandbox down to archived. A sandbox created to be
+   * killed at its deadline gets there one way only, paused by its user
+   * (the test of that below walks by itself): running, the deadline
+   * destroys it long before any archive threshold.
    */
   async function walkToArchived(
     t: ReturnType<typeof archiverTestApp>,
@@ -3022,6 +3109,81 @@ describe('E2B surface vs the archiver', () => {
     // The envd face serves immediately: the restore really finished.
     const list = await envdRpc(t, sandboxID, '/process.Process/List', {});
     expect(list.statusCode).toBe(200);
+  });
+
+  it('a sandbox its user paused comes back from the archive, by connect and by its name, long after the deadline it was created with', async () => {
+    // The clock really travels here: what a connect makes of a deadline
+    // is judged against it, not against a scan's `now`.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      for (const way of ['connect', 'name'] as const) {
+        const t = archiverTestApp();
+        // The SDK's defaults — five minutes, killed at the deadline.
+        const name = `kept-by-${way}`;
+        const { sandboxID } = await createSandbox(t, {
+          timeout: 300,
+          metadata: { name },
+        });
+        await putFile(t, sandboxID, 'work.txt', 'a week of work\n');
+        const paused = await control(
+          t,
+          'POST',
+          `/sandboxes/${sandboxID}/pause`,
+          {},
+        );
+        expect(paused.statusCode).toBe(204);
+        // The harder row: one an older build paused, the deadline it was
+        // created with still on it.
+        setDeadline(t.db, sandboxID, {
+          deadlineAt: new Date(Date.now() + 300_000).toISOString(),
+          onDeadline: 'kill',
+        });
+
+        // Left alone, the default idle policy stops it at three days and
+        // archives it at seven.
+        const pausedAt = Date.now();
+        for (const days of [3, 7]) {
+          vi.setSystemTime(pausedAt + days * 86_400_000);
+          await scanOnce(t.db, t.executor, t.locks, new Date(), t.archiver);
+        }
+        expect(findById(t.db, sandboxID)?.state).toBe('archived');
+
+        const back =
+          way === 'connect'
+            ? await control(t, 'POST', `/sandboxes/${sandboxID}/connect`, {
+                timeout: 300,
+              })
+            : await control(t, 'POST', '/sandboxes', {
+                timeout: 300,
+                metadata: { name },
+              });
+        expect(back.statusCode).toBe(201);
+        expect(back.json().sandboxID).toBe(sandboxID);
+        const file = await t.app.inject({
+          method: 'GET',
+          url: '/e2b/envd/files?path=work.txt',
+          headers: envdHeaders(t, sandboxID),
+        });
+        expect(file.body).toBe('a week of work\n');
+        // Running again with its timeout ahead of it, and the next scan
+        // finds nothing to end.
+        const deadline = findById(t.db, sandboxID)?.deadlineAt;
+        expect(Date.parse(deadline ?? '')).toBeGreaterThan(
+          Date.now() + 290_000,
+        );
+        const sweep = await scanOnce(
+          t.db,
+          t.executor,
+          t.locks,
+          new Date(),
+          t.archiver,
+        );
+        expect(sweep.expiredKilled).toBe(0);
+        expect(findById(t.db, sandboxID)?.state).toBe('active');
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('answers 502 for envd on a paused-archived sandbox WITHOUT restoring it', async () => {

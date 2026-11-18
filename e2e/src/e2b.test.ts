@@ -347,15 +347,21 @@ describe('official e2b SDK against the daemon', () => {
     }
   }, 20_000);
 
-  it('pause and connect: explicit pause parks, connect resumes, files intact', async () => {
+  it('pause and connect: explicit pause parks and outlives the deadline the sandbox was paused under, connect resumes, files intact', async () => {
     const sbx = await Sandbox.create(connection());
     try {
       await sbx.files.write('nap.txt', 'through the nap');
+      // Three seconds to live, set last: only the pause has to beat them.
+      await sbx.setTimeout(3_000);
       expect(await sbx.pause()).toBe(true);
       expect(await sbx.isRunning()).toBe(false);
       expect((await sbx.getInfo()).state).toBe('paused');
       // Pausing an already-paused sandbox reports false, not an error.
       expect(await sbx.pause()).toBe(false);
+      // Past the deadline it was paused under, plus a scanner sweep (the
+      // e2e daemon sweeps every second): left running, it would be gone.
+      await sleep(4.5);
+      expect((await sbx.getInfo()).state).toBe('paused');
 
       const revived = await Sandbox.connect(sbx.sandboxId, connection());
       expect((await revived.getInfo()).state).toBe('running');
@@ -363,7 +369,7 @@ describe('official e2b SDK against the daemon', () => {
     } finally {
       await Sandbox.kill(sbx.sandboxId, connection()).catch(() => {});
     }
-  });
+  }, 20_000);
 
   it('setTimeout extends the lease', async () => {
     const sbx = await Sandbox.create({ ...connection(), timeoutMs: 2_000 });

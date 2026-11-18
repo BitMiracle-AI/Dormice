@@ -2,6 +2,7 @@ import type { Archiver } from './archive/archiver';
 import type { Db } from './db/db';
 import { findById, listSandboxes } from './db/ledger';
 import type { SandboxRow } from './db/schema';
+import { e2bView } from './e2b/view';
 import type { WatcherTable } from './e2b/watcher-table';
 import type { Executor } from './executor/executor';
 import type { KeyedQueue } from './keyed-queue';
@@ -21,10 +22,13 @@ export interface ScanResult {
 /**
  * The E2B deadline rule. Unlike the idle rules it is an absolute clock —
  * E2B kills a sandbox at its deadline even mid-command; activity does not
- * extend it, only create/connect/setTimeout do. `kill` applies from any
- * state (destroy handles them all); `pause` only has physical work while
- * the sandbox is still active — colder states already satisfy it, and the
- * logical view reads the expired deadline directly.
+ * extend it, only create/connect/setTimeout do. What the deadline has made
+ * of a sandbox is e2bView's to say, and the physical move follows it: a
+ * sandbox the wire calls dead is destroyed, from any state (destroy
+ * handles them all); one it calls paused is frozen while it is still
+ * active — colder states already satisfy it. A sandbox its user paused is
+ * never dead by a deadline (view.ts has what reading the deadline here a
+ * second time, the other way round, cost).
  */
 function dueDeadline(row: SandboxRow, now: Date): 'kill' | 'pause' | null {
   if (row.state === 'restoring') {
@@ -34,11 +38,9 @@ function dueDeadline(row: SandboxRow, now: Date): 'kill' | 'pause' | null {
     // logical view already reports the expired deadline as dead.
     return null;
   }
-  if (row.deadlineAt === null || Date.parse(row.deadlineAt) > now.getTime()) {
-    return null;
-  }
-  if (row.onDeadline !== 'pause') return 'kill';
-  return row.state === 'active' ? 'pause' : null;
+  const view = e2bView(row, now);
+  if (view === 'dead') return 'kill';
+  return view === 'paused' && row.state === 'active' ? 'pause' : null;
 }
 
 /**
