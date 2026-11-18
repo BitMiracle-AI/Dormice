@@ -1297,7 +1297,11 @@ EOF
 note "the fleet's registry: ${FLEET_REGISTRY}; base image: ${FLEET_BASE_IMAGE}"
 if [ "$FLEET_REGISTRY" != - ]; then
   cert_dir="/etc/docker/certs.d/$FLEET_REGISTRY"
-  if [ -f "$cert_dir/ca.crt" ]; then
+  # -s, not -f: a fetch that failed (the registry's port not open yet) has
+  # already created the file, empty, by its redirection — and an empty file
+  # taken for a pinned certificate failed every later run at the check
+  # below, blaming a registry that was answering.
+  if [ -s "$cert_dir/ca.crt" ]; then
     note "[skip] the registry's certificate is pinned at $cert_dir/ca.crt"
   else
     install -d "$cert_dir"
