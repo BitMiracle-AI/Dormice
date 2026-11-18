@@ -92,8 +92,10 @@ bundle, and a frozen or stopped one adopts it the next time it wakes.
 The store in force is configured live from the console's settings page
 (the archive store card) — including on a fleet that booted with none of
 these set. The four core variables come as a set; a partial set refuses
-to boot, naming the missing variables. With a store configured, stopped
-sandboxes [archive](/docs/archiving) after 7 more idle days by default.
+to boot, naming the missing variables. Seeded at the gateway's first
+start, they also set the default archive threshold to seven days; a
+store configured later leaves it at "never" until you switch it on
+([Archiving](/docs/archiving)).
 
 | Variable | Default | What it does |
 | --- | --- | --- |

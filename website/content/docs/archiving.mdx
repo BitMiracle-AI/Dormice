@@ -26,8 +26,15 @@ next check-in; no restart.
 gateway's first-boot seeds — [reference](/docs/configuration#archiver-s3)
 — handy for provisioning a fresh machine from a config file.)
 
-With a store configured, stopped sandboxes archive after 7 more idle
-days by default. Tune it per sandbox with the policy:
+Configuring the store does not by itself send anything to it: the
+default policy's archive threshold stays at "never" until you switch it
+on — in the console's settings, in the default policy dialog, or
+`updateSettings { defaultPolicy }`. (A gateway whose very first start was
+seeded with the `DORMICE_S3_*` variables begins with seven days.) The
+threshold is counted from a sandbox's last activity, like the other two,
+and the default applies to sandboxes created from then on; an existing
+sandbox takes one through `updatePolicy`. Or set it per sandbox with the
+policy:
 
 ```ts
 await client.acquireSandbox('user-42', {
@@ -97,6 +104,7 @@ retry is clean.
 
 There is one object per sandbox (`disks/<sandboxId>.tar.zst`). A
 successful restore deletes the object, and destroying an archived
-sandbox deletes it too — nothing leaks in the bucket. If you unset the
-S3 variables while sandboxes sit archived, touching one answers a 503
-naming the missing variables.
+sandbox deletes it too — nothing leaks in the bucket. Should a sandbox
+ever be found archived with no store in force, acquiring it answers a
+503 — `connect`, through an E2B SDK, a 502 — that says to configure one
+in the console settings.

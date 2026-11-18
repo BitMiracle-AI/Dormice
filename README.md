@@ -178,27 +178,21 @@ explicitly, one of two ways:
 
 ## Cold archive (S3, optional)
 
-Configure a store in the console's settings page — or seed the four
-`DORMICE_S3_*` variables in the gateway's env (`/etc/dormice/gateway.env`)
-— and idle sandboxes take the last step down: a week after stopping (tunable per sandbox via
-`archiveAfterSeconds`), the disk is packed with `tar` + `zstd`, shipped to
-any S3-compatible bucket (AWS, Cloudflare R2, MinIO, Alibaba OSS in
-S3-compat mode), and freed locally. The next `acquireSandbox` answers
-`{ status: 'restoring', progress }` immediately and flips to `ready` once
-the disk is back — slow wake-ups are honest, never a silent hang.
+Configure a store in the console's settings page, then switch on the
+default policy's archive threshold there (configuring the store alone
+leaves it at "never"; the threshold applies to sandboxes created from then
+on, and `updatePolicy` sets it on existing ones). Idle sandboxes then take
+the last step down: that long after their last activity (tunable per
+sandbox via `archiveAfterSeconds`), the disk is packed with `tar` + `zstd`,
+shipped to any S3-compatible bucket (AWS, Cloudflare R2, MinIO, Alibaba
+OSS in S3-compat mode), and freed locally. The next `acquireSandbox`
+answers `{ status: 'restoring', progress }` immediately and flips to
+`ready` once the disk is back — slow wake-ups are honest, never a silent
+hang. See [Archiving](website/content/docs/archiving.mdx).
 
-```sh
-DORMICE_S3_ENDPOINT=https://s3.example.com   # full URL; MinIO speaks http
-DORMICE_S3_BUCKET=dormice-archive
-DORMICE_S3_ACCESS_KEY_ID=...
-DORMICE_S3_SECRET_ACCESS_KEY=...
-# DORMICE_S3_REGION=us-east-1
-# DORMICE_S3_FORCE_PATH_STYLE=true           # MinIO needs this
-```
-
-Unset, the feature is honestly absent: sandboxes park at `stopped`
-forever, and a policy asking to archive is refused rather than silently
-stored. The bucket must exist; the host needs `zstd` (`install.sh`
+With no store configured, the feature is honestly absent: sandboxes park
+at `stopped` forever, and a policy asking to archive is refused rather
+than silently stored. The bucket must exist; the host needs `zstd` (`install.sh`
 installs it, `dor doctor` checks it).
 
 ## Host prerequisites (docker executor)

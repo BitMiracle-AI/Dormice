@@ -185,7 +185,7 @@ seconds since last activity, ordering freeze ≤ stop ≤ archive:
 | --- | --- | --- |
 | `freezeAfterSeconds` | 10 minutes | — (freezing is always on) |
 | `stopAfterSeconds` | 3 days | never stop |
-| `archiveAfterSeconds` | 7 days when S3 is configured, else never | never archive |
+| `archiveAfterSeconds` | never, until an archive store is configured and the fleet's default switched on | never archive |
 
 The pattern Dormice was built for — one permanent sandbox per agent:
 
