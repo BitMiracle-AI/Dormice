@@ -897,14 +897,20 @@ EOF
       printf '%s\n' "$leftovers" | sed 's/^/      /'
     fi
   fi
-  if [ ! -f /etc/systemd/system/caddy.service ]; then
+  # A unit only where systemd knows none, and for the caddy that is here.
+  # A host with a packaged Caddy has its unit under /lib and its binary in
+  # /usr/bin: a unit written to /etc regardless shadowed the package's and
+  # named a binary this script never installed — nothing showed until the
+  # next restart of caddy, which then failed 203/EXEC in a loop and took
+  # the operator's own sites with it.
+  if ! systemctl cat caddy.service >/dev/null 2>&1; then
     cat >/etc/systemd/system/caddy.service <<EOF
 [Unit]
 Description=Caddy reverse proxy for Dormice
 After=network.target
 
 [Service]
-ExecStart=/usr/local/bin/caddy run --config $CADDYFILE
+ExecStart=$(command -v caddy) run --config $CADDYFILE
 Restart=always
 
 [Install]
