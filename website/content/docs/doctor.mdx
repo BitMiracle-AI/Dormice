@@ -12,6 +12,30 @@ dor doctor           # every check, including probes that start a real container
 dor doctor --quick   # skip the container probes
 ```
 
+Doctor judges the configuration it is run with — the `DORMICE_*`
+variables of its own environment. The installer runs it with the
+installed units' env files loaded; run by hand in a bare root shell it
+sees none of them: the token check warns (the fix it prints is for a
+machine that has no token yet — the installed one is in the env file),
+and the checks keyed on the executor, the base image, the registry, the
+managed front door and the S3 seed report *skip*, the five container
+probes with them. To check the installed machine as the installer does,
+load the files first. On the gateway machine, both:
+
+```sh
+( set -a; . /etc/dormice/env; . /etc/dormice/gateway.env; set +a; dor doctor )
+```
+
+On a node, its one file — and the fleet's base image and registry
+address, which no file on a node names: the installer learns them from
+the gateway for its own run, and the gateway's `getConfig` answers both
+(`settings.baseImage`, `settings.registryAddress`):
+
+```sh
+( set -a; . /etc/dormice/env; set +a
+  DORMICE_BASE_IMAGE=<base image> DORMICE_REGISTRY_ADDRESS=<host:port> dor doctor )
+```
+
 Three rules shape it:
 
 - **Read-only.** Doctor names the fix but never applies it. Fixing is
