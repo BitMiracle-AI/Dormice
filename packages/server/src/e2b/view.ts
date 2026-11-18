@@ -14,7 +14,10 @@ export type E2bState = 'running' | 'paused' | 'dead';
  * deadline reports `dead` — the sandbox is protocol-gone the moment the
  * deadline passes; the scanner's physical teardown follows on its own beat.
  */
-export function e2bView(row: SandboxRow, now: Date): E2bState {
+export function e2bView(
+  row: Pick<SandboxRow, 'deadlineAt' | 'onDeadline' | 'pausedByUser'>,
+  now: Date,
+): E2bState {
   if (row.deadlineAt !== null && Date.parse(row.deadlineAt) <= now.getTime()) {
     return row.onDeadline === 'pause' ? 'paused' : 'dead';
   }

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { sql } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { buildApp } from '../app';
 import { Archiver } from '../archive/archiver';
@@ -2451,6 +2452,51 @@ describe('signed file URLs at the daemon root', () => {
     });
     expect(headerOnly.statusCode).toBe(401);
     expect(headerOnly.json().message).toBe('missing signature query parameter');
+  });
+
+  it('the bare door finds a sandbox whose shell is down as it finds a live one, by the second round of asking', async () => {
+    const t = testApp();
+    const live = await createSandbox(t);
+    const cold = await createSandbox(t);
+    await putFile(t, live.sandboxID, 'which.txt', 'the live one\n');
+    await putFile(t, cold.sandboxID, 'which.txt', 'the stopped one\n');
+    await freezeSandbox(t.db, t.executor, cold.sandboxID);
+    await stopSandbox(t.db, t.executor, cold.sandboxID);
+    expect(findById(t.db, cold.sandboxID)?.state).toBe('stopped');
+
+    const download = (token: string) =>
+      t.app.inject({
+        method: 'GET',
+        url: `/files?path=which.txt&signature=${encodeURIComponent(
+          sdkSignature({
+            path: 'which.txt',
+            operation: 'read',
+            envdAccessToken: token,
+          }),
+        )}`,
+      });
+    expect((await download(live.envdAccessToken)).body).toBe('the live one\n');
+    // No live sandbox signed this one: the rows whose shell is down are
+    // asked next, and the door cold-starts the one that did.
+    const fromCold = await download(cold.envdAccessToken);
+    expect(fromCold.statusCode).toBe(200);
+    expect(fromCold.body).toBe('the stopped one\n');
+    expect(findById(t.db, cold.sandboxID)?.state).toBe('active');
+  });
+
+  it('a signature of any other length than a signature has is refused without asking a single row', async () => {
+    const t = testApp();
+    await createSandbox(t);
+    // Whatever would be asked of the ledger, this door must not ask it.
+    t.db.run(sql`drop table sandboxes`);
+    for (const signature of ['v1_', 'x', `v1_${'A'.repeat(44)}`]) {
+      const res = await t.app.inject({
+        method: 'GET',
+        url: `/files?path=a.txt&signature=${signature}`,
+      });
+      expect(res.statusCode).toBe(401);
+      expect(res.json().message).toBe('invalid signature');
+    }
   });
 
   it('a signed download wakes a frozen sandbox — autoResume through the bare door', async () => {

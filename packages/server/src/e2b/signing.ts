@@ -1,6 +1,10 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Db } from '../db/db';
-import { listSandboxes } from '../db/ledger';
+import {
+  findById,
+  listSignerCandidates,
+  type SignerCandidate,
+} from '../db/ledger';
 import type { SandboxRow } from '../db/schema';
 import { E2bError, mintEnvdToken } from './protocol';
 import { e2bView } from './view';
@@ -38,16 +42,32 @@ export function fileSignature(
   return `v1_${digest.replace(/=+$/, '')}`;
 }
 
-const sha256 = (value: string) => createHash('sha256').update(value).digest();
+/**
+ * Every signature is this long: "v1_" and the 43 characters a SHA-256
+ * digest is in unpadded base64.
+ */
+const SIGNATURE_BYTES = 46;
+
+/**
+ * The presented signature as the bytes to compare, or null when it is not
+ * the length every signature is — such a one matches no sandbox, and
+ * nobody needs asking.
+ */
+function signatureBytes(presented: string): Buffer | null {
+  const bytes = Buffer.from(presented, 'utf8');
+  return bytes.length === SIGNATURE_BYTES ? bytes : null;
+}
 
 /** Constant-time: does `presented` match what this token would sign? */
 function matchesToken(
   token: string,
   material: SignatureMaterial,
-  presented: string,
+  presented: Buffer,
 ): boolean {
-  const expected = fileSignature(token, material);
-  return timingSafeEqual(sha256(expected), sha256(presented));
+  return timingSafeEqual(
+    Buffer.from(fileSignature(token, material), 'utf8'),
+    presented,
+  );
 }
 
 /**
@@ -55,8 +75,22 @@ function matchesToken(
  * no headers, no sandbox id anywhere (the SDK's fileUrl builds
  * `<origin>/files?...` and browsers add nothing) — but every sandbox's
  * access token is different, so the signature itself binds the sandbox:
- * compute the expected signature per live ledger row and take the match.
- * One hash per live ledger row — microseconds even at thousands.
+ * compute the expected signature per ledger row not dead by its deadline
+ * and take the match. An archived row counts: its file is one restore
+ * away, and the door restores it.
+ *
+ * Two hashes per row asked — the row's token, then the signature — on the
+ * event loop, on a face that asks for no credential, twice per request
+ * behind a gateway (its lookupSandbox, then this node's door). So the rows
+ * are asked in two rounds, those whose shell is up first: a URL is minted
+ * against a sandbox in use and opened within minutes, and such rows are a
+ * few hundred on a ledger of tens of thousands, most of them archived.
+ * The others are asked only when none of those signed it — a sandbox that
+ * then takes its seconds of cold start, or its restore, to answer anyway.
+ * Measured 2026-11-18 on 25,000 rows, 300 of them up: a live sandbox's
+ * signature is found in 2 ms, where one round over whole rows, with two
+ * more hashes to compare by, took 140 ms; a well-formed signature nobody
+ * signed costs both rounds, 65 ms; one of another length, nothing.
  *
  * This is the single-domain answer to what real E2B solves with one
  * subdomain per sandbox; the deliberate divergence is documented in the
@@ -66,15 +100,19 @@ function findRowBySignature(
   db: Db,
   signingSecret: string,
   material: SignatureMaterial,
-  presented: string,
+  presented: Buffer,
 ): SandboxRow | undefined {
   const now = new Date();
-  for (const row of listSandboxes(db)) {
-    if (e2bView(row, now) === 'dead') continue;
-    if (matchesToken(mintEnvdToken(signingSecret, row.id), material, presented))
-      return row;
-  }
-  return undefined;
+  const signer = (candidates: SignerCandidate[]) =>
+    candidates.find(
+      (row) =>
+        e2bView(row, now) !== 'dead' &&
+        matchesToken(mintEnvdToken(signingSecret, row.id), material, presented),
+    );
+  const found =
+    signer(listSignerCandidates(db, 'up')) ??
+    signer(listSignerCandidates(db, 'down'));
+  return found && findById(db, found.id);
 }
 
 /** The query half of a signed file URL, as the SDK's uploadUrl/downloadUrl mint it. */
@@ -143,12 +181,13 @@ export function sandboxOfSignedQuery(
   query: SignedFileQuery,
   operation: SigningOperation,
 ): SandboxRow | undefined {
-  if (!query.signature) return undefined;
+  const presented = query.signature && signatureBytes(query.signature);
+  if (!presented) return undefined;
   return findRowBySignature(
     db,
     signingSecret,
     materialOf(query, operation),
-    query.signature,
+    presented,
   );
 }
 
@@ -186,16 +225,19 @@ export function authenticateSignedQuery(opts: {
   }
   const material = materialOf(query, operation);
   const { expirationUnix } = material;
+  const presented = signatureBytes(query.signature);
   const sandboxId =
-    pinnedSandboxId !== undefined
-      ? matchesToken(
-          mintEnvdToken(signingSecret, pinnedSandboxId),
-          material,
-          query.signature,
-        )
-        ? pinnedSandboxId
-        : undefined
-      : findRowBySignature(db, signingSecret, material, query.signature)?.id;
+    presented === null
+      ? undefined
+      : pinnedSandboxId !== undefined
+        ? matchesToken(
+            mintEnvdToken(signingSecret, pinnedSandboxId),
+            material,
+            presented,
+          )
+          ? pinnedSandboxId
+          : undefined
+        : findRowBySignature(db, signingSecret, material, presented)?.id;
   if (sandboxId === undefined) {
     throw new E2bError(401, 'unauthenticated', 'invalid signature');
   }

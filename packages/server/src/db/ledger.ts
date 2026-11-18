@@ -4,7 +4,7 @@ import {
   SANDBOX_STATES,
   type SandboxState,
 } from '@dormice/shared';
-import { count, eq } from 'drizzle-orm';
+import { count, eq, inArray, notInArray } from 'drizzle-orm';
 import type { Db } from './db';
 import { type SandboxRow, sandboxes } from './schema';
 
@@ -115,6 +115,40 @@ export function touch(
 /** Full table scan — the idle scanner's sweep. Fine at single-machine scale. */
 export function listSandboxes(db: Db): SandboxRow[] {
   return db.select().from(sandboxes).all();
+}
+
+/** What a bare signature is matched by: whose it could be, and whether that sandbox is dead by its deadline. */
+export type SignerCandidate = Pick<
+  SandboxRow,
+  'id' | 'deadlineAt' | 'onDeadline' | 'pausedByUser'
+>;
+
+/**
+ * The sandboxes a bare signed URL could speak for (e2b/signing.ts), in the
+ * two rounds it asks them in: the ones whose shell is up — active or
+ * frozen — and all the others. Four columns, never whole rows: the
+ * question is asked of every row, on every such request, and a row's
+ * metadata and envs are most of what loading it costs.
+ */
+export function listSignerCandidates(
+  db: Db,
+  shell: 'up' | 'down',
+): SignerCandidate[] {
+  const up: SandboxState[] = ['active', 'frozen'];
+  return db
+    .select({
+      id: sandboxes.id,
+      deadlineAt: sandboxes.deadlineAt,
+      onDeadline: sandboxes.onDeadline,
+      pausedByUser: sandboxes.pausedByUser,
+    })
+    .from(sandboxes)
+    .where(
+      shell === 'up'
+        ? inArray(sandboxes.state, up)
+        : notInArray(sandboxes.state, up),
+    )
+    .all();
 }
 
 /**
