@@ -28,6 +28,8 @@ interface StubExec {
    * exit holds the exec's lock while the exec's output waits to be read.
    */
   hangs: boolean;
+  /** dockerd refuses to size this exec's terminal. */
+  resizeFails?: boolean;
 }
 
 /**
@@ -73,7 +75,9 @@ function stubDocker(
               exec.hangs
                 ? new Promise<never>(() => {})
                 : Promise.resolve(exec.info),
-            resize: async () => {},
+            resize: async () => {
+              if (exec.resizeFails) throw new Error('resize refused');
+            },
           };
         },
       };
@@ -422,6 +426,33 @@ describe('DockerExecutor exec pipeline', () => {
       code: 'ERR_STREAM_PREMATURE_CLOSE',
     });
     expect(exec.stream.destroyed).toBe(true);
+  });
+
+  it("a terminal dockerd cannot size is not handed over: the start fails, its stream is let go, and the stream failing later is nobody's unhandled rejection", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const { docker, execs } = stubDocker(async (exec) => {
+        exec.resizeFails = true;
+        return exec.stream;
+      });
+      const start = executor(docker).execStream('box', {
+        pty: { cols: 80, rows: 24 },
+        timeoutSeconds: 60,
+        onStdout: () => {},
+        onStderr: () => {},
+      });
+      await expect(start).rejects.toThrow('resize refused');
+      const exec = await started(execs, 0);
+      expect(exec.stream.destroyed).toBe(true);
+      // The attach stream failing afterwards: a socket reset under it.
+      exec.stream.emit('error', new Error('read ECONNRESET'));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 
   it('a start that answers after its deadline has its stream destroyed on arrival', async () => {

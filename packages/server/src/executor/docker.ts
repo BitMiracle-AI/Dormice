@@ -1311,13 +1311,26 @@ export class DockerExecutor implements Executor {
       new CallbackSink(opts.onStdout),
       new OutputDelivery(this.endProbe(exec)),
     );
+    // Its failure is wait()'s to tell, once there is a handle to wait on;
+    // until then — and for good, when the resize below fails — it must
+    // not be a rejection nobody handles, which ends the daemon.
+    delivered.catch(() => {});
     // The engine takes the size only after start — the terminal is born
-    // 0x0 otherwise, and a shell that stats it misbehaves.
-    await deadline(
-      exec.resize({ h: size.rows, w: size.cols }),
-      VERB_DEADLINE_SECONDS,
-      `exec resize in ${sandboxId}`,
-    );
+    // 0x0 otherwise, and a shell that stats it misbehaves. A terminal that
+    // cannot be sized is not handed over, and its stream is let go: the
+    // daemon keeps nothing of it. The shell may live on in the sandbox —
+    // closing the host side of an exec kills nothing in the container —
+    // until the sandbox next stops.
+    try {
+      await deadline(
+        exec.resize({ h: size.rows, w: size.cols }),
+        VERB_DEADLINE_SECONDS,
+        `exec resize in ${sandboxId}`,
+      );
+    } catch (err) {
+      stream.destroy();
+      throw err;
+    }
     const finished = this.awaitExitCode(exec, delivered, sandboxId);
     let finishedFlag = false;
     const done = finished.then((exitCode) => {
