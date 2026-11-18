@@ -3,9 +3,12 @@ title: Metrics
 description: Learn how to read live metrics for a sandbox and for the host — without ever waking anything.
 ---
 
-Dormice answers "how are things *right now*" with single snapshots —
-deliberately not a monitoring system. For history, trends, and alerting,
-point a real monitoring stack at the box.
+Dormice answers "how are things *right now*" with single snapshots, and
+keeps a sampled history of them (a sample every 30 seconds; by default a
+week of it per sandbox, thirty days for the host) for the console's
+charts and for the two history verbs, `getSandboxMetricsHistory` and
+`getHostMetricsHistory` — deliberately not a monitoring system. For
+alerting and long-term trends, point a real monitoring stack at the box.
 
 One rule governs all metrics: **observation never wakes a sandbox and
 never resets its idle clock** — the same principle as listing
@@ -39,15 +42,20 @@ and the OOM kill lands when both are full. A guard that reads only the
 first half sees the wall, not the drop. The E2B `getMetrics()` shape has
 no swap field, so this pair is native-only.
 
-The E2B SDK's `getMetrics()` reads the same numbers, returned as an
-array with one sample. Either way:
+The E2B SDK's `getMetrics()` reads the same numbers from the sampled
+history: the samples of the window asked for — the last hour when no
+`start` is given — oldest first, so the latest reading is the array's
+last element. A sandbox too new to have a sample answers with one live
+reading. Either way:
 
 - A **frozen** sandbox is readable without waking it.
 - A **stopped** (or archived, or restoring) sandbox has no running
-  container, so the answer is honestly empty — `null` natively, an
-  empty array through E2B — never zeros pretending to be measurements.
-- The E2B SDK's `start` / `end` range parameters are accepted and
-  ignored — there is no metrics history, only now.
+  container to read: the native verb answers `null`, and the E2B one
+  answers the samples its window still holds from before the sandbox
+  stopped — an empty array once it holds none — never zeros pretending
+  to be measurements.
+- The E2B SDK's `start` / `end` range parameters are honored; a long
+  window comes back bucketed to a few hundred points.
 
 ## Get metrics for every sandbox at once
 

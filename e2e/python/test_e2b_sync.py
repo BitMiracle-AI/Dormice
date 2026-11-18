@@ -171,13 +171,13 @@ def test_set_timeout_extends_life(conn):
         sbx.kill()
 
 
-def test_get_metrics_single_sample(make_sandbox):
+def test_get_metrics_answers_a_sample(make_sandbox):
     sbx = make_sandbox()
     metrics = sbx.get_metrics()
-    # No metrics history lives in the daemon: the answer is always one
-    # sample, taken now.
-    assert len(metrics) == 1
-    m = metrics[0]
+    # A sandbox this new has at most one sample in the last hour, or none
+    # and one live reading stands in; the newest sits last.
+    assert len(metrics) >= 1
+    m = metrics[-1]
     assert m.cpu_count >= 1
     assert m.mem_total > 0
     assert m.disk_total > 0

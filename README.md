@@ -120,7 +120,7 @@ official package*, and has passed against a real Docker + gVisor daemon:
 | `files.list` / `exists` / `makeDir` / `rename` / `remove` | typed errors match the SDK's expectations |
 | `files.watchDir` | streamed events, and the polling watcher API the Python sync SDK uses |
 | `getHost(port)` | port proxy with wake-on-traffic (set `DORMICE_SANDBOX_DOMAIN`) |
-| `getMetrics()` | one live sample; observing never wakes a frozen sandbox |
+| `getMetrics()` | the sampled history of the window asked for (the last hour by default), oldest first; observing never wakes a frozen sandbox |
 
 Deliberate deltas from the hosted product:
 
