@@ -90,9 +90,12 @@ await client.updatePolicy('my-agent', { stopAfterSeconds: null });
 ```
 
 It is a patch: fields you omit keep their current values, and `null`
-still means "never take that step". The merged result is validated by
-the same rules as at creation (ordering included), so an update can
-never produce a policy that creation would have refused.
+still means "never take that step". One field follows another: a stop
+you set moves an archive threshold you did not name — never stop means
+never archive, and a stop pushed past the archive threshold takes it
+along — exactly as at creation. The merged result is validated by the
+same rules as at creation (ordering included), so an update can never
+produce a policy that creation would have refused.
 
 **Note:** Changing the policy is not sandbox activity. Nothing is woken
 and the idle clock is not reset — the new thresholds apply immediately,

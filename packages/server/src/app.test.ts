@@ -1069,6 +1069,53 @@ describe('POST /updatePolicy', () => {
     expect(executor.stateOf(created.sandbox.id)).toBe('paused');
   });
 
+  it('on a fleet that archives, a stop the patch names moves the stored archive threshold it does not name — as at birth', async () => {
+    const { app } = testApp(new FakeExecutor(), { s3: TEST_S3 });
+    const born = (await acquire(app, { name: 'alice' })).json();
+    expect(born.sandbox.policy.archiveAfterSeconds).toBe(
+      ARCHIVE_DEFAULT_SECONDS,
+    );
+
+    // The documented one-field promotion to a resident agent: never stop —
+    // so never archive, the only thing never-stop can mean.
+    const promoted = await rpc(app, '/updatePolicy', {
+      name: 'alice',
+      policy: { stopAfterSeconds: null },
+    });
+    expect(promoted.statusCode).toBe(200);
+    expect(promoted.json().sandbox.policy).toMatchObject({
+      stopAfterSeconds: null,
+      archiveAfterSeconds: null,
+    });
+
+    // A stop pushed past the stored threshold takes it along.
+    await acquire(app, { name: 'bob' });
+    const later = ARCHIVE_DEFAULT_SECONDS + 3600;
+    const pushed = await rpc(app, '/updatePolicy', {
+      name: 'bob',
+      policy: { stopAfterSeconds: later },
+    });
+    expect(pushed.statusCode).toBe(200);
+    expect(pushed.json().sandbox.policy).toMatchObject({
+      stopAfterSeconds: later,
+      archiveAfterSeconds: later,
+    });
+
+    // A threshold the patch does name is taken at its word — and refused
+    // when the two it names contradict each other.
+    const contradictory = await rpc(app, '/updatePolicy', {
+      name: 'bob',
+      policy: { stopAfterSeconds: null, archiveAfterSeconds: 3600 },
+    });
+    expect(contradictory.statusCode).toBe(400);
+    // A patch that names no stop leaves the archive threshold alone.
+    const freezeOnly = await rpc(app, '/updatePolicy', {
+      name: 'bob',
+      policy: { freezeAfterSeconds: 120 },
+    });
+    expect(freezeOnly.json().sandbox.policy.archiveAfterSeconds).toBe(later);
+  });
+
   it('rejects a patch whose merged result breaks the ordering rule', async () => {
     const { app } = testApp();
     await acquire(app, { name: 'alice' });

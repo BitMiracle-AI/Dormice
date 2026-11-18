@@ -77,7 +77,7 @@ import { resolveBucketSeconds, resolveWindow } from '../history';
 import { httpError } from '../http-error';
 import type { KeyedQueue } from '../keyed-queue';
 import { destroySandbox, rebuildSandbox, wakeSandbox } from '../lifecycle';
-import { ArchiveDisabledError, resolvePolicy } from '../policy';
+import { ArchiveDisabledError, archiveBehind, resolvePolicy } from '../policy';
 import { resolveSpec } from '../spec';
 
 export interface SandboxRoutesOptions {
@@ -799,17 +799,25 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
           }
           // Legal in every state: policy is a ledger attribute, not a container
           // one — even an archived sandbox's thresholds matter after restore.
+          // A stop the patch names moves an archive threshold it does not
+          // name, as at birth (policy.ts archiveBehind).
+          const stopAfterSeconds =
+            patch.stopAfterSeconds !== undefined
+              ? patch.stopAfterSeconds
+              : existing.stopAfterSeconds;
           const merged = lifecyclePolicySchema.safeParse({
             freezeAfterSeconds:
               patch.freezeAfterSeconds ?? existing.freezeAfterSeconds,
-            stopAfterSeconds:
-              patch.stopAfterSeconds !== undefined
-                ? patch.stopAfterSeconds
-                : existing.stopAfterSeconds,
+            stopAfterSeconds,
             archiveAfterSeconds:
               patch.archiveAfterSeconds !== undefined
                 ? patch.archiveAfterSeconds
-                : existing.archiveAfterSeconds,
+                : patch.stopAfterSeconds !== undefined
+                  ? archiveBehind(
+                      existing.archiveAfterSeconds,
+                      stopAfterSeconds,
+                    )
+                  : existing.archiveAfterSeconds,
           });
           if (!merged.success) {
             return {

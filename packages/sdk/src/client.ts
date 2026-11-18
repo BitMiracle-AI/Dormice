@@ -460,8 +460,10 @@ export class Dormice {
    * acquire deliberately is not. Patch semantics over the stored policy:
    * omitted fields keep their current values, `null` means "never take
    * that step" (e.g. `{stopAfterSeconds: null}` promotes a sandbox to a
-   * never-stop resident agent). A pure ledger write: nothing is woken, and
-   * the idle clock is not refreshed. Unknown key: 404 — not a creator.
+   * never-stop resident agent). One field follows another, as at acquire:
+   * a stop the patch names moves an archive threshold it does not name —
+   * never-stop is never-archive. A pure ledger write: nothing is woken,
+   * and the idle clock is not refreshed. Unknown key: 404 — not a creator.
    */
   async updatePolicy(
     name: string,
