@@ -180,8 +180,9 @@ export function buildGatewayApp({
     server.on('upgrade', (req, socket, head) => {
       raw.handleUpgrade(classify(req, domains()), req, socket, head);
     });
-    // The gateway only relays; the node's own request timeout is the one
-    // that should fire on a slow upload, not a second one in front of it.
+    // No limit on how long a request may take to arrive, as on the node
+    // (server/app.ts has what Node's default of 300 seconds cost): the
+    // gateway only relays, and what bounds an upload is the node's.
     server.requestTimeout = 0;
     return server;
   };

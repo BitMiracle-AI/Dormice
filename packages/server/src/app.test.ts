@@ -236,6 +236,16 @@ describe('POST /acquireSandbox', () => {
   });
 });
 
+describe('the server', () => {
+  it('sets no limit on how long a request may take to arrive: an upload is not cut at five minutes', async () => {
+    // Fastify writes its own default — none — only onto a server it made;
+    // the daemon's is made by a factory, where Node's 300 seconds stood
+    // and cut every upload still arriving then (app.ts serverFactory).
+    const { app } = testApp();
+    expect(app.server.requestTimeout).toBe(0);
+  });
+});
+
 describe('error shape', () => {
   it('answers validation failures with the protocol {message} body on every route', async () => {
     // destroySandbox declares no error schema; without the global error

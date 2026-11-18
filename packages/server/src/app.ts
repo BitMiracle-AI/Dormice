@@ -157,6 +157,19 @@ export function buildApp({
       if (proxy.matches(req)) proxy.handleUpgrade(req, socket, head);
       else socket.destroy();
     });
+    // No limit on how long a request may take to arrive: Fastify's own
+    // default, which it writes only onto a server it made itself — one a
+    // factory made keeps Node's, 300 seconds for the whole request, body
+    // included. An upload still arriving then was answered 408 and cut,
+    // however steadily its bytes came, and every retry died at the same
+    // mark: any file that takes a client more than five minutes to send,
+    // through the envd face, a signed URL or a sandbox's own port
+    // (measured 2026-11-18: a steady upload cut at the limit's first
+    // check). What an upload may cost is the disk's to say, and how long
+    // one may hang, the in-container deadline's (docker-scripts.ts
+    // STREAM_FILE_OP_TIMEOUT_SECONDS); a request's head is still due in
+    // Node's sixty seconds.
+    server.requestTimeout = 0;
     return server;
   };
   const app = fastify({
