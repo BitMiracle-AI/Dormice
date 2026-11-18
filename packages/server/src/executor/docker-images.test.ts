@@ -25,7 +25,9 @@ interface Stub {
   present: Set<string>;
 }
 
-function stubDocker(opts: { failPull?: string } = {}): Stub {
+function stubDocker(
+  opts: { failPull?: string; failMidStream?: string } = {},
+): Stub {
   const present = new Set<string>();
   const calls: Stub['calls'] = { inspected: [], pulled: [], tagged: [] };
   let release: (() => void) | null = null;
@@ -54,17 +56,26 @@ function stubDocker(opts: { failPull?: string } = {}): Stub {
     modem: {
       followProgress(
         stream: { source: string },
-        done: (err: Error | null) => void,
+        done: (err: Error | null, lines: Array<{ error?: string }>) => void,
       ) {
         if (opts.failPull === stream.source) {
-          done(new Error('manifest unknown: manifest unknown'));
+          done(new Error('manifest unknown: manifest unknown'), []);
+          return;
+        }
+        // What the real modem hands over for a pull that failed once it
+        // had begun: no error, and dockerd's own line in the output.
+        if (opts.failMidStream === stream.source) {
+          done(null, [
+            {},
+            { error: 'failed to register layer: no space left on device' },
+          ]);
           return;
         }
         // Held until the test releases it, so two callers can be seen to
         // share the one pull; released at once when nobody holds it.
         const finish = () => {
           present.add(stream.source);
-          done(null);
+          done(null, []);
         };
         if (release === null) {
           release = finish;
@@ -192,6 +203,20 @@ describe('DockerExecutor.ensureImage', () => {
       /image tpl:1 is not on this host, and pulling 10\.0\.0\.5:5000\/tpl:1 from the fleet registry failed: manifest unknown.*docker login 10\.0\.0\.5:5000 -u dormice .*docker tag tpl:1 10\.0\.0\.5:5000\/tpl:1 && docker push 10\.0\.0\.5:5000\/tpl:1/,
     );
     expect(stub.calls.tagged).toEqual([]);
+  });
+
+  it('a pull that fails once it has begun fails with what dockerd said in the stream, and tags nothing', async () => {
+    for (const [image, registry] of [
+      ['tpl:1', '10.0.0.5:5000'],
+      ['docker.io/library/python:3.12', null],
+    ] as const) {
+      const source = registry === null ? image : `${registry}/${image}`;
+      const stub = stubDocker({ failMidStream: source });
+      await expect(executor(stub, registry).ensureImage(image)).rejects.toThrow(
+        /failed to register layer: no space left on device/,
+      );
+      expect(stub.calls.tagged).toEqual([]);
+    }
   });
 
   it('two callers asking for the same missing image share one pull', async () => {

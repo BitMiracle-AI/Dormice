@@ -431,8 +431,23 @@ export class DockerExecutor implements Executor {
       );
       await deadline(
         new Promise<void>((resolve, reject) => {
-          this.docker.modem.followProgress(stream, (err: Error | null) =>
-            err ? reject(err) : resolve(),
+          this.docker.modem.followProgress(
+            stream,
+            (err: Error | null, lines: Array<{ error?: string }> | null) => {
+              // A pull that fails once it has begun fails inside the
+              // stream: dockerd has answered 200 by then, and says so in
+              // a line of its own — which is no error to the modem. Read
+              // as a success, its cause (a full disk, a layer the
+              // registry lost) was nowhere: a pull through the fleet
+              // registry went on to the tag below and failed there with
+              // a bare "no such image", and one from a named registry
+              // was logged "pulled" and failed at the container's
+              // creation, as an image that had vanished (found by
+              // review, 2026-11-17).
+              const failed = err?.message ?? lines?.find((l) => l.error)?.error;
+              if (failed === undefined) resolve();
+              else reject(new Error(failed));
+            },
           );
         }),
         PULL_DEADLINE_SECONDS,
