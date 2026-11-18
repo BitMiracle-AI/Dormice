@@ -219,6 +219,7 @@ export class Heartbeat {
       archiver,
       watchers,
       beat,
+      log,
     );
     for (const failure of scan.failures) {
       log.error(failure, 'idle scan: sandbox transition failed');
