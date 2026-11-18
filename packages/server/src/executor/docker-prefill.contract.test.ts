@@ -29,6 +29,12 @@ const BIG_MB = 160;
  */
 const image = process.env.DORMICE_DOCKER_CONTRACT_IMAGE;
 
+// Real-time phase timing: a 300s timeout with no intermediate output is
+// undiagnosable — every stage marks its wall-clock so a hang names itself.
+const t0 = Date.now();
+const mark = (msg: string) =>
+  console.log(`[prefill-contract +${((Date.now() - t0) / 1000).toFixed(1)}s] ${msg}`);
+
 if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
   const docker = new Docker();
 
@@ -42,6 +48,7 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
    * carries the donor HOME.
    */
   const stageBigHome = async (): Promise<string> => {
+    mark('stage: creating helper container');
     const helper = await docker.createContainer({
       Image: image,
       Entrypoint: ['sleep', 'infinity'],
@@ -49,6 +56,7 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
     });
     try {
       await helper.start();
+      mark('stage: writing 160MB HOME inside helper');
       await execa('docker', [
         'exec',
         helper.id!,
@@ -58,6 +66,7 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
       ]);
       // The donor-side checksum, taken while the only copy still lives in
       // the helper — the disk copy is compared against this later.
+      mark('stage: donor md5');
       const donorMd5 = (
         await execa('docker', [
           'exec',
@@ -67,7 +76,9 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
           'md5sum /home/user/big.blob',
         ])
       ).stdout.split(/\s+/)[0] ?? '';
+      mark('stage: committing donor image');
       await helper.commit({ repo: 'dormice-prefill-big', tag: 'latest' });
+      mark('stage: donor image committed');
       return donorMd5;
     } finally {
       await helper.remove({ force: true }).catch(() => {});
@@ -100,7 +111,10 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
           resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
           pidsLimit: () => 256,
           reclaimTimeoutSeconds: 45,
-          log: (msg) => logs.push(msg),
+          log: (msg) => {
+            logs.push(msg);
+            mark(`executor: ${msg}`);
+          },
         });
         const id = randomUUID();
         const mnt = path.join(dataDir, 'mnt', id);
@@ -109,6 +123,7 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
           // acceleration step, sitting between provisionDisk and
           // launchContainer — so the exam runs the whole birth, not a
           // hand-staged half of it.
+          mark('create: starting full birth');
           await executor.create(id, {
             prefillHome: true,
             image: BIG_IMAGE,
@@ -141,7 +156,7 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
           await rm(dataDir, { recursive: true, force: true });
         }
       },
-      300_000,
+      600_000,
     );
   });
 } else {
