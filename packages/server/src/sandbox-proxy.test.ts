@@ -484,6 +484,55 @@ describe('sandbox port proxy', () => {
     expect(echoed).toContain('marco');
   });
 
+  it('replays the upgrade handshake byte for byte: a raw UTF-8 cookie reaches the sandbox as it was sent', async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    let asked = Buffer.alloc(0);
+    const app = net.createServer((socket) => {
+      socket.on('error', () => {});
+      socket.on('data', (chunk: Buffer) => {
+        asked = Buffer.concat([asked, chunk]);
+        if (!asked.includes('\r\n\r\n')) return;
+        socket.end(
+          'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n',
+        );
+      });
+    });
+    await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
+    cleanups.push(() => void app.close());
+    const address = app.address();
+    if (address === null || typeof address === 'string') {
+      throw new Error('no port');
+    }
+    t.executor.resolvePortTarget = async () => ({
+      host: '127.0.0.1',
+      port: address.port,
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      const socket = net.connect(t.port, '127.0.0.1', () => {
+        socket.write(
+          Buffer.concat([
+            Buffer.from(
+              `GET /ws HTTP/1.1\r\nHost: 5173-${sandboxId}.${DOMAIN}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nCookie: name=`,
+            ),
+            Buffer.from('中'),
+            Buffer.from('\r\n\r\n'),
+          ]),
+        );
+      });
+      socket.on('data', () => {});
+      socket.on('close', () => resolve());
+      socket.on('error', reject);
+    });
+    // The cookie is the handshake's last header: its value runs to the
+    // blank line that ends the head.
+    const from = asked.indexOf('Cookie: ') + 'Cookie: '.length;
+    expect(asked.subarray(from, asked.indexOf('\r\n', from))).toEqual(
+      Buffer.from('name=中'),
+    );
+  });
+
   it('the domain is live: set after boot it engages, cleared it disengages', async () => {
     // Booted with NO domain — the daemon a fresh install runs before the
     // operator opens the console's domains page.

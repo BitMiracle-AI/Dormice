@@ -215,8 +215,15 @@ export async function forwardStream(
   // has arrived, so it goes out now — a stream that opens and then waits
   // (a process stream before its first event) must look open to the
   // caller, not like a node that has not answered (found by review,
-  // 2026-09-14).
-  res.flushHeaders();
+  // 2026-09-14). By an empty write, not flushHeaders(): that one sends the
+  // head as UTF-8, and a header value is its bytes read as latin1, so
+  // every byte above ASCII went out as two — a sandbox app's
+  // `filename="报告.pdf"` reached the browser as mojibake, where the
+  // node's own hop had kept it (measured 2026-11-17, Node 22, 24 and 26).
+  // A write hands the head over as latin1: the bytes that came in. On an
+  // answer that carries no body (HEAD, 204, 304) it is a no-op, and the
+  // head leaves with the end that follows at once.
+  res.write(Buffer.alloc(0));
   try {
     // pipeline destroys both ends on failure: a client that went away
     // aborts the node's response, a node that died cuts the client.
@@ -361,7 +368,9 @@ export function forwardUpgrade(
       for (let i = 0; i < req.rawHeaders.length; i += 2) {
         raw += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;
       }
-      upstream.write(`${raw}\r\n`);
+      // As latin1, which is how the parser read these bytes into strings:
+      // the default, UTF-8, sends each byte above ASCII as two.
+      upstream.write(`${raw}\r\n`, 'latin1');
       if (head.length > 0) upstream.write(head);
       socket.pipe(upstream);
       upstream.pipe(socket);

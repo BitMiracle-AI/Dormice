@@ -245,12 +245,15 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
         };
         const upstream = net.connect(target.port, target.host, () => {
           // Replay the upgrade request verbatim — rawHeaders keeps the
-          // original casing and repetition the handshake may care about.
+          // original casing and repetition the handshake may care about,
+          // and latin1 its bytes: that is how the parser read them into
+          // strings, and UTF-8, the default, sends each byte above ASCII
+          // as two.
           let raw = `${req.method} ${req.url} HTTP/1.1\r\n`;
           for (let i = 0; i < req.rawHeaders.length; i += 2) {
             raw += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;
           }
-          upstream.write(`${raw}\r\n`);
+          upstream.write(`${raw}\r\n`, 'latin1');
           if (head.length > 0) upstream.write(head);
           socket.pipe(upstream);
           upstream.pipe(socket);
