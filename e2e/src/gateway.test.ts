@@ -617,8 +617,7 @@ describe.skipIf(skip)('the gateway in front of two daemons', () => {
       );
       expect(result.stdout).toBe('first\nsecond\n');
       // Streaming through two hops: a real gap between the frames, as in
-      // e2b.test.ts against the daemon alone — a buffering hop would
-      // deliver both at once.
+      // e2b.test.ts — a buffering hop would deliver both at once.
       const at = chunks.map((c) => c.at);
       expect(at.length).toBeGreaterThanOrEqual(2);
       expect((at.at(-1) ?? 0) - (at[0] ?? 0)).toBeGreaterThanOrEqual(500);

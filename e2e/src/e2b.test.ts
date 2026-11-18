@@ -4,13 +4,18 @@ import { describe, expect, inject, it } from 'vitest';
 import { door, until as poll, settled, spoofHost } from './helpers';
 
 // The compatibility promise, verified with the promise's own artifact: the
-// OFFICIAL e2b package, pointed at the daemon by exactly two URLs (plus its
-// API key). Nothing in here imports Dormice code — if these tests pass, a
-// real E2B application migrates by changing configuration, not code.
+// OFFICIAL e2b package, pointed by exactly two URLs (plus its API key) at
+// the gateway — the door every production client knocks at, so every SDK
+// call here crosses the gateway's faces and then the node's. Nothing in
+// here imports Dormice code — if these tests pass, a real E2B application
+// migrates by changing configuration, not code. What still goes to the
+// node directly is what the official SDK does not send: the watcher trio's
+// raw Connect posts, the port proxy's requests under a spoofed Host, and
+// the native client that stages the watch-freeze test.
 const connection = () => ({
   apiKey: `e2b_${inject('dormiceToken')}`,
-  apiUrl: `${inject('dormiceEndpoint')}/e2b/api`,
-  sandboxUrl: `${inject('dormiceEndpoint')}/e2b/envd`,
+  apiUrl: `${door()}/e2b/api`,
+  sandboxUrl: `${door()}/e2b/envd`,
 });
 
 function sleep(seconds: number) {
@@ -35,7 +40,7 @@ const throughProxy = (
   via = inject('dormiceEndpoint'),
 ) => spoofHost(via, host, path);
 
-describe('official e2b SDK against the daemon', () => {
+describe('official e2b SDK through the gateway', () => {
   it('creates a sandbox and runs a command', async () => {
     const sbx = await Sandbox.create(connection());
     try {
@@ -52,22 +57,17 @@ describe('official e2b SDK against the daemon', () => {
     // Minted at the gateway over the native face; the gateway's E2B face
     // accepts it as e2b_<key> — pure hex by construction, so even the
     // Python SDK's client-side e2b_[0-9a-f]+ validation would let it
-    // through. A node knows only the fleet token, so the keyed SDK is
-    // pointed at the door: the E2B control plane there places on node A
-    // and forwards by id.
+    // through. A node knows only the fleet token: a key is the door's to
+    // judge, and the E2B control plane there places on node A and
+    // forwards by id.
     const dormice = new Dormice({
       endpoint: door(),
       token: inject('dormiceToken'),
     });
     const { apiKey, token } = await dormice.createApiKey('e2b-face');
-    const atDoor = {
-      apiUrl: `${door()}/e2b/api`,
-      sandboxUrl: `${door()}/e2b/envd`,
-    };
     try {
       const sbx = await Sandbox.create({
         ...connection(),
-        ...atDoor,
         apiKey: `e2b_${token}`,
       });
       try {
@@ -81,7 +81,7 @@ describe('official e2b SDK against the daemon', () => {
     }
     // Revoked: the same key is refused at the control-plane door.
     await expect(
-      Sandbox.create({ ...connection(), ...atDoor, apiKey: `e2b_${token}` }),
+      Sandbox.create({ ...connection(), apiKey: `e2b_${token}` }),
     ).rejects.toThrow(/invalid API key/);
   });
 
@@ -236,11 +236,7 @@ describe('official e2b SDK against the daemon', () => {
   });
 
   it('signed URLs minted through the door work through the door: the form carries no sandbox id, and the door asks the node', async () => {
-    const sbx = await Sandbox.create({
-      ...connection(),
-      apiUrl: `${door()}/e2b/api`,
-      sandboxUrl: `${door()}/e2b/envd`,
-    });
+    const sbx = await Sandbox.create(connection());
     try {
       await sbx.files.write('signed/door.txt', 'through the door\n');
       const url = await sbx.downloadUrl('signed/door.txt');
