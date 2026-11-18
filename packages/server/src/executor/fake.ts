@@ -966,12 +966,14 @@ export class FakeExecutor implements Executor {
   ): Promise<void> {
     // The uncapped path: no size gate, one chunk (the fake has no reason to
     // slice into chunks; chunking is the real pipe's business, not the
-    // contract's). The range IS the contract: exact bytes or nothing.
+    // contract's). The range IS the contract: exact bytes or nothing —
+    // and nothing is no chunk at all, as off the real pipe: a caller
+    // streaming a file of no bytes reaches its end without a write made.
     const node = this.fileNode(sandboxId, resolveSandboxPath(path));
     const body = range
       ? node.content.subarray(range.offset, range.offset + range.length)
       : node.content;
-    await onChunk(Buffer.from(body));
+    if (body.length > 0) await onChunk(Buffer.from(body));
   }
 
   async writeFileStream(

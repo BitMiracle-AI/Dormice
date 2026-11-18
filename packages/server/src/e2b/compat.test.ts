@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../app';
 import { Archiver } from '../archive/archiver';
@@ -13,6 +14,7 @@ import { objectKey } from '../archive/store';
 import { loadConfig } from '../config';
 import { migrateDb, openDb } from '../db/db';
 import { findById, setDeadline } from '../db/ledger';
+import { sandboxes } from '../db/schema';
 import { getOrCreateSigningSecret } from '../db/secrets';
 import { FAKE_BASE_IMAGE, FakeExecutor } from '../executor/fake';
 import { CpuSampler } from '../host-metrics';
@@ -2687,6 +2689,57 @@ describe('signed file URLs at the daemon root', () => {
     });
     expect(asRoot.statusCode).toBe(200);
     expect(asRoot.body).toBe('root readable\n');
+  });
+});
+
+describe('a download whose client leaves before its end', () => {
+  // Two moments at which a response has no 'finish' to give. An empty
+  // file: no chunk is written, the head is still to go out with end(),
+  // and the socket is gone — on every Node. A file whose last chunk is
+  // out when the client resets the connection — from Node 24.22 on.
+  it.each([
+    ['an empty file', 'empty.txt', ''],
+    ['a file whose last chunk is out', 'report.pdf', 'the whole file\n'],
+  ] as const)('lets go of the sandbox, %s: the handler returns and the idle clock stops being refreshed', async (_case, name, content) => {
+    const executor = new FakeExecutor();
+    const t = testApp(executor);
+    // A one-second freeze threshold: the transfer's heartbeat then
+    // refreshes the idle clock twice a second, quick enough to watch stop.
+    const { sandboxID, envdAccessToken } = await createSandbox(t);
+    await putFile(t, sandboxID, name, content);
+    t.db
+      .update(sandboxes)
+      .set({ freezeAfterSeconds: 1 })
+      .where(eq(sandboxes.id, sandboxID))
+      .run();
+    await t.app.listen({ port: 0, host: '127.0.0.1' });
+    try {
+      const address = t.app.server.address();
+      if (address === null || typeof address === 'string') {
+        throw new Error('no port');
+      }
+      const client = net.connect(address.port, '127.0.0.1');
+      // The client is gone once the file's chunks are out and before the
+      // exec's end is known — dockerd answers that a moment later.
+      const read = executor.readFileStream.bind(executor);
+      executor.readFileStream = async (...args) => {
+        await read(...args);
+        const closed = new Promise((resolve) => client.once('close', resolve));
+        client.resetAndDestroy();
+        await closed;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      };
+      client.write(
+        `GET /e2b/envd/files?path=${name} HTTP/1.1\r\nHost: x\r\nE2b-Sandbox-Id: ${sandboxID}\r\nX-Access-Token: ${envdAccessToken}\r\n\r\n`,
+      );
+      // Past the handler's own last touch, the clock must stand still.
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      const settled = findById(t.db, sandboxID)?.lastActiveAt;
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      expect(findById(t.db, sandboxID)?.lastActiveAt).toBe(settled);
+    } finally {
+      await t.app.close();
+    }
   });
 });
 

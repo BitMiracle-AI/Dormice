@@ -292,13 +292,26 @@ export async function serveFileDownload(
     // Listen, then end — not end(callback): inject()'s mock end() treats a
     // function first-arg as body data. The server's own 'finish' listener
     // predates ours (attached at request start), so ours re-arms last.
-    const flushed = new Promise<void>((resolve) => {
-      reply.raw.once('finish', resolve);
-    });
-    reply.raw.end();
-    await flushed;
-    // Optional call: app.inject()'s mock response has no real socket.
-    reply.raw.socket?.setTimeout?.(DOWNLOAD_DRAIN_GRACE_MS);
+    //
+    // A client that left may have no 'finish' to give, and has emitted
+    // its 'close' already. A response that still has its head to write
+    // when its socket is gone never emits 'finish' — the download of an
+    // empty file, whose head goes out with end() — and from Node 24.22
+    // on neither does one whose last chunk is out when its client resets
+    // the connection (measured 2026-11-18 on Node 22.12, 22.23, 24.18,
+    // 24.22 and 26.13). Waiting on 'finish' alone, this handler then
+    // never returned and the heartbeat below never stopped: such a
+    // download kept its sandbox from freezing until the daemon restarted.
+    if (!reply.raw.destroyed) {
+      const flushed = new Promise<void>((resolve) => {
+        reply.raw.once('finish', resolve);
+        reply.raw.once('close', resolve);
+      });
+      reply.raw.end();
+      await flushed;
+      // Optional call: app.inject()'s mock response has no real socket.
+      reply.raw.socket?.setTimeout?.(DOWNLOAD_DRAIN_GRACE_MS);
+    }
   } catch (error) {
     if (reply.raw.headersSent) {
       // Mid-stream failure: the body length will not match the announced
