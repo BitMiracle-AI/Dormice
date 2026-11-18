@@ -384,6 +384,70 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
     }, 120_000);
   });
 
+  /**
+   * Docker-only: a hole is the filesystem's physics — a file larger than
+   * the blocks it holds — and the fake's archive is JSON, with no blocks
+   * to count. What is pinned is tar's side of it (docker.ts exportDisk):
+   * an archive that turned holes into zeros would fill the fresh disk and
+   * fail the import.
+   */
+  describe("DockerExecutor: an archive keeps a file's holes", () => {
+    it('a sparse file larger than its disk comes back from export and import, still sparse, beside the data', async () => {
+      const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-contract-'));
+      const executor = new DockerExecutor({
+        baseImage: () => image,
+        registry: { address: () => null, username: 'dormice', password: 'x' },
+        dataDir,
+        resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+        pidsLimit: () => 256,
+        reclaimTimeoutSeconds: 45,
+      });
+      const id = randomUUID();
+      try {
+        await executor.create(id);
+        // Three gibibytes of nothing on a one-gibibyte disk, and a file
+        // that is all data.
+        const made = await executor.exec(id, {
+          command:
+            'truncate -s 3G /home/user/vm.img && echo kept > /home/user/kept.txt',
+          timeoutSeconds: 60,
+        });
+        expect(made.exitCode).toBe(0);
+        const before = await executor.metrics(id);
+        await executor.freeze(id);
+        await executor.stop(id);
+        const archive = path.join(dataDir, 'disk.archive');
+        await executor.exportDisk(id, archive);
+        // The archive is now the only copy — the archiver's world.
+        await executor.destroy(id);
+        await executor.importDisk(id, archive);
+        await executor.start(id);
+        const back = await executor.exec(id, {
+          command: 'stat -c %s /home/user/vm.img; cat /home/user/kept.txt',
+          timeoutSeconds: 60,
+        });
+        // Its size, and the data beside it.
+        expect(back.stdout).toBe(`${3 * 1024 ** 3}\nkept\n`);
+        // And the disk holds what it held. Read off the host's filesystem,
+        // because a guest cannot tell: gVisor answers stat with blocks
+        // counted from the file's size, so `du` inside the sandbox reports
+        // every hole as data (measured 2026-11-18, a 1 GiB hole: 0 blocks
+        // on the host and under runc, 2,097,152 under runsc).
+        const after = await executor.metrics(id);
+        expect(
+          Math.abs(after.diskUsedBytes - before.diskUsedBytes),
+        ).toBeLessThan(16 * 1024 ** 2);
+      } finally {
+        try {
+          await executor.destroy(id);
+        } catch {
+          // Never created, or the import's own failure already tore it down.
+        }
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    }, 120_000);
+  });
+
   afterAll(async () => {
     try {
       await new Docker().getImage(ALT_IMAGE).remove();

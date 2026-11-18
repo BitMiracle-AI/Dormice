@@ -787,7 +787,26 @@ export class DockerExecutor implements Executor {
     // lets the restored sandbox follow the current size configuration.
     // tar does not follow symlinks, so a link planted by the sandbox is
     // archived as a link, never chased by the root-running daemon.
+    //
+    // --sparse, because a file's holes are not the disk's to pay for and
+    // must not become the archive's: without it tar reads every hole as
+    // zeros and the restore writes them back as real blocks. A sparse file
+    // larger than the disk — `truncate -s 1G` on a 256 MiB one, any VM
+    // image or preallocated download — archived without a word and then
+    // failed every restore with "No space left on device", the sandbox
+    // gone for good; and the zeros are read and compressed at about
+    // 300 MiB/s, so one free 15 TiB file would hold the serial archive
+    // phase, and with it all cooling on the node, for hours (measured
+    // 2026-11-18 on a loopback ext4 disk, GNU tar 1.35: 16 GiB of holes
+    // 54 s without the flag, 0.1 s with it).
+    // The flag tells holes by SEEK_HOLE and the restore recreates them; it
+    // takes a file with no blocks at all for all hole, which ext4 never
+    // reports of a file holding data — blocks of a write still in memory
+    // are counted (measured the same day, files archived unsynced).
+    // Archives made before the flag restore as before: only a sandbox
+    // whose archive already holds more zeros than its disk stays lost.
     await execa('tar', [
+      '--sparse',
       '-I',
       'zstd -T0',
       '-cf',
