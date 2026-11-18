@@ -67,3 +67,36 @@ describe('log observability (Raft #198)', () => {
     });
   });
 });
+
+describe('watch() keeps the crash semantics of unhandled stream errors', () => {
+  // Mimics pino's filterBrokenPipe: EPIPE is absorbed; anything else removes
+  // the filter and re-emits.
+  function pinoLikeStream() {
+    const stream = new EventEmitter();
+    const filter = (err: Error & { code?: string }) => {
+      if (err.code === 'EPIPE') return;
+      stream.removeListener('error', filter);
+      stream.emit('error', err);
+    };
+    stream.on('error', filter);
+    return stream;
+  }
+
+  it('rethrows a non-EPIPE error once and counts it once', () => {
+    const obs = createLogObservability();
+    const stream = pinoLikeStream();
+    obs.watch(stream);
+    const err = Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    expect(() => stream.emit('error', err)).toThrow('disk full');
+    expect(obs.snapshot().errors).toBe(1);
+  });
+
+  it('counts EPIPE once and does not throw', () => {
+    const obs = createLogObservability();
+    const stream = pinoLikeStream();
+    obs.watch(stream);
+    const err = Object.assign(new Error('broken pipe'), { code: 'EPIPE' });
+    expect(() => stream.emit('error', err)).not.toThrow();
+    expect(obs.snapshot().errors).toBe(1);
+  });
+});
