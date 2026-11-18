@@ -19,7 +19,12 @@ import { type Logger, pino } from 'pino';
 import { z } from 'zod';
 import { type AskVerb, httpAsk } from './ask';
 import { requireAdminAuth, requireApiAuth, tokensEqual } from './auth';
-import { classify, isOriginForm, ORIGIN_FORM_REQUIRED } from './classify';
+import {
+  classify,
+  isOriginForm,
+  ORIGIN_FORM_REQUIRED,
+  takesUpgrade,
+} from './classify';
 import { type Config, type ConfigSources, configSources } from './config';
 import { getConsoleAccount } from './db/account';
 import { isLiveApiKey, verifyApiKeyToken } from './db/api-keys';
@@ -162,18 +167,35 @@ export function buildGatewayApp({
   // as it does on a node once its copy has arrived.
   const domains = () => sandboxDomainsInForce(readSettings(db));
   const serverFactory: FastifyServerFactory = (handler) => {
-    const server = http.createServer((req, res) => {
-      if (!isOriginForm(req)) {
-        renderError(res, 'native', {
-          status: 400,
-          message: ORIGIN_FORM_REQUIRED,
-        });
-        return;
-      }
-      const kind = classify(req, domains());
-      if (kind.face === 'fastify') handler(req, res);
-      else raw.handleRequest(kind, req, res);
-    });
+    const server = http.createServer(
+      {
+        // Only a sandbox's WebSocket handshake is an upgrade here. A
+        // server with an 'upgrade' listener is handed every request that
+        // offers one, and what a client offers is not ours to refuse by
+        // silence: the JDK's HttpClient and `curl --http2` offer h2c on
+        // every plain request, and each was cut with no reply — /healthz
+        // included — where a server that takes no upgrades answers the
+        // request as the HTTP/1.1 it also is (found by review,
+        // 2026-11-17). Declined here, an offer is that again: forwarded
+        // as a plain request when its host is a sandbox's, answered by
+        // the router otherwise. (Node 22.21 and 24.9 on; an older one
+        // does not read the option and such a request is cut.)
+        shouldUpgradeCallback: (req) =>
+          takesUpgrade(classify(req, domains()), req),
+      },
+      (req, res) => {
+        if (!isOriginForm(req)) {
+          renderError(res, 'native', {
+            status: 400,
+            message: ORIGIN_FORM_REQUIRED,
+          });
+          return;
+        }
+        const kind = classify(req, domains());
+        if (kind.face === 'fastify') handler(req, res);
+        else raw.handleRequest(kind, req, res);
+      },
+    );
     // Upgrades are judged by the same rules (origin form, then the face),
     // in raw.ts: a refusal there is a status line on the socket, which
     // that module writes.

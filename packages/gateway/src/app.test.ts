@@ -1464,6 +1464,62 @@ function rawUpgrade(h: Harness, host: string, target = '/ws'): Promise<string> {
   });
 }
 
+/**
+ * Whether this Node lets a server say which offers of an upgrade it takes
+ * (22.21 and 24.9 on; shouldUpgradeCallback). On an older one a request
+ * that offers an upgrade the server does not take is cut as it always was.
+ */
+const SERVER_CHOOSES_UPGRADES = 'shouldUpgradeCallback' in http.createServer();
+
+/** A request that offers an upgrade, raw: what the door said, read until its answer's body is in. */
+function rawOffer(h: Harness, request: string): Promise<string> {
+  const port = Number(new URL(h.endpoint).port);
+  return new Promise((resolve, reject) => {
+    let buffer = '';
+    const socket = net.connect(port, '127.0.0.1', () => socket.write(request));
+    const done = () => {
+      socket.destroy();
+      resolve(buffer);
+    };
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      if (/\r\n\r\n[\s\S]*\}/.test(buffer)) done();
+    });
+    socket.on('close', done);
+    socket.on('error', reject);
+    setTimeout(done, 3_000);
+  });
+}
+
+/** Two requests on one connection, the second written once the first is answered: all that came back, and whether the door closed the connection. */
+function rawThen(
+  h: Harness,
+  first: string,
+  second: string,
+): Promise<{ text: string; closed: boolean }> {
+  const port = Number(new URL(h.endpoint).port);
+  return new Promise((resolve) => {
+    let text = '';
+    let asked = false;
+    const socket = net.connect(port, '127.0.0.1', () => socket.write(first));
+    const done = (closed: boolean) => {
+      socket.destroy();
+      resolve({ text, closed });
+    };
+    socket.on('data', (chunk) => {
+      text += chunk.toString('latin1');
+      if (asked || !text.includes('\r\n\r\n')) return;
+      asked = true;
+      setTimeout(() => {
+        if (!socket.destroyed) socket.write(second);
+      }, 50);
+    });
+    socket.on('end', () => done(true));
+    socket.on('error', () => done(true));
+    setTimeout(() => done(false), 1_500);
+  });
+}
+
 describe('the sandbox port proxy face', () => {
   it('a sandbox host is forwarded to the node holding the id — Host kept, no credential added, the answer relayed as it came; the path is the sandbox’s whatever it spells', async () => {
     const h = await gateway(['a', 'b'], { DORMICE_SANDBOX_DOMAIN: DOMAIN });
@@ -1570,7 +1626,7 @@ describe('the sandbox port proxy face', () => {
     });
   });
 
-  it('WebSocket upgrades ride through to the node both ways, Host kept; an upgrade for an id on no node is refused with a status line, an absolute-form handshake with a 400; any other upgrade is cut', async () => {
+  it('WebSocket upgrades ride through to the node both ways, Host kept; an upgrade for an id on no node is refused with a status line, an absolute-form handshake with a 400; any other offer of an upgrade is answered as the plain request it is', async () => {
     const h = await gateway(['a'], { DORMICE_SANDBOX_DOMAIN: DOMAIN });
     const created = sandboxOf(await rpc(h, '/acquireSandbox', { name: 'ws' }));
     const host = `5173-${created.id}.${DOMAIN}`;
@@ -1595,10 +1651,77 @@ describe('the sandbox port proxy face', () => {
     expect(absolute).toContain('origin-form');
     expect(nodeA.hits.length).toBe(hitsBefore);
 
-    // Not a sandbox host: nothing said, the socket closed — stock
-    // Fastify's behavior for an upgrade it never handles.
-    expect(await rawUpgrade(h, 'door.example')).toBe('');
+    // Not a sandbox host: no upgrade is taken, and the request is answered
+    // as the request it also is — here a route the door does not have.
+    const declined = await rawOffer(
+      h,
+      'GET /ws HTTP/1.1\r\nHost: door.example\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n',
+    );
+    if (SERVER_CHOOSES_UPGRADES) {
+      expect(declined).toMatch(/^HTTP\/1\.1 404 /);
+      expect(declined).toContain('route GET /ws not found');
+    } else {
+      expect(declined).toBe('');
+    }
   });
+
+  it.skipIf(!SERVER_CHOOSES_UPGRADES)(
+    'an offer of an upgrade that is not a WebSocket handshake goes to the sandbox as the plain request it is, and the connection stays the door’s; so does a handshake on the browser-direct file form',
+    async () => {
+      const h = await gateway(['a'], { DORMICE_SANDBOX_DOMAIN: DOMAIN });
+      const created = sandboxOf(
+        await rpc(h, '/acquireSandbox', { name: 'h2c' }),
+      );
+      const nodeA = h.nodes[0] as FakeNode;
+      const next =
+        'GET /healthz HTTP/1.1\r\nHost: door.example\r\nConnection: close\r\n\r\n';
+      const offers = [
+        {
+          // What `curl --http2 -d` and the JDK's client send.
+          host: `8000-${created.id}.${DOMAIN}`,
+          request: (host: string) =>
+            `POST /page HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABkAAQCAAAAAAIAAAAA\r\nContent-Length: 7\r\n\r\n{"n":1}`,
+          url: '/page',
+        },
+        {
+          host: `49983-${created.id}.${DOMAIN}`,
+          request: (host: string) =>
+            `GET /files?path=a.txt HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+          url: '/files?path=a.txt',
+        },
+      ];
+      for (const { host, request, url } of offers) {
+        const answered = await rawThen(h, request(host), next);
+        const answers = answered.text.split(/(?=HTTP\/1\.1 \d{3} )/);
+        expect(answers).toHaveLength(2);
+        // The node's answer to a request — it was offered no upgrade.
+        expect(answers[0]).toMatch(/^HTTP\/1\.1 200 /);
+        expect(answers[0]).toContain(`"proxied":"a"`);
+        expect(answers[0]).toContain(`"url":"${url}"`);
+        expect(
+          nodeA.hits
+            .filter((hit) => hit.host === host)
+            .map((hit) => hit.upgrade),
+        ).toEqual([undefined]);
+        // What followed on the connection was the door's own to answer.
+        expect(answers[1]).toMatch(/^HTTP\/1\.1 200 /);
+        expect(answers[1]).toContain('"status":"ok"');
+      }
+    },
+  );
+
+  it.skipIf(!SERVER_CHOOSES_UPGRADES)(
+    'a plain request that offers h2c — the JDK HttpClient, curl --http2 — is answered, not cut',
+    async () => {
+      const h = await gateway(['a'], { DORMICE_SANDBOX_DOMAIN: DOMAIN });
+      const answered = await rawOffer(
+        h,
+        'GET /healthz HTTP/1.1\r\nHost: door.example\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABkAAQCAAAAAAIAAAAA\r\n\r\n',
+      );
+      expect(answered).toMatch(/^HTTP\/1\.1 200 /);
+      expect(answered).toContain('"status":"ok"');
+    },
+  );
 
   it('with no domain in force a sandbox host is plain traffic at the router; a domain written at the door engages on the very next request, an alias joins inbound, and clearing disengages — no restart, no check-in to wait for', async () => {
     const h = await gateway(['a']);

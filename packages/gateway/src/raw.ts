@@ -6,6 +6,7 @@ import {
   type Classified,
   isOriginForm,
   ORIGIN_FORM_REQUIRED,
+  takesUpgrade,
 } from './classify';
 import {
   type Dialect,
@@ -362,10 +363,11 @@ export function createRawFaces({ finder, token, log }: RawFacesDeps) {
         refuseUpgrade(socket, { status: 400, message: ORIGIN_FORM_REQUIRED });
         return;
       }
-      // Only the proxy face takes upgrades: sandbox WebSockets (a dev
-      // server's HMR, a notebook). Everything else is cut, exactly as
-      // stock Fastify, which never handles upgrades, would.
-      if (kind.face !== 'proxy') {
+      // Only the proxy face takes upgrades, and of them one: a sandbox's
+      // WebSocket handshake (a dev server's HMR, a notebook). The server
+      // hands over nothing else (app.ts shouldUpgradeCallback); what an
+      // older Node hands over regardless is cut.
+      if (!takesUpgrade(kind, req)) {
         socket.destroy();
         return;
       }

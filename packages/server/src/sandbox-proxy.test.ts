@@ -449,6 +449,124 @@ describe('sandbox port proxy', () => {
     expect(after.status).toBe(200);
   });
 
+  // Where Node lets a server say which offers of an upgrade it takes (22.21
+  // and 24.9 on); an older one cuts such a request as it always did.
+  it.skipIf(!('shouldUpgradeCallback' in http.createServer()))(
+    'a plain request that offers h2c — the JDK HttpClient, curl --http2 — is answered, not cut',
+    async () => {
+      const t = await listeningApp();
+      const answered = await new Promise<string>((resolve, reject) => {
+        let buffer = '';
+        const socket = net.connect(t.port, '127.0.0.1', () =>
+          socket.write(
+            'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABkAAQCAAAAAAIAAAAA\r\n\r\n',
+          ),
+        );
+        const done = () => {
+          socket.destroy();
+          resolve(buffer);
+        };
+        socket.on('data', (chunk) => {
+          buffer += chunk.toString('utf8');
+          if (/\r\n\r\n[\s\S]*\}/.test(buffer)) done();
+        });
+        socket.on('close', done);
+        socket.on('error', reject);
+        setTimeout(done, 3_000);
+      });
+      expect(answered).toMatch(/^HTTP\/1\.1 200 /);
+      expect(answered).toContain('"status":"ok"');
+    },
+  );
+
+  /** Two requests on one connection, the second written once the first is answered: all that came back, and whether the door closed the connection. */
+  function twoOnOneSocket(
+    port: number,
+    first: string,
+    second: string,
+  ): Promise<{ text: string; closed: boolean }> {
+    return new Promise((resolve) => {
+      let text = '';
+      let asked = false;
+      const socket = net.connect(port, '127.0.0.1', () => socket.write(first));
+      const done = (closed: boolean) => {
+        socket.destroy();
+        resolve({ text, closed });
+      };
+      socket.on('data', (chunk) => {
+        text += chunk.toString('latin1');
+        if (asked || !text.includes('\r\n\r\n')) return;
+        asked = true;
+        setTimeout(() => {
+          if (!socket.destroyed) socket.write(second);
+        }, 50);
+      });
+      socket.on('end', () => done(true));
+      socket.on('error', () => done(true));
+      setTimeout(() => done(false), 1_500);
+    });
+  }
+
+  it.skipIf(!('shouldUpgradeCallback' in http.createServer()))(
+    'an offer of an upgrade that is not a WebSocket handshake reaches the app as the plain request it is — the offer taken off, the body whole — and the connection stays the door’s',
+    async () => {
+      const t = await listeningApp();
+      const sandboxId = await createSandbox(t.port);
+      const host = `8000-${sandboxId}.${DOMAIN}`;
+      // The app as a server would see it: what was offered, what was sent.
+      const seen: Array<{ upgrade: string | undefined; body: string }> = [];
+      const app = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', (chunk) => {
+          body += chunk;
+        });
+        req.on('end', () => {
+          seen.push({ upgrade: req.headers.upgrade, body });
+          res.end('from the app');
+        });
+      });
+      await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
+      cleanups.push(() => void app.close());
+      const address = app.address();
+      if (address === null || typeof address === 'string') {
+        throw new Error('no port');
+      }
+      t.executor.resolvePortTarget = async () => ({
+        host: '127.0.0.1',
+        port: address.port,
+      });
+
+      // What `curl --http2 -d` and the JDK's client send: a request, an
+      // offer of h2c with it.
+      const body = '{"n":1}';
+      const answered = await twoOnOneSocket(
+        t.port,
+        `POST /page HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABkAAQCAAAAAAIAAAAA\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+        'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+      );
+      const answers = answered.text.split(/(?=HTTP\/1\.1 \d{3} )/);
+      expect(answers).toHaveLength(2);
+      expect(answers[0]).toMatch(/^HTTP\/1\.1 200 /);
+      expect(answers[0]).toContain('from the app');
+      expect(seen).toEqual([{ upgrade: undefined, body }]);
+      // What followed on the connection was the door's to answer.
+      expect(answers[1]).toMatch(/^HTTP\/1\.1 200 /);
+      expect(answers[1]).toContain('"status":"ok"');
+
+      // The browser-direct file form takes no upgrade either: a handshake
+      // on it is a request at the signed door, which wants a signature.
+      const direct = await twoOnOneSocket(
+        t.port,
+        `GET /files?path=a.txt HTTP/1.1\r\nHost: 49983-${sandboxId}.${DOMAIN}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+        'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+      );
+      const directAnswers = direct.text.split(/(?=HTTP\/1\.1 \d{3} )/);
+      expect(directAnswers).toHaveLength(2);
+      expect(directAnswers[0]).toMatch(/^HTTP\/1\.1 401 /);
+      expect(directAnswers[1]).toContain('"status":"ok"');
+    },
+  );
+
   it('passes WebSocket upgrades through, both directions', async () => {
     const t = await listeningApp();
     const sandboxId = await createSandbox(t.port);
@@ -458,8 +576,10 @@ describe('sandbox port proxy', () => {
           [
             'GET /ws HTTP/1.1',
             `Host: 5173-${sandboxId}.${DOMAIN}`,
-            'Connection: Upgrade',
-            'Upgrade: websocket',
+            // As browsers behind some proxies spell it: the offer is
+            // a token among others, in any case.
+            'Connection: keep-alive, Upgrade',
+            'Upgrade: WebSocket',
             '',
             '',
           ].join('\r\n'),

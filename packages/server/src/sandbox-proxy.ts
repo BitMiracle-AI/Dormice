@@ -4,6 +4,7 @@ import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import {
   isEnvdFilesForm,
+  isSandboxWebSocket,
   parseSandboxHost,
   sandboxDomainsInForce,
 } from '@dormice/shared';
@@ -56,6 +57,8 @@ export interface SandboxProxyDeps {
 export interface SandboxProxy {
   /** Is this request sandbox traffic? Cheap: a Host header parse. */
   matches(req: http.IncomingMessage): boolean;
+  /** Is this offer of an upgrade one the proxy takes — a sandbox's WebSocket handshake? */
+  takesUpgrade(req: http.IncomingMessage): boolean;
   handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void;
   handleUpgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer): void;
 }
@@ -131,6 +134,11 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
       return !isEnvdFilesForm(parsed.port, req.url);
     },
 
+    takesUpgrade(req) {
+      const parsed = parseSandboxHost(req.headers.host, domains());
+      return parsed !== null && isSandboxWebSocket(parsed.port, req);
+    },
+
     handleRequest(req, res) {
       void (async () => {
         let resolved: Awaited<ReturnType<typeof resolveTarget>>;
@@ -164,6 +172,11 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
             // Released mid-request; the connection's ending tells the story.
           }
         };
+        // An offer of an upgrade that was not taken (takesUpgrade) is a
+        // plain request by the time it is here and travels as one: with
+        // the offer still on it the app could accept, a 101 this path
+        // has nobody to hand to.
+        const { upgrade: _declined, ...headers } = req.headers;
         // Host travels unrewritten — a transparent proxy, like E2B's edge;
         // upstream servers with host allowlists (vite) configure their own.
         const upstream = httpRequest({
@@ -171,7 +184,7 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
           port: target.port,
           method: req.method,
           path: req.url,
-          headers: req.headers,
+          headers,
         });
         req.pipe(upstream);
         upstream.on('response', (upRes) => {

@@ -1,4 +1,8 @@
-import { isFilesPath, parseSandboxHost } from '@dormice/shared';
+import {
+  isFilesPath,
+  isSandboxWebSocket,
+  parseSandboxHost,
+} from '@dormice/shared';
 
 /**
  * Which face a raw request belongs to — the gateway's serverFactory
@@ -49,6 +53,21 @@ export function isOriginForm(req: { url?: string }): boolean {
 /** The one sentence a non-origin-form target is refused with: a 400 on a request (app.ts), a status line on an upgrade (raw.ts). */
 export const ORIGIN_FORM_REQUIRED =
   'request target must be origin-form (a path starting with "/")';
+
+/**
+ * Whether an offer of an upgrade is one the door takes: a WebSocket
+ * handshake for a sandbox's port, by the rule the node takes it by
+ * (shared's isSandboxWebSocket) — what one door relays as an upgrade the
+ * other must not be answering as a request. Asked twice: by the server,
+ * of every request that offers an upgrade (app.ts), and by the upgrade
+ * listener, of what a Node too old to ask hands over regardless (raw.ts).
+ */
+export function takesUpgrade(
+  kind: Classified,
+  req: { method?: string; url?: string; headers: { upgrade?: string } },
+): kind is Extract<Classified, { face: 'proxy' }> {
+  return kind.face === 'proxy' && isSandboxWebSocket(kind.port, req);
+}
 
 export function classify(
   req: { url?: string; headers: { host?: string } },

@@ -53,6 +53,27 @@ export function isEnvdFilesForm(
 }
 
 /**
+ * The one upgrade a sandbox's port proxy takes: a WebSocket handshake — a
+ * GET that offers `websocket` (RFC 6455 §4.1) — for a port of the
+ * sandbox's own, which the browser-direct file form is not. Judged here
+ * for both doors, so what one takes as an upgrade the other does too.
+ * Every other offer is declined and its request proxied as the plain
+ * request it also is: `curl --http2` and the JDK's HttpClient offer h2c
+ * with every plain request, bodies included, and the app behind the
+ * proxy answers them in HTTP/1.1 either way.
+ */
+export function isSandboxWebSocket(
+  port: number,
+  req: { method?: string; url?: string; headers: { upgrade?: string } },
+): boolean {
+  return (
+    req.method === 'GET' &&
+    req.headers.upgrade?.toLowerCase() === 'websocket' &&
+    !isEnvdFilesForm(port, req.url)
+  );
+}
+
+/**
  * The domain group inbound matching runs against: the canonical domain
  * first, then the inbound-only aliases; empty when the feature is off
  * (sandboxDomain null). The one adjudication of "off = never a match" —

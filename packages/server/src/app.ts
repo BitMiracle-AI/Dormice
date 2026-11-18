@@ -141,20 +141,28 @@ export function buildApp({
   // wildcard host's arbitrary path. Mounted unconditionally: the domain is
   // a live setting of the copy, so the proxy must already be in the path
   // when a bundle sets one — with no domain in force, matches() is
-  // constantly false and the upgrade hook destroys non-matching sockets
-  // exactly as stock Fastify (which never handles upgrades) would.
-  // app.inject() bypasses the factory, so the proxy is exercised over real
-  // sockets only.
+  // constantly false. app.inject() bypasses the factory, so the proxy is
+  // exercised over real sockets only.
   const proxy = createSandboxProxy({ db, executor, locks, watchers });
   const serverFactory: FastifyServerFactory = (handler) => {
-    const server = http.createServer((req, res) => {
-      if (proxy.matches(req)) proxy.handleRequest(req, res);
-      else handler(req, res);
-    });
-    // Fastify itself never handles upgrades; sandbox WebSockets (dev
-    // servers' HMR, notebooks) are the proxy's, everything else is cut.
+    const server = http.createServer(
+      {
+        // Only a sandbox's WebSocket handshake is an upgrade here: any
+        // other request that offers one (h2c, from the JDK's HttpClient
+        // or `curl --http2`) is answered as the request it is — by the
+        // proxy for a sandbox host, by the router otherwise — not cut
+        // with no reply (the gateway's app.ts has the finding).
+        shouldUpgradeCallback: (req) => proxy.takesUpgrade(req),
+      },
+      (req, res) => {
+        if (proxy.matches(req)) proxy.handleRequest(req, res);
+        else handler(req, res);
+      },
+    );
+    // Sandbox WebSockets (dev servers' HMR, notebooks) are the proxy's;
+    // what an older Node hands over regardless of the option is cut.
     server.on('upgrade', (req, socket, head) => {
-      if (proxy.matches(req)) proxy.handleUpgrade(req, socket, head);
+      if (proxy.takesUpgrade(req)) proxy.handleUpgrade(req, socket, head);
       else socket.destroy();
     });
     // No limit on how long a request may take to arrive: Fastify's own
