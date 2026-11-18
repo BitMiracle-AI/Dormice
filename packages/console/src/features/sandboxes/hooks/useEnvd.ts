@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { mintEnvdToken } from '@/lib/api';
+import { WAKING_READ } from '@/lib/queryClient';
 import { m } from '@/paraglide/messages';
 import {
   createWatcher,
@@ -66,6 +67,7 @@ export function useDirectory(
     },
     enabled: enabled && auth !== undefined,
     retry: false,
+    ...WAKING_READ,
   });
 }
 

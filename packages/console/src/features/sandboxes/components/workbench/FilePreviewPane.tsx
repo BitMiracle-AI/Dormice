@@ -19,6 +19,7 @@ import {
 import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import { formatBytes } from '@/lib/format';
+import { WAKING_READ } from '@/lib/queryClient';
 import { m } from '@/paraglide/messages';
 import {
   downloadFile,
@@ -121,6 +122,7 @@ export function FilePreviewPane({
     gcTime: 0,
     staleTime: 0,
     retry: false,
+    ...WAKING_READ,
   });
 
   // object URL 的创建与撤销成对住在同一个 effect:换文件(data 变)、
