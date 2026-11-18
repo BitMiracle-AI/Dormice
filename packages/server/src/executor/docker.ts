@@ -698,7 +698,25 @@ export class DockerExecutor implements Executor {
       await this.teardownDisk(sandboxId);
       return;
     }
-    await this.takeContainerDown(found);
+    // Container-side failure must not strand the disk: the teardown still
+    // runs best-effort. Disk errors there are logged and swallowed (the
+    // reconciler and a later destroy can retry them), but the original
+    // container error rethrows — a half-removed container must not look
+    // like a successful destroy.
+    try {
+      await this.takeContainerDown(found);
+    } catch (err) {
+      try {
+        await this.teardownDisk(sandboxId);
+      } catch (diskErr) {
+        this.log(
+          `best-effort disk teardown for ${sandboxId} failed after the container teardown error — ${
+            diskErr instanceof Error ? diskErr.message : String(diskErr)
+          }`,
+        );
+      }
+      throw err;
+    }
     await this.teardownDisk(sandboxId);
   }
 
@@ -926,8 +944,7 @@ export class DockerExecutor implements Executor {
     // once (a non-positive timer fires immediately) and the birth falls
     // back to a cold install below.
     const budgetMs =
-      (this.opts.prefillBudgetSeconds ?? DEFAULT_PREFILL_BUDGET_SECONDS) *
-      1000;
+      (this.opts.prefillBudgetSeconds ?? DEFAULT_PREFILL_BUDGET_SECONDS) * 1000;
     const deadline = Date.now() + budgetMs;
     // The donor is created, never started: it exists only so the archive
     // API can read its rootfs, and carries a label so a crashed birth's
@@ -2453,6 +2470,25 @@ export class DockerExecutor implements Executor {
     // Unmount may fail because nothing is mounted (e.g. after a reboot);
     // that is fine — the goal is only that rm below removes a plain dir.
     await execa('umount', [mnt], { reject: false });
+    // A mount that survived umount is busy (live processes under mnt), a
+    // different beast: deleting the img under it would orphan the loop's
+    // backing file as deleted-open and leak the space until the holder
+    // exits. Keep the image intact and say so — the caller can retry once
+    // the holder is gone.
+    const mounted = await execa('mountpoint', ['-q', mnt], { reject: false });
+    if (mounted.exitCode === 0) {
+      throw new Error(`disk busy: ${mnt} still mounted`);
+    }
+    // Detach the loop device explicitly instead of trusting the umount
+    // path's utab cleanup (older util-linux / raw umount flows don't get
+    // it). Idempotent: no association is the normal post-umount state.
+    const loop = await execa('losetup', ['-j', img], { reject: false });
+    if (loop.exitCode === 0) {
+      const device = loop.stdout.trim().split('\n')[0]?.split(':')[0];
+      if (device) {
+        await execa('losetup', ['-d', device], { reject: false });
+      }
+    }
     await rm(img, { force: true });
     await rm(mnt, { recursive: true, force: true });
   }

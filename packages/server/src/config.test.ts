@@ -77,7 +77,7 @@ describe('the home prefill knob', () => {
 });
 
 describe('the home prefill budget knob', () => {
-  it('defaults to 45s — inside the OMA adapter\'s 90s acquire timeout even at the worst case', () => {
+  it("defaults to 45s — inside the OMA adapter's 90s acquire timeout even at the worst case", () => {
     expect(loadConfig(TOKEN).DORMICE_HOME_PREFILL_BUDGET_SECONDS).toBe(45);
   });
 
