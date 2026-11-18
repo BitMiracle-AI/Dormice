@@ -116,3 +116,53 @@ describe('persistentBinds (fork#174)', () => {
     expect(logs.join('\n')).toMatch(/not a directory/);
   });
 });
+
+describe('copy-up emptiness check vs ~/.dormice (fork#174)', () => {
+  async function prefillOutcome(
+    files: string[],
+  ): Promise<'copied' | 'skipped'> {
+    const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-persist-'));
+    roots.push(dataDir);
+    const mnt = path.join(dataDir, 'mnt', 'sb1');
+    await mkdir(mnt, { recursive: true });
+    for (const name of files) await mkdir(path.join(mnt, name));
+    const logs: string[] = [];
+    // The donor create is the first thing past the emptiness check.
+    const docker = {
+      createContainer: async () => {
+        throw new Error('donor-reached');
+      },
+    } as unknown as Docker;
+    const executor = new DockerExecutor(
+      {
+        baseImage: () => 'unused',
+        registry: { address: () => null, username: 'dormice', password: 'x' },
+        dataDir,
+        resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+        pidsLimit: () => 4096,
+        reclaimTimeoutSeconds: 1,
+        log: (m: string) => logs.push(m),
+      },
+      docker,
+    );
+    try {
+      await executor.prefillHomeFromImage('sb1', 'img');
+    } catch (err) {
+      if (err instanceof Error && /donor-reached/.test(err.message))
+        return 'copied';
+      throw err;
+    }
+    expect(logs.join('\n')).toMatch(/disk is not empty/);
+    return 'skipped';
+  }
+
+  it('a disk holding only lost+found and the .dormice launch dirs still counts as empty', async () => {
+    expect(await prefillOutcome(['lost+found', '.dormice'])).toBe('copied');
+  });
+
+  it('any other entry still makes the disk non-empty', async () => {
+    expect(await prefillOutcome(['lost+found', '.dormice', 'stray'])).toBe(
+      'skipped',
+    );
+  });
+});

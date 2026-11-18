@@ -944,7 +944,12 @@ export class DockerExecutor implements Executor {
   async prefillHomeFromImage(sandboxId: string, image: string): Promise<void> {
     const mnt = this.mountDir(sandboxId);
     const entries = await readdir(mnt);
-    if (!entries.every((name) => name === 'lost+found')) {
+    // PERSIST_DIR is ours (launchContainer creates it): its presence must
+    // not turn a fresh disk into "not empty", whichever order the two run in
+    // (fork#174) — otherwise a launch before the copy-up silently loses it.
+    if (
+      !entries.every((name) => name === 'lost+found' || name === PERSIST_DIR)
+    ) {
       this.log(`prefill skipped for ${sandboxId}: disk is not empty`);
       return;
     }
