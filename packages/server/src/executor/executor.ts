@@ -85,9 +85,10 @@ export interface ExecStreamOptions {
    * server-side. A returned promise MAY be awaited before the next chunk
    * (the real executor does — backpressure travels to the container; the
    * fake's in-memory source has nothing to press back on).
-   * Never called before execStream itself resolves: the caller gets to
-   * finish its own bookkeeping (write a wire start frame, register the
-   * process) knowing no output has slipped past it.
+   * May be called before execStream itself resolves — a terminal prints
+   * its prompt while the engine still answers the resize that follows its
+   * start: a caller with something to write first holds the output at a
+   * gate of its own (e2b/envd/process.ts, Start).
    */
   onStdout: (chunk: Buffer) => void | Promise<void>;
   onStderr: (chunk: Buffer) => void | Promise<void>;

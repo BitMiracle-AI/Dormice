@@ -38,10 +38,10 @@ interface StartRequest {
  * The wire face of one attached stream, shared by Start and Connect: data
  * frames with backpressure, and the end frames written by the process's
  * finalize. `done` settles once the ending — end event or in-stream error
- * — is fully on the wire. The write closure touches reply.raw lazily: it
- * is never called before the caller has hijacked (the executor emits
- * nothing before execStream resolves, and subscription follows the
- * hijack synchronously).
+ * — is fully on the wire. `write` must not reach reply.raw before the
+ * caller has hijacked and written its start frame: Connect subscribes
+ * only after both, and Start, whose subscriber is in place before the
+ * process begins, hands in a write that waits for them (its gate).
  */
 function streamSubscriber(write: (buf: Buffer) => Promise<void>): {
   subscriber: ProcessSubscriber;
@@ -263,7 +263,25 @@ export function registerProcessRoutes(
       ? JSON.parse(row.envs)
       : {};
     const write = rawWriter(reply);
-    const { subscriber, done } = streamSubscriber(write);
+    // The process's frames hold at this gate until the start frame is on
+    // the wire: the SDK requires the stream to open with it, and output
+    // can reach the daemon before the process's handle reaches this
+    // route — a terminal's prompt printed while the engine still answers
+    // the resize, a first frame read off the engine's socket in one go
+    // with the head of its answer. Written to reply.raw before the
+    // hijack, such a frame went out under a head Node made up (no
+    // content type, no start frame) and the writeHead below then threw,
+    // leaving a stream that never ended (measured 2026-11-17, against a
+    // stand-in dockerd whose resize took 80 ms). The watch stream's gate
+    // (watch.ts), for the same reason.
+    let openGate = () => {};
+    const opened = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+    const { subscriber, done } = streamSubscriber(async (frame) => {
+      await opened;
+      await write(frame);
+    });
     let record: ProcessRecord;
     try {
       record = await processes.start({
@@ -303,6 +321,7 @@ export function registerProcessRoutes(
     await write(
       envelope(FLAG_MESSAGE, { event: { start: { pid: record.pid } } }),
     );
+    openGate();
     await pumpProcessStream({
       request,
       reply,

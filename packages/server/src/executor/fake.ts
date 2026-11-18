@@ -778,12 +778,11 @@ export class FakeExecutor implements Executor {
       },
     };
     let finished = false;
+    // The interpreter's first verb runs at once, so its output reaches the
+    // callbacks before this method has resolved — the order the real
+    // executor only sometimes produces (executor.ts, onStdout), here every
+    // time, so a caller that counts on the other order fails its suite.
     const done = (async () => {
-      // One macrotask of quiet: no output before execStream itself resolves
-      // — the interface's promise to callers, which the real executor keeps
-      // physically (I/O events cannot preempt the awaiting caller) and the
-      // interpreter's synchronous first verb would otherwise break.
-      await new Promise((resolve) => setImmediate(resolve));
       let timer: NodeJS.Timeout | undefined;
       const deadline = new Promise<number>((resolve) => {
         timer = setTimeout(() => {
