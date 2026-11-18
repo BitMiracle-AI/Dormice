@@ -13,16 +13,19 @@ tool.
 
 **Never built a Docker image?** The three-line version: you write a
 `Dockerfile` — a recipe that starts from an existing image and adds
-your tools (`FROM ubuntu:24.04`, then `RUN apt-get install …`) — and
+your tools (`FROM dormice-base:<tag>`, the stock image your install
+built, then `RUN sudo apt-get install …`) — and
 `docker build -t name:v1 .` bakes it into an image tagged `name:v1`.
+Starting from the stock image is what makes the result a working
+template ([Image requirements](#image-requirements)).
 The `:v1` part is the tag: a version label you choose. Docker's own
 [getting-started guide](https://docs.docker.com/get-started/) covers
 the rest.
 
 ## Create a template
 
-Build an image (any way you like), push it to the fleet's image
-registry, and register its name:
+Build an image that meets the [image requirements](#image-requirements),
+push it to the fleet's image registry, and register its name:
 
 ```sh
 docker build -t my-agent-env:v1 .
@@ -79,9 +82,6 @@ had alive, which is within the platform's crash-only contract (sandboxed
 code must survive its container being replaced anyway). See
 [Rebuild a sandbox](/docs/persistence#rebuild-a-sandbox).
 
-Removing a template's registration follows the same rule: its sandboxes
-converge onto the daemon's base image at their next cold wake.
-
 You can ask which sandboxes still run an old image with the
 `listSandboxImages` verb (SDK method of the same name), or look for the
 "upgradable" marker in the [console](/docs/console)'s sandbox list.
@@ -110,6 +110,24 @@ baked under `/home/user` is hidden at runtime. The stock image's
 [`Dockerfile`](https://github.com/BitMiracle-AI/Dormice/blob/main/images/Dockerfile)
 is the reference: layers ordered by change frequency, tools outside the
 home directory, non-root user at uid 1000.
+
+An image that does not start from the stock one must bring what every
+sandbox is run with:
+
+- **An account named `user`**, uid 1000, with `/home/user` as its home.
+  Commands and file operations run as `user` by name — the name, not
+  the uid (`ubuntu:24.04`'s uid 1000 is called `ubuntu`) — and an image
+  without it answers every command with Docker's "unable to find user".
+- **`bash`, GNU coreutils (`stat`, `timeout`, `dd`, `mv`) and GNU
+  findutils (`find`)**: the file and command verbs are small scripts run
+  inside the sandbox, and they use these tools' GNU flags — a BusyBox
+  base needs both packages added. `inotify-tools` for directory watches,
+  `sudo` if your code expects it.
+- **No `ENTRYPOINT`, or one that ends in `exec "$@"`.** The sandbox's
+  main process is `sleep infinity`, passed as the command; an entrypoint
+  that does not run it starts something else in its place — most exit at
+  once on the two unexpected arguments, and every wake then finds the
+  container dead.
 
 ## Good to know
 
