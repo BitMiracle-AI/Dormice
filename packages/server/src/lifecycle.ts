@@ -28,6 +28,37 @@ import { resolveSpec, shellSpecOf } from './spec';
  */
 
 /**
+ * Raft #198 / Dormice#2: freeze / stop / resume each log one `sandbox.transition`
+ * info line — sandbox id, from → to, and what triggered it (an API request or
+ * the idle reclaim). The line carries the logger's `seq` like every other line,
+ * so a missing transition shows up as a gap, not as silence. The hook is set
+ * once from main.ts; without it (tests) the verbs stay silent as before.
+ */
+export type LifecycleTrigger = 'api_request' | 'idle_reclaim';
+
+interface TransitionLogger {
+  info(obj: object, msg?: string): void;
+}
+
+let transitionLog: TransitionLogger | undefined;
+
+export function setLifecycleLogger(logger: TransitionLogger | undefined): void {
+  transitionLog = logger;
+}
+
+function logTransition(
+  sandboxId: string,
+  from: string | undefined,
+  to: string,
+  trigger: LifecycleTrigger,
+): void {
+  transitionLog?.info(
+    { sandboxId, from: from ?? 'unknown', to, trigger },
+    'sandbox.transition',
+  );
+}
+
+/**
  * The verbs return the row they left behind and say nothing themselves:
  * the caller with a logger (a route's request log, the heartbeat's
  * summary in main.ts) is the one that speaks. The activity ring that once
@@ -39,9 +70,13 @@ export async function freezeSandbox(
   db: Db,
   executor: Executor,
   sandboxId: string,
+  trigger: LifecycleTrigger = 'api_request',
 ): Promise<SandboxRow> {
   await executor.freeze(sandboxId);
-  return transition(db, sandboxId, 'frozen');
+  const from = findById(db, sandboxId)?.state;
+  const row = transition(db, sandboxId, 'frozen');
+  logTransition(sandboxId, from, row.state, trigger);
+  return row;
 }
 
 export async function stopSandbox(
@@ -49,10 +84,14 @@ export async function stopSandbox(
   executor: Executor,
   sandboxId: string,
   watchers?: WatcherTable,
+  trigger: LifecycleTrigger = 'api_request',
 ): Promise<SandboxRow> {
   await executor.stop(sandboxId);
   watchers?.disposeSandbox(sandboxId);
-  return transition(db, sandboxId, 'stopped');
+  const from = findById(db, sandboxId)?.state;
+  const row = transition(db, sandboxId, 'stopped');
+  logTransition(sandboxId, from, row.state, trigger);
+  return row;
 }
 
 /**
@@ -203,6 +242,7 @@ export async function wakeSandbox(
   executor: Executor,
   row: SandboxRow,
   watchers?: WatcherTable,
+  trigger: LifecycleTrigger = 'api_request',
 ): Promise<SandboxRow> {
   switch (row.state) {
     case 'active': {
@@ -235,7 +275,7 @@ export async function wakeSandbox(
       if (dead === undefined) {
         throw new Error(`sandbox ${row.id} vanished while recording its death`);
       }
-      return wakeSandbox(db, executor, dead, watchers);
+      return wakeSandbox(db, executor, dead, watchers, trigger);
     }
     case 'frozen':
     case 'stopped': {
@@ -263,7 +303,7 @@ export async function wakeSandbox(
       if (fresh.state === 'frozen') {
         await executor.unfreeze(fresh.id);
         await watchers?.reapDeferred(fresh.id);
-        return awaken(db, fresh);
+        return awaken(db, fresh, trigger);
       }
       // If no container object exists (pruned away, or the stale shell was
       // just removed), start rebuilds it from the current image and the
@@ -273,7 +313,7 @@ export async function wakeSandbox(
         ...shellSpecOf(fresh),
       });
       await watchers?.reapDeferred(fresh.id);
-      return awaken(db, fresh);
+      return awaken(db, fresh, trigger);
     }
     case 'archived':
     case 'restoring':
@@ -291,10 +331,15 @@ export async function wakeSandbox(
  * so any explicit E2B pause mark is cleared along with the transition —
  * ledger honesty, not an E2B-surface concern leaking in.
  */
-function awaken(db: Db, row: SandboxRow): SandboxRow {
+function awaken(
+  db: Db,
+  row: SandboxRow,
+  trigger: LifecycleTrigger,
+): SandboxRow {
   if (row.pausedByUser) {
     setPausedByUser(db, row.id, false);
   }
   const awake = transition(db, row.id, 'active');
+  logTransition(row.id, row.state, awake.state, trigger);
   return { ...awake, pausedByUser: false };
 }

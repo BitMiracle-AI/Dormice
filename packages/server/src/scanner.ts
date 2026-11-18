@@ -158,16 +158,16 @@ export async function scanOnce(
           return;
         }
         if (deadline === 'pause') {
-          await freezeSandbox(db, executor, fresh.id);
+          await freezeSandbox(db, executor, fresh.id, 'idle_reclaim');
           result.frozen += 1;
           return;
         }
         const freshDue = dueTransition(fresh, now);
         if (freshDue === 'freeze') {
-          await freezeSandbox(db, executor, fresh.id);
+          await freezeSandbox(db, executor, fresh.id, 'idle_reclaim');
           result.frozen += 1;
         } else if (freshDue === 'stop') {
-          await stopSandbox(db, executor, fresh.id, watchers);
+          await stopSandbox(db, executor, fresh.id, watchers, 'idle_reclaim');
           result.stopped += 1;
         }
       });

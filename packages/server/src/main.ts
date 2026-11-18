@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pino } from 'pino';
+import { createLogObservability } from '@dormice/shared';
+import { destination, pino } from 'pino';
 import { buildApp, fakeExecutorUnavailable } from './app';
 import { Archiver } from './archive/archiver';
 import { LedgerArchiveStore } from './archive/ledger-store';
@@ -26,6 +27,7 @@ import { Heartbeat } from './heartbeat';
 import { gib, HostDiskGrower } from './host-disk';
 import { CpuSampler } from './host-metrics';
 import { KeyedQueue } from './keyed-queue';
+import { setLifecycleLogger } from './lifecycle';
 import { sampleOnce } from './metrics-sampler';
 import { applyConfig } from './node-config';
 import { sweepPidsLimit } from './pids-sweep';
@@ -39,7 +41,15 @@ import { Watchdog } from './watchdog';
 
 // One logger, created before everything that needs it: the executor logs
 // through it directly and Fastify adopts it as its own.
-const log = pino();
+// Raft #198: seq on every line + a 60s `log.heartbeat` line, so a journal gap
+// can be told apart from a line that was never logged. The destination is what
+// pino() builds by default (async sonic-boom on stdout); only listeners are added.
+const logObs = createLogObservability();
+const logDest = destination({ dest: 1 });
+logObs.watch(logDest);
+const log = pino({ mixin: logObs.mixin }, logDest);
+logObs.start(log);
+setLifecycleLogger(log);
 
 /** An operator mistake, not a bug: one honest line, no stack trace. */
 function fatal(message: string): never {
