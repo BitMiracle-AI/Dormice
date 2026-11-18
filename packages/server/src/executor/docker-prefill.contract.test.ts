@@ -52,6 +52,11 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
     const helper = await docker.createContainer({
       Image: image,
       Entrypoint: ['sleep', 'infinity'],
+      // runc on purpose: committing a 160MB diff through a gVisor container
+      // took 387s on the exam host (runsc exports the overlay via the
+      // gofer); runc commits in seconds. The staged content is identical,
+      // and the birth under test still runs on the daemon's default runtime.
+      HostConfig: { Runtime: 'runc' },
       Labels: { 'dormice.prefill-test-helper': 'true' },
     });
     try {
