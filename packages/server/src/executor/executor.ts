@@ -374,9 +374,9 @@ export interface ImportDiskOptions {
  * The executor is where lifecycle decisions become physical reality:
  * containers created, paused, stopped. The daemon's decision logic (the
  * idle scanner, acquire's wake-ups) only ever talks to this interface, so
- * the Docker+gVisor implementation can land later without touching a line
- * of that logic — and unit tests run against an in-memory fake instead of
- * a container runtime.
+ * the Docker+gVisor implementation touches no line of that logic — and
+ * unit tests run against an in-memory fake instead of a container
+ * runtime.
  */
 export interface Executor {
   /**

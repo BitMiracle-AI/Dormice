@@ -23,8 +23,9 @@ import { resolveSpec, shellSpecOf } from './spec';
  *
  * Order is always reality first, ledger second: the ledger records facts, it
  * does not declare intentions. If the daemon crashes between the two, the
- * ledger is merely stale; spotting and repairing that drift is a future
- * reconciler's job, not something every caller hedges against.
+ * ledger is merely stale; spotting and repairing that drift is the
+ * reconciler's job (reconciler.ts), not something every caller hedges
+ * against.
  */
 
 /**
@@ -85,8 +86,8 @@ export async function destroySandbox(
     await store.delete(objectKey(sandboxId));
     watchers?.disposeSandbox(sandboxId);
     deleteSandbox(db, sandboxId);
-    // With the disk gone its metrics history has no owner; fleet snapshots
-    // belong to no sandbox and stay.
+    // With the disk gone its metrics history has no owner; the host's
+    // samples belong to no sandbox and stay.
     deleteSandboxMetricsSamples(db, sandboxId);
     return;
   }

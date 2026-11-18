@@ -203,7 +203,7 @@ export function overwriteState(db: Db, id: string, state: SandboxState): void {
  * bypasses the transition table: a death is observed, never ordered, and
  * whatever the ledger believed (active, frozen) is simply overwritten. The
  * pure ledger write; lifecycle's recordShellDeath is the arbiter that
- * reads the exit, calls this and records the activity.
+ * reads the exit and calls this.
  */
 export function writeShellDeath(
   db: Db,

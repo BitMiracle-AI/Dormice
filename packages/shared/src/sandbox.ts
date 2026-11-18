@@ -61,8 +61,7 @@ export type SandboxSpec = z.infer<typeof sandboxSpecSchema>;
  *                  (a strong hint, not a kernel verdict)
  *   exited       — any other exit; exitCode is all that is known
  * Stops the daemon ordered (idle policy, rebuild, destroy) are not deaths
- * and never appear here — those are the activity feed's stopped/rebuilt
- * events. The vocabulary mirrors the reconciled event's three wordings.
+ * and never appear here.
  */
 export const SHELL_EXIT_CAUSES = [
   'oom-killed',
@@ -80,9 +79,8 @@ export type ShellExitCause = (typeof SHELL_EXIT_CAUSES)[number];
  * destroy deletes it with the row. `at` is when the container's init
  * exited as the runtime recorded it (Docker's State.FinishedAt) — the
  * death itself, not the moment the daemon noticed: the reconciler notices
- * within one heartbeat, a wake immediately, and the activity feed's
- * `reconciled` event is stamped with the noticing. Millisecond ISO like
- * every other timestamp here.
+ * within one pass, a wake immediately. Millisecond ISO like every other
+ * timestamp here.
  */
 export const lastExitSchema = z
   .object({

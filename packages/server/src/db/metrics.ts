@@ -13,9 +13,9 @@ import {
 /**
  * How long host samples live. Not a knob: the dashboard's widest range
  * (30 days) defines the need, and at one small row per tick the table
- * stays a few megabytes — nobody sizes an explanation window
- * (ACTIVITY_KEEP's reasoning). Per-sandbox samples DO get a knob
- * (DORMICE_METRICS_RETENTION_HOURS): their volume scales with fleet size.
+ * stays a few megabytes — nobody sizes an explanation window. Per-sandbox
+ * samples DO get a knob (DORMICE_METRICS_RETENTION_HOURS): their volume
+ * scales with fleet size.
  * (The fleet's state history lives at the gateway since the third cut,
  * under the same 30 days.)
  */
