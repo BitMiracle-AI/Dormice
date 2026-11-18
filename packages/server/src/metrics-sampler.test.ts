@@ -186,36 +186,36 @@ describe('sampleOnce', () => {
     expect(hostRows(db)).toHaveLength(1);
   });
 
-  it('drops a sample whose sandbox was destroyed mid-read (no orphan rows)', () => {
+  it('a tick of three thousand sandboxes lands whole: more than one statement can bind', () => {
     const { db } = harness();
-    // Straight to the writer: a reading collected for a sandbox that no
-    // longer has a ledger row must be filtered inside the transaction.
+    // Straight to the writer. SQLite binds 32,766 values a statement and a
+    // sample row is eleven: 2,979 rows in one insert were refused, and the
+    // host's sample went with them.
+    const samples = Array.from({ length: 3000 }, (_, i) => ({
+      sandboxId: `sandbox-${i}`,
+      metrics: {
+        cpuCount: 1,
+        cpuUsedPct: 0,
+        memUsedBytes: 1,
+        memTotalBytes: 2,
+        memCacheBytes: 0,
+        swapUsedBytes: 0,
+        swapTotalBytes: 2048,
+        diskUsedBytes: 1,
+        diskTotalBytes: 2,
+      },
+    }));
     insertMetricsTick(db, {
       at: '2026-07-15T10:00:00.000Z',
       host: HOST,
-      samples: [
-        {
-          sandboxId: 'ghost',
-          metrics: {
-            cpuCount: 1,
-            cpuUsedPct: 0,
-            memUsedBytes: 1,
-            memTotalBytes: 2,
-            memCacheBytes: 0,
-            swapUsedBytes: 0,
-            swapTotalBytes: 2048,
-            diskUsedBytes: 1,
-            diskTotalBytes: 2,
-          },
-        },
-      ],
+      samples,
       retentionHours: 168,
     });
     const total = db
       .select({ n: count() })
       .from(sandboxMetricsSamples)
       .get() as { n: number };
-    expect(total.n).toBe(0);
+    expect(total.n).toBe(3000);
     expect(hostRows(db)).toHaveLength(1);
   });
 });
