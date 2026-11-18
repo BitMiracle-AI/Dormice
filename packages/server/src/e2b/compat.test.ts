@@ -2245,6 +2245,94 @@ describe('signed file URLs at the daemon root', () => {
     expect(back.body).toBe('octets through the signed door\n');
   });
 
+  it("a signed upload lands where its URL says: the path that was signed, whatever filename the browser's form carries, or none", async () => {
+    const t = testApp();
+    const { sandboxID, envdAccessToken } = await createSandbox(t);
+    const upload = (path: string, parts: string[]) => {
+      const boundary = 'dormice-signed-boundary';
+      const sig = sdkSignature({ path, operation: 'write', envdAccessToken });
+      return t.app.inject({
+        method: 'POST',
+        url: `/files?path=${encodeURIComponent(path)}&signature=${encodeURIComponent(sig)}`,
+        headers: {
+          'content-type': `multipart/form-data; boundary=${boundary}`,
+        },
+        payload: `${parts.map((part) => `--${boundary}\r\n${part}\r\n`).join('')}--${boundary}--\r\n`,
+      });
+    };
+    const read = async (path: string) =>
+      (
+        await t.app.inject({
+          method: 'GET',
+          url: `/e2b/envd/files?path=${encodeURIComponent(path)}`,
+          headers: envdHeaders(t, sandboxID),
+        })
+      ).body;
+
+    // A browser's <input type=file>: the filename is the user's local one.
+    const fromInput = await upload('uploads/avatar.png', [
+      'Content-Disposition: form-data; name="file"; filename="holiday-photo.png"\r\nContent-Type: image/png\r\n\r\npng bytes',
+    ]);
+    expect(fromInput.statusCode).toBe(200);
+    expect(fromInput.json()).toEqual([
+      {
+        name: 'avatar.png',
+        type: 'file',
+        path: '/home/user/uploads/avatar.png',
+      },
+    ]);
+    expect(await read('uploads/avatar.png')).toBe('png bytes');
+
+    // A signature for one path writes that path: a filename naming another
+    // file of the sandbox does not reach it.
+    await putFile(t, sandboxID, '.bashrc', 'the tenant keeps this\n');
+    const aimedElsewhere = await upload('uploads/note.txt', [
+      'Content-Disposition: form-data; name="file"; filename="/home/user/.bashrc"\r\n\r\necho pwned',
+    ]);
+    expect(aimedElsewhere.json()).toEqual([
+      { name: 'note.txt', type: 'file', path: '/home/user/uploads/note.txt' },
+    ]);
+    expect(await read('.bashrc')).toBe('the tenant keeps this\n');
+
+    // E2B's own presigned example: form.append('file', 'file content') —
+    // a part named `file` with no filename at all.
+    const bare = await upload('hello.txt', [
+      'Content-Disposition: form-data; name="file"\r\n\r\nfile content',
+    ]);
+    expect(bare.statusCode).toBe(200);
+    expect(bare.json()).toEqual([
+      { name: 'hello.txt', type: 'file', path: '/home/user/hello.txt' },
+    ]);
+    expect(await read('hello.txt')).toBe('file content');
+
+    // Such a part is the file's bytes whatever it says it holds: one
+    // that declares JSON is written as sent, not parsed and printed.
+    const declared = await upload('data.json', [
+      'Content-Disposition: form-data; name="file"\r\nContent-Type: application/json\r\n\r\n{"a": [1, 2]}',
+    ]);
+    expect(declared.statusCode).toBe(200);
+    expect(await read('data.json')).toBe('{"a": [1, 2]}');
+
+    // An ordinary form field beside the file is not an upload.
+    const withField = await upload('with-field.txt', [
+      'Content-Disposition: form-data; name="comment"\r\n\r\nnot a file',
+      'Content-Disposition: form-data; name="file"; filename="x"\r\n\r\nthe file',
+    ]);
+    expect(withField.json()).toHaveLength(1);
+    expect(await read('with-field.txt')).toBe('the file');
+
+    // One path, two files: real envd's refusal, the first one kept.
+    const twice = await upload('twice.txt', [
+      'Content-Disposition: form-data; name="file"; filename="a"\r\n\r\nfirst',
+      'Content-Disposition: form-data; name="file"; filename="b"\r\n\r\nsecond',
+    ]);
+    expect(twice.statusCode).toBe(400);
+    expect(twice.json().message).toContain(
+      "you cannot upload multiple files to the same path '/home/user/twice.txt'",
+    );
+    expect(await read('twice.txt')).toBe('first');
+  });
+
   it("refuses in real envd's order and words", async () => {
     const t = testApp();
     const { envdAccessToken } = await createSandbox(t);

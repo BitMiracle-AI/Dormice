@@ -9,7 +9,11 @@ import { e2bView } from '../view';
 import { registerFileRoutes } from './files';
 import { registerFilesystemRoutes } from './filesystem';
 import { registerProcessRoutes } from './process';
-import { createEnvdContext, sandboxIdOf, UNLIMITED_BODY_BYTES } from './shared';
+import {
+  createEnvdContext,
+  sandboxIdOf,
+  UPLOAD_PARSER_OPTIONS,
+} from './shared';
 import { registerWatchRoutes } from './watch';
 
 declare module 'fastify' {
@@ -35,22 +39,7 @@ export const e2bEnvdRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
   deps,
 ) => {
   const { db } = deps;
-  await app.register(multipart, {
-    limits: {
-      // The disk quota is the ceiling; a route-level cap would just be a
-      // second, dishonest one. parts/files stay bounded so a hostile form
-      // cannot spray unlimited entries.
-      fileSize: UNLIMITED_BODY_BYTES,
-      files: 1000,
-      parts: 2000,
-      fieldSize: 1024 * 1024,
-    },
-    // busboy strips filenames to their basename by default (a browser-form
-    // safety net); here the filename IS the destination path — 'notes/x.txt'
-    // must keep its directory. Traversal is not a concern this opens:
-    // resolveSandboxPath clamps '..' at the container's own root anyway.
-    preservePath: true,
-  });
+  await app.register(multipart, UPLOAD_PARSER_OPTIONS);
 
   // Connect streaming requests arrive enveloped; keep the raw bytes.
   app.addContentTypeParser(

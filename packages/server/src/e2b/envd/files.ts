@@ -367,17 +367,42 @@ export async function serveFileUpload(
 
     if (request.isMultipart()) {
       // The SDK's default upload shape: one part per file, field name
-      // `file`, the part's filename carrying the destination path.
+      // `file`, the part's filename carrying the destination path — and
+      // real envd's rule for the rest (its upload.go), both halves. The
+      // URL's path is where an upload lands when it names one, a part's
+      // filename only when it names none; and a part named `file` is the
+      // upload with a filename or without (the parser hands it over as a
+      // file either way: shared.ts UPLOAD_PARSER_OPTIONS). files.write
+      // cannot tell the order — it sends the two equal, or no path at
+      // all — but a signed URL can: uploadUrl(path) is minted for a
+      // browser's form, whose filename is the user's own. With the
+      // filename first, such a file landed at its own local name under
+      // the user's home and not at the path that was signed for it, a
+      // signature for one path wrote to any, and a part with no filename
+      // at all — E2B's own presigned example — wrote nothing and was
+      // answered 200 (found by review, 2026-11-17).
+      const landed = new Set<string>();
       for await (const part of request.parts()) {
         if (part.type !== 'file') continue;
-        const destination = part.filename || query.path;
+        const destination = query.path || part.filename;
         if (!destination) {
           throw new E2bError(
             400,
             'invalid_argument',
-            'multipart file part has no filename and no ?path= fallback',
+            'multipart upload names no destination: no ?path= on the URL and no filename on the part',
           );
         }
+        // Real envd's refusal, in its words: a second file under a name
+        // already written by this request would replace the first unsaid.
+        const resolved = resolveSandboxPath(destination);
+        if (landed.has(resolved)) {
+          throw new E2bError(
+            400,
+            'invalid_argument',
+            `you cannot upload multiple files to the same path '${resolved}' in one upload request, only the first specified file was uploaded`,
+          );
+        }
+        landed.add(resolved);
         await writeOne(destination, part.file);
       }
     } else {

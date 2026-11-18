@@ -28,6 +28,41 @@ export const MAX_KEEPALIVE_SECONDS = 30;
 /** Effectively unbounded route body: the disk quota is the real gate. */
 export const UNLIMITED_BODY_BYTES = Number.MAX_SAFE_INTEGER;
 
+/**
+ * How a multipart upload is parsed, on both doors that take one (the envd
+ * face and the signed-URL door at the root): the upload shapes are
+ * identical, so the parser is.
+ */
+export const UPLOAD_PARSER_OPTIONS = {
+  limits: {
+    // The disk quota is the ceiling; a route-level cap would just be a
+    // second, dishonest one. parts/files stay bounded so a hostile form
+    // cannot spray unlimited entries.
+    fileSize: UNLIMITED_BODY_BYTES,
+    files: 1000,
+    parts: 2000,
+    fieldSize: 1024 * 1024,
+  },
+  // busboy strips filenames to their basename by default (a browser-form
+  // safety net); here the filename IS the destination path — 'notes/x.txt'
+  // must keep its directory. Traversal is not a concern this opens:
+  // resolveSandboxPath clamps '..' at the container's own root anyway.
+  preservePath: true,
+  // A part named `file` is the upload, with a filename or without (real
+  // envd's rule), so it is always a byte stream. The parser's own rule
+  // takes a part without a filename for a form field: read whole as
+  // text, cut at the field limit, and — when the part says it is JSON —
+  // parsed, so what reached the route was no longer the bytes sent.
+  isPartAFile: (
+    fieldName: string | undefined,
+    contentType: string | undefined,
+    fileName: string | undefined,
+  ) =>
+    fieldName === 'file' ||
+    fileName !== undefined ||
+    contentType === 'application/octet-stream',
+};
+
 /** Executor file errors -> the Connect codes the SDK maps back to its own taxonomy. */
 export function toConnectError(error: unknown): unknown {
   if (error instanceof FileNotFoundError) {
