@@ -34,7 +34,10 @@ import { resolveSpec, shellSpecOf } from './spec';
  * so a missing transition shows up as a gap, not as silence. The hook is set
  * once from main.ts; without it (tests) the verbs stay silent as before.
  */
-export type LifecycleTrigger = 'api_request' | 'idle_reclaim';
+export type LifecycleTrigger =
+  | 'api_request'
+  | 'idle_reclaim'
+  | 'deadline_pause';
 
 interface TransitionLogger {
   info(obj: object, msg?: string): void;

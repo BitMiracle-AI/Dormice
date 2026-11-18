@@ -7,6 +7,11 @@ import type { Executor } from './executor/executor';
 import type { KeyedQueue } from './keyed-queue';
 import { destroySandbox, freezeSandbox, stopSandbox } from './lifecycle';
 
+/** The slice of the daemon logger the scan speaks through (carries `seq`). */
+export interface ScanLogger {
+  info(obj: object, msg?: string): void;
+}
+
 export interface ScanResult {
   frozen: number;
   stopped: number;
@@ -119,6 +124,8 @@ export async function scanOnce(
    * that a long sweep is progressing rather than stuck on one await.
    */
   onProgress?: () => void,
+  /** Dormice#3: speaks one info line per destroy/archive the sweep performs. */
+  log?: ScanLogger,
 ): Promise<ScanResult> {
   const result: ScanResult = {
     frozen: 0,
@@ -155,10 +162,19 @@ export async function scanOnce(
             watchers,
           );
           result.expiredKilled += 1;
+          log?.info(
+            {
+              sandbox: fresh.name,
+              id: fresh.id,
+              from: fresh.state,
+              trigger: 'deadline_kill',
+            },
+            'sandbox destroyed',
+          );
           return;
         }
         if (deadline === 'pause') {
-          await freezeSandbox(db, executor, fresh.id, 'idle_reclaim');
+          await freezeSandbox(db, executor, fresh.id, 'deadline_pause');
           result.frozen += 1;
           return;
         }
@@ -200,6 +216,15 @@ export async function scanOnce(
         // pulses it on real progress so slow is distinguishable from stuck.
         await archiver.archive(fresh, onProgress);
         result.archived += 1;
+        log?.info(
+          {
+            sandbox: fresh.name,
+            id: fresh.id,
+            from: fresh.state,
+            trigger: 'idle_reclaim',
+          },
+          'sandbox archived',
+        );
       });
     } catch (error) {
       result.failures.push({
