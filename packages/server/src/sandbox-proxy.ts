@@ -154,6 +154,12 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
           return;
         }
         const { row, port, target } = resolved;
+        // The client left while its sandbox woke: its 'close' has been
+        // and gone, the listener below would wait on it for good — and
+        // the heartbeat with it, the sandbox never idle again until the
+        // app dropped a connection nobody was on (found by review,
+        // 2026-11-17).
+        if (res.destroyed) return;
         // A proxied connection is activity: warmth lives exactly as long
         // as the connection, then the idle countdown restarts.
         const stopHeartbeat = startExecHeartbeat(
@@ -240,6 +246,8 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
           return;
         }
         const { row, target } = resolved;
+        // The client left while its sandbox woke (handleRequest's rule).
+        if (socket.destroyed) return;
         const stopHeartbeat = startExecHeartbeat(
           db,
           row.id,

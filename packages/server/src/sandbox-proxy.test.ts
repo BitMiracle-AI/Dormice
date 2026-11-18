@@ -344,6 +344,69 @@ describe('sandbox port proxy', () => {
     expect(JSON.parse(other.body)).toMatchObject({ sandboxId });
   });
 
+  /** An app in the sandbox that is a bare socket: it counts who dials and does what the test tells it. */
+  async function socketApp(
+    t: Awaited<ReturnType<typeof listeningApp>>,
+    onData: (socket: net.Socket) => void = () => {},
+  ) {
+    const dialed = { count: 0 };
+    const app = net.createServer((socket) => {
+      dialed.count += 1;
+      socket.on('error', () => {});
+      socket.once('data', () => onData(socket));
+    });
+    await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
+    cleanups.push(() => void app.close());
+    const address = app.address();
+    if (address === null || typeof address === 'string') {
+      throw new Error('no port');
+    }
+    t.executor.resolvePortTarget = async () => ({
+      host: '127.0.0.1',
+      port: address.port,
+    });
+    return dialed;
+  }
+
+  it('a client that left while its sandbox woke is not dialed for — request or upgrade', async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    const name = findById(t.db, sandboxId)?.name;
+    if (name === undefined) throw new Error('no sandbox row');
+    // An app that would hold a connection for as long as it is given one.
+    const dialed = await socketApp(t);
+
+    for (const handshake of [
+      `GET / HTTP/1.1\r\nHost: 8000-${sandboxId}.${DOMAIN}\r\n\r\n`,
+      `GET /ws HTTP/1.1\r\nHost: 8000-${sandboxId}.${DOMAIN}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+    ]) {
+      // The wake's window, held open: the sandbox's slot is taken.
+      let release!: () => void;
+      const slot = t.locks.run(
+        name,
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      );
+      const socket = net.connect(t.port, '127.0.0.1', () =>
+        socket.write(handshake),
+      );
+      socket.on('error', () => {});
+      await new Promise((r) => setTimeout(r, 100));
+      // A reset, as a closed tab sends one: an upgrade's socket is the
+      // handler's own, and a mere end of input is not yet its end.
+      socket.resetAndDestroy();
+      await new Promise((r) => setTimeout(r, 100));
+      release();
+      await slot;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    // Nobody was there to dial for: no connection held open in the
+    // sandbox, and no heartbeat started for one.
+    expect(dialed.count).toBe(0);
+  });
+
   it('survives a client reset while the upgrade is still waking the sandbox', async () => {
     const t = await listeningApp();
     const sandboxId = await createSandbox(t.port);
