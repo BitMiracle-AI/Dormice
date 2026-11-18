@@ -212,6 +212,13 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
             return;
           }
           upRes.pipe(res);
+          // An answer the app did not finish — it crashed, it was
+          // restarted — is over for the client too: pipe() ends `res`
+          // only on a clean end, and a stream left open tells a browser
+          // nothing (an EventSource on it never reconnects).
+          upRes.on('close', () => {
+            if (!upRes.complete) res.destroy();
+          });
         });
         upstream.on('error', () => {
           settle();

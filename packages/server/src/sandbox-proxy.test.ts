@@ -407,6 +407,31 @@ describe('sandbox port proxy', () => {
     expect(dialed.count).toBe(0);
   });
 
+  it("an answer the app cut short ends the client's response too", async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    // The app promises a hundred bytes, sends ten and dies.
+    await socketApp(t, (socket) => {
+      socket.write('HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n0123456789');
+      setTimeout(() => socket.destroy(), 50);
+    });
+    const outcome = await new Promise<string>((resolve) => {
+      const socket = net.connect(t.port, '127.0.0.1', () =>
+        socket.write(
+          `GET /stream HTTP/1.1\r\nHost: 8000-${sandboxId}.${DOMAIN}\r\n\r\n`,
+        ),
+      );
+      socket.on('error', () => {});
+      socket.on('data', () => {});
+      socket.on('close', () => resolve('closed'));
+      setTimeout(() => {
+        resolve('left open');
+        socket.destroy();
+      }, 2000);
+    });
+    expect(outcome).toBe('closed');
+  });
+
   it('survives a client reset while the upgrade is still waking the sandbox', async () => {
     const t = await listeningApp();
     const sandboxId = await createSandbox(t.port);
