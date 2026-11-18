@@ -6,7 +6,8 @@ import { KeyedQueue } from '@dormice/server/keyed-queue';
 import { acquireSingleWriterLock } from '@dormice/server/lock';
 import { closeWithGrace, trackConnections } from '@dormice/server/shutdown';
 import { Updater } from '@dormice/server/updater';
-import { pino } from 'pino';
+import { createLogObservability } from '@dormice/shared';
+import { destination, pino } from 'pino';
 import { z } from 'zod';
 import { buildGatewayApp } from './app';
 import { httpAskNode } from './ask';
@@ -20,7 +21,14 @@ import { Fleet } from './fleet';
 import { Ingress } from './ingress';
 import { readBuildInfo } from './version';
 
-const log = pino();
+// Raft #198: seq on every line + a 60s `log.heartbeat` line, so a journal gap
+// can be told apart from a line that was never logged. The destination is what
+// pino() builds by default (async sonic-boom on stdout); only listeners are added.
+const logObs = createLogObservability();
+const logDest = destination({ dest: 1 });
+logObs.watch(logDest);
+const log = pino({ mixin: logObs.mixin }, logDest);
+logObs.start(log);
 
 /** An operator mistake, not a bug: one honest line, no stack trace. */
 function fatal(error: unknown): never {

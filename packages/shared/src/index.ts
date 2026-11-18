@@ -11,6 +11,7 @@ export * from './host';
 export * from './images';
 export * from './ingress';
 export * from './list';
+export * from './log-heartbeat';
 export * from './lookup';
 export * from './metrics';
 export * from './policy';
