@@ -402,6 +402,57 @@ describe('E2B control plane', () => {
     expect(Date.parse(fresh?.deadlineAt ?? '')).toBeGreaterThan(Date.now());
   });
 
+  it('refuses by name a create that asks for what would silently be missing; what the SDK sends by default passes', async () => {
+    const t = testApp();
+    // The official SDK's create body when the caller passes no options.
+    const defaults = {
+      templateID: 'base',
+      timeout: 300,
+      secure: true,
+      allow_internet_access: true,
+      autoPause: false,
+      autoResume: { enabled: false },
+    };
+    expect((await control(t, 'POST', '/sandboxes', defaults)).statusCode).toBe(
+      201,
+    );
+    const before = (await control(t, 'GET', '/v2/sandboxes')).json().length;
+
+    for (const [asked, named] of [
+      [{ allow_internet_access: false }, 'allowInternetAccess: false'],
+      [{ network: { denyOut: ['0.0.0.0/0'] } }, 'network.denyOut'],
+      [{ network: { allowOut: ['api.example.com'] } }, 'network.allowOut'],
+      [
+        { network: { allowPublicTraffic: false } },
+        'network.allowPublicTraffic: false',
+      ],
+      [{ volumeMounts: [{ name: 'data', path: '/data' }] }, 'volumeMounts'],
+    ] as const) {
+      const res = await control(t, 'POST', '/sandboxes', {
+        ...defaults,
+        ...asked,
+      });
+      expect(res.statusCode, named).toBe(400);
+      expect(res.json().message, named).toContain(
+        `${named} is not implemented by Dormice`,
+      );
+    }
+    // Nothing was created on the way to a refusal.
+    expect((await control(t, 'GET', '/v2/sandboxes')).json()).toHaveLength(
+      before,
+    );
+    // An empty rule set and an open preview ask for nothing.
+    expect(
+      (
+        await control(t, 'POST', '/sandboxes', {
+          ...defaults,
+          network: { allowOut: [], allowPublicTraffic: true },
+          volumeMounts: [],
+        })
+      ).statusCode,
+    ).toBe(201);
+  });
+
   it('pause parks (frozen), reports paused, 409s a second pause, connect resumes', async () => {
     const t = testApp();
     const { sandboxID } = await createSandbox(t);

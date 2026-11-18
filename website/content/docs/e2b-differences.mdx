@@ -80,3 +80,21 @@ swallowed:
 
 The daemon reports envd `0.6.1`, so the SDK gates these on the client
 side before they ever reach the wire.
+
+Refused at `Sandbox.create` with a `400` that names the option — a
+sandbox created without what you asked for would be worse than none:
+
+- `allowInternetAccess: false`, and the `network` egress lists
+  (`allowOut`, `denyOut`): a Dormice sandbox always has outbound internet
+  access
+- `network: { allowPublicTraffic: false }`: preview URLs are open to
+  whoever holds them
+- `volumeMounts`: there are no volumes; what must persist goes under
+  `/home/user`, the sandbox's own disk
+
+Accepted and not acted on: `secure: false` (the envd access token is
+always required), `onTimeout: { keepMemory: false }` (memory is kept),
+`lifecycle.autoResume` (a sandbox paused by its timeout answers
+`sandbox is paused` until `connect` — traffic does not resume it),
+`network.rules` (no header is injected into a sandbox's outbound
+requests), `network.maskRequestHost` and `mcp`.

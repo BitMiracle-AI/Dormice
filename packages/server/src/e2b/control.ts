@@ -55,7 +55,9 @@ const timeoutSchema = z
 
 // .loose(): the v2 SDK sends fields we deliberately ignore (secure,
 // autoResume, network, ...) — tolerating them is what "two URLs and it
-// works" requires; acting on them is tracked feature by feature.
+// works" requires; acting on them is tracked feature by feature. Except
+// where ignoring one would leave the caller without what was asked for
+// (unservedOption, below).
 const createBodySchema = z
   .object({
     templateID: z.string().optional(),
@@ -65,6 +67,34 @@ const createBodySchema = z
     autoPause: z.boolean().optional(),
   })
   .loose();
+
+/**
+ * What a create asked for that this layer cannot give, by the SDK option's
+ * name — or null. Tolerating an option we do not act on is right while the
+ * caller loses nothing by it; these four are the ones that take something
+ * away when ignored, without a word: a sandbox asked to have no internet
+ * access, or to reach only some hosts, had all of it; a preview URL asked
+ * to be closed to the public was open; and files written under a volume
+ * mount that was never mounted went with the container's layer at the
+ * next cold start (found by review, 2026-11-17). Refused instead, by name.
+ * The SDK's defaults — allow_internet_access true, no network block — ask
+ * for nothing and pass.
+ */
+function unservedOption(body: Record<string, unknown>): string | null {
+  if (body.allow_internet_access === false) return 'allowInternetAccess: false';
+  const network = (body.network ?? {}) as Record<string, unknown>;
+  for (const rule of ['allowOut', 'denyOut'] as const) {
+    const hosts = network[rule];
+    if (Array.isArray(hosts) && hosts.length > 0) return `network.${rule}`;
+  }
+  if (network.allowPublicTraffic === false) {
+    return 'network.allowPublicTraffic: false';
+  }
+  if (Array.isArray(body.volumeMounts) && body.volumeMounts.length > 0) {
+    return 'volumeMounts';
+  }
+  return null;
+}
 
 const timeoutBodySchema = z.object({ timeout: timeoutSchema }).loose();
 
@@ -262,6 +292,13 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
     { schema: { body: createBodySchema } },
     async (request, reply) => {
       const body = request.body;
+      const unserved = unservedOption(body);
+      if (unserved !== null) {
+        throw apiError(
+          400,
+          `${unserved} is not implemented by Dormice — the sandbox would be created without it, so it is not created; see "Not implemented" in the E2B differences page`,
+        );
+      }
       const timeoutSeconds = body.timeout ?? DEFAULT_TIMEOUT_SECONDS;
       const requestedKey = body.metadata?.name;
       if (
