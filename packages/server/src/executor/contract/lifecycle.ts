@@ -178,6 +178,63 @@ export function lifecycleTests(ctx: ContractContext) {
     );
 
     it(
+      'fork#174: /workspace and /mnt/session/outputs survive a rebuild (removeContainer -> start)',
+      async () => {
+        const id = await ctx.fresh();
+        await ctx.executor.writeFiles(id, [
+          {
+            path: '/workspace/proj/a.txt',
+            content: Buffer.from('workspace kept'),
+          },
+          {
+            path: '/mnt/session/outputs/out.txt',
+            content: Buffer.from('output kept'),
+          },
+        ]);
+
+        await ctx.executor.removeContainer(id);
+        await ctx.executor.start(id);
+
+        expect(
+          (await ctx.executor.readFile(id, '/workspace/proj/a.txt')).toString(),
+        ).toBe('workspace kept');
+        expect(
+          (
+            await ctx.executor.readFile(id, '/mnt/session/outputs/out.txt')
+          ).toString(),
+        ).toBe('output kept');
+      },
+      timeoutMs,
+    );
+
+    it(
+      'fork#174: /workspace files survive freeze -> stop -> start (the wake rebuilds the shell)',
+      async () => {
+        const id = await ctx.fresh();
+        await ctx.executor.writeFiles(id, [
+          { path: '/workspace/a.txt', content: Buffer.from('before stop') },
+        ]);
+
+        await ctx.executor.freeze(id);
+        await ctx.executor.stop(id);
+        await ctx.executor.start(id);
+
+        expect(await ctx.stateOf(id)).toBe('running');
+        expect(
+          (await ctx.executor.readFile(id, '/workspace/a.txt')).toString(),
+        ).toBe('before stop');
+        // Born owned by the sandbox user, so the agent can write there.
+        await ctx.executor.writeFiles(id, [
+          { path: '/workspace/b.txt', content: Buffer.from('after wake') },
+        ]);
+        expect(
+          (await ctx.executor.readFile(id, '/workspace/b.txt')).toString(),
+        ).toBe('after wake');
+      },
+      timeoutMs,
+    );
+
+    it(
       'removeContainer takes the container down from any state',
       async () => {
         const paused = await ctx.fresh();
