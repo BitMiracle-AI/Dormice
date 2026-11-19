@@ -25,9 +25,6 @@ export const MAX_EXEC_SECONDS = 24 * 60 * 60;
 /** The SDK asks for keepalives via this header; we honor it, capped. */
 export const MAX_KEEPALIVE_SECONDS = 30;
 
-/** Effectively unbounded route body: the disk quota is the real gate. */
-export const UNLIMITED_BODY_BYTES = Number.MAX_SAFE_INTEGER;
-
 /**
  * How a multipart upload is parsed, on both doors that take one (the envd
  * face and the signed-URL door at the root): the upload shapes are
@@ -35,10 +32,10 @@ export const UNLIMITED_BODY_BYTES = Number.MAX_SAFE_INTEGER;
  */
 export const UPLOAD_PARSER_OPTIONS = {
   limits: {
-    // The disk quota is the ceiling; a route-level cap would just be a
-    // second, dishonest one. parts/files stay bounded so a hostile form
-    // cannot spray unlimited entries.
-    fileSize: UNLIMITED_BODY_BYTES,
+    // The disk quota is the ceiling; a cap here would just be a second,
+    // dishonest one. parts/files stay bounded so a hostile form cannot
+    // spray unlimited entries.
+    fileSize: Number.MAX_SAFE_INTEGER,
     files: 1000,
     parts: 2000,
     fieldSize: 1024 * 1024,

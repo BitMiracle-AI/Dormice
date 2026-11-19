@@ -16,7 +16,6 @@ import {
   CLIENT_STALL_SECONDS,
   type EnvdContext,
   sandboxIdOf,
-  UNLIMITED_BODY_BYTES,
   vetUsername,
   writeToClient,
 } from './shared';
@@ -46,11 +45,13 @@ export function registerFileRoutes(
     serveFileDownload(ctx, sandboxIdOf(request), request, reply),
   );
 
-  app.post(
-    '/files',
-    { config, bodyLimit: UNLIMITED_BODY_BYTES },
-    (request, reply) =>
-      serveFileUpload(ctx, sandboxIdOf(request), request, reply),
+  // No body limit of its own: an upload is a stream (a multipart form, an
+  // octet-stream — index.ts has the parsers) and no limit is asked of a
+  // stream; what one may hold is the disk's to say. A limit raised here
+  // was read by one kind of parser only, the kind that takes a body into
+  // memory whole (serveFileUpload has what that cost).
+  app.post('/files', { config }, (request, reply) =>
+    serveFileUpload(ctx, sandboxIdOf(request), request, reply),
   );
 }
 
@@ -351,6 +352,27 @@ export async function serveFileUpload(
 ): Promise<unknown> {
   const { db, executor } = ctx;
   const query = request.query as { path?: string; username?: string };
+  // An upload comes in two shapes, real envd's two (its upload.go): a
+  // multipart form, or a raw body that says it is an octet-stream. Both
+  // arrive here as streams. A body of a type one of the buffering
+  // parsers takes — text/plain, JSON, Connect's — was read into memory
+  // whole, and with the limit this route used to lift for its streams
+  // that parser had none: one such POST longer than the longest string
+  // the runtime makes ended the process (measured on a test machine,
+  // 2026-11-19: text/plain sent to the signed door through the gateway,
+  // by a caller holding nothing but a sandbox's id — the signature is
+  // judged only once the body is in — and the node gone 528 MiB in),
+  // and a shorter one went to the executor as the stream it was not.
+  // Refused, in real envd's words, before the sandbox is woken. (A body
+  // of any other type never gets this far: Fastify's 415.)
+  const body = request.body as NodeJS.ReadableStream | undefined;
+  if (!request.isMultipart() && typeof body?.pipe !== 'function') {
+    throw new E2bError(
+      400,
+      'invalid_argument',
+      `unsupported content type: ${request.headers['content-type'] ?? '(none)'}, expected multipart/form-data or application/octet-stream`,
+    );
+  }
   const user = vetUsername(query.username);
   const row = await ctx.wakeForUse(sandboxId);
   const stopHeartbeat = startExecHeartbeat(db, row.id, row.freezeAfterSeconds);
@@ -434,7 +456,7 @@ export async function serveFileUpload(
       // implies octet-stream). The sandbox must receive the decoded bytes —
       // storing the gzip framing is delivering a corrupted file (measured
       // 2026-07-10 under the Python SDK, whose write(gzip=True) uses this).
-      let content = request.body as NodeJS.ReadableStream;
+      let content = body as NodeJS.ReadableStream;
       if (request.headers['content-encoding'] === 'gzip') {
         // pipeline, not pipe: the decoder's errors have their home in the
         // tick it is made. A body that is not gzip is refused at its

@@ -7,11 +7,7 @@ import { statusOf } from '../http-error';
 import { allowCorsOrigin, sendPreflight } from './cors';
 import type { E2bDeps } from './deps';
 import { serveFileDownload, serveFileUpload } from './envd/files';
-import {
-  createEnvdContext,
-  UNLIMITED_BODY_BYTES,
-  UPLOAD_PARSER_OPTIONS,
-} from './envd/shared';
+import { createEnvdContext, UPLOAD_PARSER_OPTIONS } from './envd/shared';
 import { E2bError } from './protocol';
 import {
   authenticateSignedQuery,
@@ -119,7 +115,7 @@ export const signedFileRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
     return serveFileDownload(ctx, sandboxId, request, reply);
   });
 
-  app.post('/files', { bodyLimit: UNLIMITED_BODY_BYTES }, (request, reply) => {
+  app.post('/files', (request, reply) => {
     const sandboxId = authenticate(request, 'write');
     return serveFileUpload(ctx, sandboxId, request, reply);
   });

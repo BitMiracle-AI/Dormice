@@ -2692,6 +2692,95 @@ describe('signed file URLs at the daemon root', () => {
   });
 });
 
+describe('what an upload may be', () => {
+  it('a multipart form or a raw octet-stream, of any size; a body of any other type is refused before its sandbox is touched, and is never taken into memory past the default limit', async () => {
+    const t = testApp();
+    const { sandboxID, envdAccessToken } = await createSandbox(t);
+    const signature = encodeURIComponent(
+      sdkSignature({ path: 'up.bin', operation: 'write', envdAccessToken }),
+    );
+    // Asleep, to show a refusal wakes nothing.
+    await freezeSandbox(t.db, t.executor, sandboxID);
+    const doors = [
+      {
+        url: '/e2b/envd/files?path=up.bin',
+        headers: envdHeaders(t, sandboxID),
+      },
+      { url: `/files?path=up.bin&signature=${signature}`, headers: {} },
+    ];
+    for (const door of doors) {
+      // What a buffering parser hands on: a string, an object, a buffer —
+      // and nothing at all for a request with no body.
+      const refused = [
+        { 'content-type': 'text/plain', payload: 'not a stream' },
+        { 'content-type': 'application/json', payload: '{"not":"a stream"}' },
+        { payload: undefined },
+      ];
+      for (const { payload, ...type } of refused) {
+        const res = await t.app.inject({
+          method: 'POST',
+          url: door.url,
+          headers: { ...door.headers, ...type },
+          ...(payload === undefined ? {} : { payload }),
+        });
+        expect(res.statusCode).toBe(400);
+        expect(res.json()).toMatchObject({
+          code: 'invalid_argument',
+          message: expect.stringContaining(
+            'expected multipart/form-data or application/octet-stream',
+          ),
+        });
+      }
+      // Past the default limit such a body is not read in at all.
+      const large = await t.app.inject({
+        method: 'POST',
+        url: door.url,
+        headers: { ...door.headers, 'content-type': 'text/plain' },
+        payload: 'x'.repeat(2 * 1024 * 1024),
+      });
+      expect(large.statusCode).toBe(413);
+    }
+    expect(findById(t.db, sandboxID)?.state).toBe('frozen');
+    expect(t.executor.stateOf(sandboxID)).toBe('paused');
+
+    // The two shapes an upload is have no such limit: three megabytes
+    // each way, whole.
+    const bytes = Buffer.alloc(3 * 1024 * 1024, 7);
+    const raw = await t.app.inject({
+      method: 'POST',
+      url: '/e2b/envd/files?path=raw.bin',
+      headers: {
+        ...envdHeaders(t, sandboxID),
+        'content-type': 'application/octet-stream',
+      },
+      payload: bytes,
+    });
+    expect(raw.statusCode).toBe(200);
+    const boundary = 'dormice-size-boundary';
+    const form = await t.app.inject({
+      method: 'POST',
+      url: `/files?path=up.bin&signature=${signature}`,
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+      payload: Buffer.concat([
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="up.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+        ),
+        bytes,
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ]),
+    });
+    expect(form.statusCode).toBe(200);
+    for (const name of ['raw.bin', 'up.bin']) {
+      const back = await t.app.inject({
+        method: 'GET',
+        url: `/e2b/envd/files?path=${name}`,
+        headers: envdHeaders(t, sandboxID),
+      });
+      expect(back.rawPayload.equals(bytes)).toBe(true);
+    }
+  });
+});
+
 describe('a download whose client leaves before its end', () => {
   // Two moments at which a response has no 'finish' to give. An empty
   // file: no chunk is written, the head is still to go out with end(),
