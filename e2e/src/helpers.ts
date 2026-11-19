@@ -100,23 +100,33 @@ export async function listNodes(
 }
 
 /**
- * Waits until every node of the gateway runs the gateway's current
- * configuration version — a write at the gateway has then reached the
- * nodes' copies (the exam's nodes check in every second).
+ * Waits until every node of the gateway runs the configuration version
+ * the gateway had when this was called, or a later one — a write made
+ * before the call has then reached the nodes' copies (the exam's nodes
+ * check in every second, and report the version they run a beat after
+ * taking it). The version is read once: the suites write to one gateway
+ * side by side, and a wait for "the gateway's current version" chased
+ * every write another suite made meanwhile — three writes in a row held
+ * one waiter for three and a half seconds, and a test with three such
+ * waits ran out its fifteen.
  */
 export async function configSettled(
   gateway: string,
   token: string,
 ): Promise<number> {
-  return until(async () => {
-    const { status, body } = await rpc(gateway, '/getConfig', {}, token);
-    if (status !== 200) throw new Error(`getConfig answered ${status}`);
-    const version = (body as { configVersion: number }).configVersion;
+  const { status, body } = await rpc(gateway, '/getConfig', {}, token);
+  if (status !== 200) throw new Error(`getConfig answered ${status}`);
+  const version = (body as { configVersion: number }).configVersion;
+  await until(async () => {
     const nodes = await listNodes(gateway, token);
-    return nodes.length > 0 && nodes.every((n) => n.configVersion === version)
-      ? version
-      : undefined;
+    const there =
+      nodes.length > 0 &&
+      nodes.every(
+        (n) => n.configVersion !== null && n.configVersion >= version,
+      );
+    return there ? true : undefined;
   });
+  return version;
 }
 
 /** Node A's own gateway (a fleet of one) — where the fleet's configuration verbs answer in every mode. */
