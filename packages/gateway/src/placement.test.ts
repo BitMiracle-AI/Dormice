@@ -12,6 +12,7 @@ const KNOBS: PlacementKnobs = {
   cpuLimitPct: 70,
   activeLimit: 400,
   minDiskAvailableBytes: 10 * 2 ** 30,
+  excludedNodeIds: new Set<string>(),
 };
 
 function fleet(): { db: Db; fleet: Fleet } {
@@ -41,6 +42,32 @@ function node(
 }
 
 describe('pick', () => {
+  it('excludedNodeIds: a listed node takes no new sandbox and says why; empty list changes nothing', () => {
+    const f = fleet().fleet;
+    const a = node(f, 'a', { active: 10 });
+    const b = node(f, 'b', { active: 0 });
+    // b is emptier and wins unless excluded.
+    expect(pick([a, b], KNOBS, NOW).node?.id).toBe('b');
+    const excluded = { ...KNOBS, excludedNodeIds: new Set(['b']) };
+    const placed = pick([a, b], excluded, NOW);
+    expect(placed.node?.id).toBe('a');
+    expect(placed.refused).toEqual([
+      {
+        nodeId: 'b',
+        reason: expect.stringContaining('DORMICE_GATEWAY_NODE_EXCLUDE'),
+      },
+    ]);
+    // Everything excluded: no node, both named in the 503.
+    expect(
+      pick([a, b], { ...KNOBS, excludedNodeIds: new Set(['a', 'b']) }, NOW)
+        .node,
+    ).toBeNull();
+    // Empty list == the old behaviour, node for node.
+    expect(pick([a, b], { ...KNOBS, excludedNodeIds: new Set() }, NOW)).toEqual(
+      pick([a, b], KNOBS, NOW),
+    );
+  });
+
   it('cpu above the limit refuses, at the limit passes, unknown passes', () => {
     const f = fleet().fleet;
     expect(pick([node(f, 'a', { cpu: 71 })], KNOBS, NOW).node).toBeNull();

@@ -1017,6 +1017,27 @@ describe('acquire: placing and finding', () => {
     expect(placedOnB()).toBe(0);
   });
 
+  it('DORMICE_GATEWAY_NODE_EXCLUDE: an excluded node takes no new name, yet sandboxes already on it are found, routed and woken as before', async () => {
+    const h = await gateway(['a', 'b'], { DORMICE_GATEWAY_NODE_EXCLUDE: 'b' });
+    const [a, b] = h.nodes as [FakeNode, FakeNode];
+    // b is the emptier node: without the exclusion it would win.
+    await h.checkIn(a, { active: 10, cores: 8 });
+    await h.checkIn(b, { active: 0, cores: 8 });
+    await stage(b, 'old');
+    const stagedCreates = b.creates;
+    const fresh = await rpc(h, '/acquireSandbox', { name: 'fresh' });
+    expect(sandboxOf(fresh).nodeId).toBe('a');
+    expect(b.creates).toBe(stagedCreates);
+    // The existing sandbox on b: routed (exec) and woken (acquire) there.
+    const ran = await rpc(h, '/execCommand', { name: 'old', command: 'id' });
+    expect(ran.status).toBe(200);
+    expect((ran.body as { stdout: string }).stdout).toBe('b: id');
+    const woken = await rpc(h, '/acquireSandbox', { name: 'old' });
+    expect(sandboxOf(woken).nodeId).toBe('b');
+    expect((woken.body as { created: boolean }).created).toBe(false);
+    expect(h.fleet.get('b')?.placedSinceCheckIn).toBe(0);
+  });
+
   it('one name on two nodes is a 409 naming both, for every verb; once one copy is gone the name routes again', async () => {
     const h = await gateway(['a', 'b']);
     const [a, b] = h.nodes as [FakeNode, FakeNode];

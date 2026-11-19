@@ -20,7 +20,12 @@ import { z } from 'zod';
 import { type AskVerb, httpAsk } from './ask';
 import { requireAdminAuth, requireApiAuth, tokensEqual } from './auth';
 import { classify, isOriginForm, ORIGIN_FORM_REQUIRED } from './classify';
-import { type Config, type ConfigSources, configSources } from './config';
+import {
+  type Config,
+  type ConfigSources,
+  configSources,
+  excludedNodeIds,
+} from './config';
 import { getConsoleAccount } from './db/account';
 import { isLiveApiKey, verifyApiKeyToken } from './db/api-keys';
 import type { Db } from './db/db';
@@ -104,6 +109,7 @@ export function placementKnobs(config: Config): PlacementKnobs {
     cpuLimitPct: config.DORMICE_GATEWAY_NODE_CPU_LIMIT_PCT,
     activeLimit: config.DORMICE_GATEWAY_NODE_ACTIVE_LIMIT,
     minDiskAvailableBytes: config.DORMICE_GATEWAY_NODE_MIN_DISK_GB * 2 ** 30,
+    excludedNodeIds: excludedNodeIds(config),
   };
 }
 

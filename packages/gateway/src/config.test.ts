@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadConfig } from './config';
+import { excludedNodeIds, loadConfig } from './config';
 
 const TOKEN = { DORMICE_API_TOKEN: 'x'.repeat(32) };
 
@@ -14,6 +14,15 @@ describe('loadConfig', () => {
     expect(config.DORMICE_GATEWAY_NODE_ACTIVE_LIMIT).toBe(400);
     expect(config.DORMICE_GATEWAY_NODE_MIN_DISK_GB).toBe(10);
     expect(config.DORMICE_GATEWAY_SAMPLE_INTERVAL_SECONDS).toBe(30);
+    expect(excludedNodeIds(config).size).toBe(0);
+  });
+
+  it('DORMICE_GATEWAY_NODE_EXCLUDE: comma list, trimmed, blanks dropped', () => {
+    const config = loadConfig({
+      ...TOKEN,
+      DORMICE_GATEWAY_NODE_EXCLUDE: ' cw, ,n2 ,',
+    });
+    expect([...excludedNodeIds(config)]).toEqual(['cw', 'n2']);
   });
 
   it('requires the fleet token, at least 32 characters, naming the variable', () => {
