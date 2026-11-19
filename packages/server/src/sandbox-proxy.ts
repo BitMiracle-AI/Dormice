@@ -18,6 +18,7 @@ import { startExecHeartbeat } from './exec-heartbeat';
 import type { Executor } from './executor/executor';
 import type { KeyedQueue } from './keyed-queue';
 import { wakeSandbox } from './lifecycle';
+import { relayUpgrade } from './upgrade-relay';
 
 /**
  * The sandbox port proxy: the server half of E2B's getHost(). A request
@@ -270,46 +271,20 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
           row.id,
           row.freezeAfterSeconds,
         );
-        let settled = false;
-        const settle = () => {
-          if (settled) return;
-          settled = true;
+        // The relay ends both connections (below); the heartbeat stops
+        // with the client's.
+        socket.once('close', () => {
           stopHeartbeat();
           try {
             touch(db, row.id);
           } catch {
             // Released mid-connection.
           }
-        };
-        const upstream = net.connect(target.port, target.host, () => {
-          // Replay the upgrade request verbatim — rawHeaders keeps the
-          // original casing and repetition the handshake may care about,
-          // and latin1 its bytes: that is how the parser read them into
-          // strings, and UTF-8, the default, sends each byte above ASCII
-          // as two.
-          let raw = `${req.method} ${req.url} HTTP/1.1\r\n`;
-          for (let i = 0; i < req.rawHeaders.length; i += 2) {
-            raw += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;
-          }
-          upstream.write(`${raw}\r\n`, 'latin1');
-          if (head.length > 0) upstream.write(head);
-          socket.pipe(upstream);
-          upstream.pipe(socket);
         });
-        upstream.on('error', () => {
-          settle();
-          socket.destroy();
-        });
-        // No 'error' twin here: the listener above already destroys the
-        // socket, and a destroyed socket always reaches 'close'.
-        socket.on('close', () => {
-          settle();
-          upstream.destroy();
-        });
-        upstream.on('close', () => {
-          settle();
-          socket.destroy();
-        });
+        // The handshake goes to the app as it came, and the two are
+        // joined only if the app switches protocols (upgrade-relay.ts
+        // has what joining them unasked cost).
+        relayUpgrade(req, socket, head, net.connect(target.port, target.host));
       })();
     },
   };

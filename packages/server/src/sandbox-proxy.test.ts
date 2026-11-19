@@ -4,7 +4,7 @@ import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { parseSandboxHost } from '@dormice/shared';
 import { eq } from 'drizzle-orm';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from './app';
 import { loadConfig } from './config';
 import { migrateDb, openDb } from './db/db';
@@ -610,6 +610,45 @@ describe('sandbox port proxy', () => {
       setTimeout(() => done(false), 1_500);
     });
   }
+
+  it('a WebSocket handshake the app answers as a plain request is relayed as that answer, and both connections end with it: nothing sent after it reaches the app', async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    // An app that speaks no WebSocket: it answers whatever it is sent
+    // and, as any HTTP/1.1 server does, keeps the connection.
+    let heard = '';
+    let appClosed = false;
+    const plain =
+      'HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\nno websockets';
+    const dialed = await socketApp(t, (socket) => {
+      socket.write(plain);
+      socket.on('data', (chunk) => {
+        heard += chunk.toString('latin1');
+        socket.write(plain);
+      });
+      socket.on('close', () => {
+        appClosed = true;
+      });
+    });
+
+    const answered = await twoOnOneSocket(
+      t.port,
+      `GET /ws HTTP/1.1\r\nHost: 5173-${sandboxId}.${DOMAIN}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+      'GET /acquireSandbox HTTP/1.1\r\nHost: someone.else\r\nAuthorization: Bearer not-for-the-app\r\n\r\n',
+    );
+    // The app's answer, once, on a connection that says it is closing —
+    // and then is closed.
+    expect(answered.text).toMatch(/^HTTP\/1\.1 404 Not Found\r\n/);
+    expect(answered.text).toContain('Content-Type: text/plain\r\n');
+    expect(answered.text).toContain('Connection: close\r\n');
+    expect(answered.text.endsWith('\r\n\r\nno websockets')).toBe(true);
+    expect(answered.closed).toBe(true);
+    // The app was dialed once, heard the handshake and nothing after it,
+    // and its connection was not left open for it to wait on.
+    expect(dialed.count).toBe(1);
+    expect(heard).toBe('');
+    await vi.waitFor(() => expect(appClosed).toBe(true));
+  });
 
   it.skipIf(!('shouldUpgradeCallback' in http.createServer()))(
     'an offer of an upgrade that is not a WebSocket handshake reaches the app as the plain request it is — the offer taken off, the body whole — and the connection stays the door’s',

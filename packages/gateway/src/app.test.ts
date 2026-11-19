@@ -48,6 +48,14 @@ class FakeNode {
   destroyTakesMs = 0;
   /** How long the list verbs take to answer — a busy node the merged lists must not wait forever for. */
   listTakesMs = 0;
+  /**
+   * The app behind this node speaks no WebSocket: a handshake is answered
+   * as a plain request and the connection kept, as any HTTP/1.1 server
+   * keeps one — and this node hands the answer on as it came, the way a
+   * node older than the relay does. What it is sent afterwards is kept.
+   */
+  handshakesAnsweredPlainly = false;
+  afterHandshake = '';
   private readonly server: http.Server;
 
   constructor(readonly id: string) {
@@ -72,6 +80,17 @@ class FakeNode {
       });
       if (!sandbox || !this.byId(sandbox.sandboxId)) {
         socket.end('HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\n\r\n');
+        return;
+      }
+      if (this.handshakesAnsweredPlainly) {
+        const plain =
+          'HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\nno websockets';
+        socket.write(plain);
+        socket.on('data', (chunk) => {
+          this.afterHandshake += chunk.toString('latin1');
+          socket.write(plain);
+        });
+        socket.on('end', () => socket.end());
         return;
       }
       socket.write(
@@ -1663,6 +1682,30 @@ describe('the sandbox port proxy face', () => {
     } else {
       expect(declined).toBe('');
     }
+  });
+
+  it('a WebSocket handshake answered as a plain request is relayed as that answer and the connection ends with it: what is sent after it reaches neither the node nor the app', async () => {
+    const h = await gateway(['a'], { DORMICE_SANDBOX_DOMAIN: DOMAIN });
+    const created = sandboxOf(
+      await rpc(h, '/acquireSandbox', { name: 'plain' }),
+    );
+    const nodeA = h.nodes[0] as FakeNode;
+    nodeA.handshakesAnsweredPlainly = true;
+
+    const answered = await rawThen(
+      h,
+      `GET /ws HTTP/1.1\r\nHost: 5173-${created.id}.${DOMAIN}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+      `POST /acquireSandbox HTTP/1.1\r\nHost: door.example\r\nAuthorization: Bearer ${TOKEN}\r\nContent-Length: 0\r\n\r\n`,
+    );
+    // The answer, once, on a connection that says it is closing — and
+    // then is closed. A connection left open here is one a reverse proxy
+    // in front returns to its pool, wired to that one sandbox.
+    expect(answered.text).toMatch(/^HTTP\/1\.1 404 Not Found\r\n/);
+    expect(answered.text).toContain('Content-Type: text/plain\r\n');
+    expect(answered.text).toContain('Connection: close\r\n');
+    expect(answered.text.endsWith('\r\n\r\nno websockets')).toBe(true);
+    expect(answered.closed).toBe(true);
+    expect(nodeA.afterHandshake).toBe('');
   });
 
   it.skipIf(!SERVER_CHOOSES_UPGRADES)(

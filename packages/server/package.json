@@ -37,6 +37,10 @@
     "./updater": {
       "types": "./dist/updater.d.ts",
       "default": "./dist/updater.js"
+    },
+    "./upgrade-relay": {
+      "types": "./dist/upgrade-relay.d.ts",
+      "default": "./dist/upgrade-relay.js"
     }
   },
   "files": [
