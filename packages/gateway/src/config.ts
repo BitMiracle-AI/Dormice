@@ -93,6 +93,15 @@ const envSchema = z.object({
    */
   DORMICE_GATEWAY_NODE_MIN_DISK_GB: z.coerce.number().nonnegative().default(10),
   /**
+   * Placement: a comma-separated list of node ids (`nodes.id` in
+   * gateway.db) that take no NEW sandboxes. Only the create path reads it:
+   * finding, routing to and waking a sandbox that already lives on an
+   * excluded node are untouched. Empty by default (no node excluded). The
+   * id is whatever the node's daemon registered under — re-check it after
+   * reinstalling a daemon.
+   */
+  DORMICE_GATEWAY_NODE_EXCLUDE: z.string().default(''),
+  /**
    * How often the gateway writes one row of the fleet's state census —
    * the data behind the console's concurrency curve (db/fleet-samples.ts).
    * The gateway's one clock of its own: a row per tick keeps the table
@@ -225,6 +234,17 @@ const checkedSchema = envSchema.superRefine((cfg, ctx) => {
   }
 });
 
+/** DORMICE_GATEWAY_NODE_EXCLUDE as a set of ids: split on commas, trimmed, blanks dropped. */
+export function excludedNodeIds(
+  config: Pick<Config, 'DORMICE_GATEWAY_NODE_EXCLUDE'>,
+): ReadonlySet<string> {
+  return new Set(
+    config.DORMICE_GATEWAY_NODE_EXCLUDE.split(',')
+      .map((id) => id.trim())
+      .filter((id) => id !== ''),
+  );
+}
+
 export type Config = z.infer<typeof envSchema>;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -244,6 +264,7 @@ export const CONFIG_KEYS: Record<keyof Config, { sensitive: boolean }> = {
   DORMICE_GATEWAY_NODE_CPU_LIMIT_PCT: { sensitive: false },
   DORMICE_GATEWAY_NODE_ACTIVE_LIMIT: { sensitive: false },
   DORMICE_GATEWAY_NODE_MIN_DISK_GB: { sensitive: false },
+  DORMICE_GATEWAY_NODE_EXCLUDE: { sensitive: false },
   DORMICE_GATEWAY_SAMPLE_INTERVAL_SECONDS: { sensitive: false },
   DORMICE_SANDBOX_DISK_GB: { sensitive: false },
   DORMICE_SANDBOX_CPUS: { sensitive: false },

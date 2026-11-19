@@ -7,6 +7,8 @@ export interface PlacementKnobs {
   activeLimit: number;
   /** A data disk with less than this available refuses the node. */
   minDiskAvailableBytes: number;
+  /** Nodes named here take no new sandboxes (existing ones are untouched: only pick() reads this). */
+  excludedNodeIds: ReadonlySet<string>;
 }
 
 /** One node's refusal, in the words the 503 repeats: `<id>: <reason>`. */
@@ -23,7 +25,8 @@ export interface Placement {
 }
 
 /**
- * Where a new sandbox goes: four gates, then one score. Pure — it reads
+ * Where a new sandbox goes: five gates (a node listed in
+ * DORMICE_GATEWAY_NODE_EXCLUDE is refused first), then one score. Pure — it reads
  * what the nodes last reported and never asks a node.
  *
  * A node that is down (fleet.ts downReason: no check-in since the gateway
@@ -79,6 +82,10 @@ export function pick(
   for (const node of nodes) {
     const refuse = (reason: string) =>
       refused.push({ nodeId: node.id, reason });
+    if (knobs.excludedNodeIds.has(node.id)) {
+      refuse('excluded from new placements by DORMICE_GATEWAY_NODE_EXCLUDE');
+      continue;
+    }
     const down = downReason(node, now);
     if (down !== null) {
       refuse(down);
