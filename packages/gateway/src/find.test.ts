@@ -276,6 +276,140 @@ describe('Finder', () => {
     await finder.verify(entry);
     expect(cache.size).toBe(0);
   });
+
+  // --- DORMICE_GATEWAY_LOOKUP_SKIP_DOWN (fleet.ts confirmedDown) ---
+
+  it('skip down on: a node silent past two of its intervals is skipped, not dialled; the live noes alone still make the name new', async () => {
+    const fleet = fleetOf('a', 'b'); // both checked in at NOW: confirmed down by the real clock
+    fleet.checkIn(checkInOf('a', 'http://a:80'), new Date()); // a lives again
+    const { ask, asked } = scripted({});
+    const warned: unknown[] = [];
+    const found = await new Finder(
+      fleet,
+      new NameCache(),
+      ask,
+      { warn: (obj) => warned.push(obj) },
+      { skipDown: true },
+    ).byName('nobody');
+    expect(found).toEqual({ kind: 'none' });
+    expect(asked).toEqual(['a']);
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toMatchObject({
+      skipped: [{ nodeId: 'b', why: expect.stringMatching(/confirmed down/) }],
+    });
+  });
+
+  it('skip down on: a silent live node still refuses the name — a skip never outvotes a silence', async () => {
+    const fleet = fleetOf('a', 'b');
+    fleet.checkIn(checkInOf('a', 'http://a:80'), new Date());
+    const { ask } = scripted({ a: { kind: 'silent', why: 'timeout' } });
+    const unsure = await new Finder(
+      fleet,
+      new NameCache(),
+      ask,
+      silentLog,
+      { skipDown: true },
+    ).byName('nobody');
+    expect(unsure).toMatchObject({
+      kind: 'unsure',
+      silent: [{ nodeId: 'a', why: 'timeout' }],
+    });
+  });
+
+  it('skip down off (the default): a node confirmed down is still asked, and its silence is unsure — yesterday\'s behaviour', async () => {
+    const fleet = fleetOf('a', 'b');
+    const { ask, asked } = scripted({
+      a: { kind: 'silent', why: 'timeout' },
+    });
+    const unsure = await new Finder(
+      fleet,
+      new NameCache(),
+      ask,
+      silentLog,
+    ).byName('nobody');
+    expect(unsure).toMatchObject({
+      kind: 'unsure',
+      silent: [{ nodeId: 'a', why: 'timeout' }],
+    });
+    expect(asked.sort()).toEqual(['a', 'b']);
+  });
+
+  it('skip down on: a row that never checked in is not confirmed down — asked like any other', async () => {
+    const db = openDb(':memory:');
+    migrateDb(db, MIGRATIONS);
+    db.insert(nodes)
+      .values({ id: 'n', endpoint: 'http://n:80', addedAt: NOW.toISOString() })
+      .run();
+    const { ask, asked } = scripted({
+      n: { kind: 'silent', why: 'ECONNREFUSED' },
+    });
+    const unsure = await new Finder(
+      new Fleet(db),
+      new NameCache(),
+      ask,
+      silentLog,
+      { skipDown: true },
+    ).byName('nobody');
+    expect(unsure).toMatchObject({
+      kind: 'unsure',
+      silent: [{ nodeId: 'n', why: 'ECONNREFUSED' }],
+    });
+    expect(asked).toEqual(['n']);
+  });
+
+  it('skip down on: a cached entry on a node confirmed down is dropped and the fleet asked afresh — the removal\'s word', async () => {
+    const fleet = fleetOf('a', 'b');
+    fleet.checkIn(checkInOf('a', 'http://a:80'), new Date());
+    const { ask, asked } = scripted({
+      a: { kind: 'found', id: 'sb-1', name: 'alice', state: 'active' },
+    });
+    const cache = new NameCache();
+    cache.put({ id: 'sb-1', name: 'alice', nodeId: 'b' }); // cached on the down node
+    const found = await new Finder(
+      fleet,
+      cache,
+      ask,
+      silentLog,
+      { skipDown: true },
+    ).byName('alice', { confirm: true });
+    expect(found.kind === 'one' && found.node.id).toBe('a');
+    expect(asked).toEqual(['a']); // b was skipped, not dialled
+    expect(cache.getByName('alice')?.nodeId).toBe('a');
+  });
+
+  it('skip down on: verify keeps the entry of a skipped node — only absence loses it', async () => {
+    const fleet = fleetOf('a', 'b'); // both confirmed down; b skipped when asked
+    const cache = new NameCache();
+    const finder = new Finder(
+      fleet,
+      cache,
+      scripted({}).ask,
+      silentLog,
+      { skipDown: true },
+    );
+    const entry = { id: 'sb-1', name: 'alice', nodeId: 'b' };
+    cache.put(entry);
+    await finder.verify(entry);
+    expect(cache.getByName('alice')).toEqual(entry);
+    expect(cache.getById('sb-1')).toEqual(entry);
+  });
+
+  it('skip down on: a node that checks in again is asked again — the skip lifts itself', async () => {
+    const fleet = fleetOf('a', 'b');
+    fleet.checkIn(checkInOf('b', 'http://b:80'), new Date()); // b lives again
+    const { ask, asked } = scripted({
+      b: { kind: 'found', id: 'sb-1', name: 'alice', state: 'active' },
+    });
+    const found = await new Finder(
+      fleet,
+      new NameCache(),
+      ask,
+      silentLog,
+      { skipDown: true },
+    ).byName('alice');
+    expect(found.kind === 'one' && found.node.id).toBe('b');
+    expect(asked).toEqual(['b']);
+  });
 });
 
 describe('NameCache', () => {

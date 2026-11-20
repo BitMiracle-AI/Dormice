@@ -467,9 +467,13 @@ async function gateway(
   ensureSettings(db, config);
   const fleet = new Fleet(db);
   const cache = new NameCache();
-  const finder = new Finder(fleet, cache, httpAskNode(TOKEN), {
-    warn: () => {},
-  });
+  const finder = new Finder(
+    fleet,
+    cache,
+    httpAskNode(TOKEN),
+    { warn: () => {} },
+    { skipDown: config.DORMICE_GATEWAY_LOOKUP_SKIP_DOWN },
+  );
   const logs = opts.logs;
   const app = buildGatewayApp({
     config,
