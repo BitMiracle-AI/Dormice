@@ -2,7 +2,13 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { migrateDb, openDb } from './db/db';
 import { nodes } from './db/schema';
-import { type CheckInOutcome, downReason, Fleet, type FleetLog } from './fleet';
+import {
+  type CheckInOutcome,
+  confirmedDown,
+  downReason,
+  Fleet,
+  type FleetLog,
+} from './fleet';
 import { checkInOf } from './testing';
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url));
@@ -232,6 +238,39 @@ describe('Fleet', () => {
     expect(downReason(quick, new Date(NOW.getTime() + 2_500))).toBe(
       'has not checked in for 3s',
     );
+  });
+
+  it('confirmedDown: checked in and silent past two intervals is true; a row that never checked in and a fresh node are not', () => {
+    const handle = db();
+    const fleet = new Fleet(handle);
+    // It did check in once, and has now been silent past two of its own
+    // intervals: the same evidence removeNode's guard accepts.
+    const gone = taken(
+      fleet.checkIn(
+        checkInOf('node-b', 'http://10.0.0.7:80', { intervalSeconds: 15 }),
+        NOW,
+      ),
+    ).node;
+    expect(confirmedDown(gone, new Date(NOW.getTime() + 29_000))).toBe(false);
+    expect(confirmedDown(gone, new Date(NOW.getTime() + 31_000))).toBe(true);
+
+    // A row that never checked in (the import pre-creates one): nothing
+    // is known of it — not its interval, not its port — so it is not
+    // confirmed down, and whoever needs to judge asks it like any other.
+    handle
+      .insert(nodes)
+      .values({
+        id: 'node-n',
+        endpoint: 'http://n:80',
+        addedAt: NOW.toISOString(),
+      })
+      .run();
+    const fresh = new Fleet(handle).get('node-n');
+    if (!fresh) throw new Error('row lost');
+    expect(confirmedDown(fresh, NOW)).toBe(false);
+
+    // Up to date: not down.
+    expect(confirmedDown(gone, NOW)).toBe(false);
   });
 
   it('remove forgets the node and its row; removing an unknown id is false; a node that checks in again re-joins', () => {

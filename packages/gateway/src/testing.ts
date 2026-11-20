@@ -139,6 +139,7 @@ export function testGateway(
     new NameCache(),
     opts.ask ?? httpAskNode(config.DORMICE_API_TOKEN),
     { warn: () => {} },
+    { skipDown: config.DORMICE_GATEWAY_LOOKUP_SKIP_DOWN },
   );
   const app = buildGatewayApp({
     config,

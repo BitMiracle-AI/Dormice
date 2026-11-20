@@ -4,6 +4,8 @@ import type { CacheEntry, NameCache } from './cache';
 import {
   awaitingFirstConfig,
   awaitingFirstConfigWhy,
+  confirmedDown,
+  downReason,
   type Fleet,
   type NodeState,
 } from './fleet';
@@ -37,7 +39,14 @@ export interface FinderLog {
  * other node was slow to say no. Down nodes are asked like any other:
  * the reading a node last reported says where NOT to place, never where
  * a sandbox is; a node that has missed its check-ins but still answers a
- * lookup still holds its sandboxes.
+ * lookup still holds its sandboxes. The one exception is configured away
+ * (DORMICE_GATEWAY_LOOKUP_SKIP_DOWN): a node confirmed down — it checked
+ * in once and has now been silent past two of its own intervals
+ * (fleet.ts confirmedDown) — is skipped, judged as if the operator had
+ * removed it, because a fleet of one live node must not refuse every
+ * uncached name while the other host is gone. Each skip is warned with
+ * the node and its reason, so the availability is never silent about
+ * what it cost.
  */
 export class Finder {
   constructor(
@@ -45,7 +54,12 @@ export class Finder {
     readonly cache: NameCache,
     private readonly ask: AskNode,
     private readonly log: FinderLog,
-  ) {}
+    options: { skipDown?: boolean } = {},
+  ) {
+    this.skipDown = options.skipDown === true;
+  }
+
+  private readonly skipDown: boolean;
 
   /**
    * `confirm`: a creator's cache hit is checked with the cached node before
@@ -91,6 +105,12 @@ export class Finder {
         why === null ? { kind: 'absent' } : { kind: 'silent', why },
       );
     }
+    if (this.skipDown && confirmedDown(node, new Date())) {
+      return Promise.resolve({
+        kind: 'skipped',
+        why: `confirmed down (${downReason(node, new Date())})`,
+      });
+    }
     return this.ask(node, query);
   }
 
@@ -134,8 +154,23 @@ export class Finder {
           );
           return { kind: 'unsure', silent };
         }
-        // The node itself says the sandbox is gone: the entry was stale.
-        this.cache.evict(cached);
+        if (answer.kind === 'skipped') {
+          // The one node that may hold it is confirmed down and the skip
+          // rule is on: judged as if the operator had removed it — the
+          // entry is stale by the same word removeNode is, and the fleet
+          // is asked afresh (its live members answer; the down one is
+          // skipped there too). What the node may still hold comes back
+          // as a conflict when it checks in again, for an operator to
+          // adjudicate — never as a silent overwrite.
+          this.log.warn(
+            { query, nodeId: node.id, why: answer.why },
+            'lookup: the cached node is confirmed down; its entry is dropped and the name judged as if the node were removed',
+          );
+          this.cache.evict(cached);
+        } else {
+          // The node itself says the sandbox is gone: the entry was stale.
+          this.cache.evict(cached);
+        }
       }
     }
     const members = this.fleet.all();
@@ -167,6 +202,20 @@ export class Finder {
           .map((f) => ({ id: f.node.id, endpoint: f.node.endpoint }))
           .sort((x, y) => x.id.localeCompare(y.id)),
       };
+    }
+    const skipped = answers.flatMap(({ node, answer }) =>
+      answer.kind === 'skipped'
+        ? [{ nodeId: node.id, why: answer.why }]
+        : [],
+    );
+    if (skipped.length > 0) {
+      // The skip is an availability decision that spends the removed
+      // node's names — the record of it belongs in the log, whatever the
+      // lookup then concludes (a yes elsewhere, a silence, or new).
+      this.log.warn(
+        { query, skipped },
+        'lookup: confirmed-down node(s) skipped; the name is judged without their answer',
+      );
     }
     const silent = answers.flatMap(({ node, answer }) =>
       answer.kind === 'silent' ? [{ nodeId: node.id, why: answer.why }] : [],

@@ -102,6 +102,24 @@ export function downReason(node: NodeState, now: Date): string | null {
 }
 
 /**
+ * Whether the node is confirmed down: it did check in once, and has now
+ * been silent past two of its own intervals (downReason's second word).
+ * The distinction find.ts's skip reads: a node that has never checked in
+ * is not confirmed down — nothing is known of it (not its interval, not
+ * its port), so whoever needs to judge asks it like any other — while a
+ * node that checked in and then went silent has told the gateway how
+ * often it speaks, and twice that silence is the same evidence
+ * removeNode's guard accepts.
+ */
+export function confirmedDown(node: NodeState, now: Date): boolean {
+  return (
+    node.lastCheckInAt !== null &&
+    node.intervalSeconds !== null &&
+    downReason(node, now) !== null
+  );
+}
+
+/**
  * A node whose last check-in reported no configuration copy: its daemon
  * fetches its first bundle before it opens its port (server/main.ts,
  * CheckIn.untilConfigured), so until its next check-in says otherwise

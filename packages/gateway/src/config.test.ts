@@ -25,6 +25,34 @@ describe('loadConfig', () => {
     expect([...excludedNodeIds(config)]).toEqual(['cw', 'n2']);
   });
 
+  it('DORMICE_GATEWAY_LOOKUP_SKIP_DOWN: a stringbool, off by default', () => {
+    expect(loadConfig(TOKEN).DORMICE_GATEWAY_LOOKUP_SKIP_DOWN).toBe(false);
+    expect(
+      loadConfig({ ...TOKEN, DORMICE_GATEWAY_LOOKUP_SKIP_DOWN: 'true' })
+        .DORMICE_GATEWAY_LOOKUP_SKIP_DOWN,
+    ).toBe(true);
+    expect(
+      loadConfig({ ...TOKEN, DORMICE_GATEWAY_LOOKUP_SKIP_DOWN: '1' })
+        .DORMICE_GATEWAY_LOOKUP_SKIP_DOWN,
+    ).toBe(true);
+    expect(
+      loadConfig({ ...TOKEN, DORMICE_GATEWAY_LOOKUP_SKIP_DOWN: 'false' })
+        .DORMICE_GATEWAY_LOOKUP_SKIP_DOWN,
+    ).toBe(false);
+    // zod's stringbool takes the truthy/falsy word sets: yes is true, no is off.
+    expect(
+      loadConfig({ ...TOKEN, DORMICE_GATEWAY_LOOKUP_SKIP_DOWN: 'yes' })
+        .DORMICE_GATEWAY_LOOKUP_SKIP_DOWN,
+    ).toBe(true);
+    expect(
+      loadConfig({ ...TOKEN, DORMICE_GATEWAY_LOOKUP_SKIP_DOWN: 'no' })
+        .DORMICE_GATEWAY_LOOKUP_SKIP_DOWN,
+    ).toBe(false);
+    expect(() =>
+      loadConfig({ ...TOKEN, DORMICE_GATEWAY_LOOKUP_SKIP_DOWN: 'maybe' }),
+    ).toThrow();
+  });
+
   it('requires the fleet token, at least 32 characters, naming the variable', () => {
     expect(() => loadConfig({})).toThrow(/DORMICE_API_TOKEN/);
     expect(() => loadConfig({ DORMICE_API_TOKEN: 'short' })).toThrow(

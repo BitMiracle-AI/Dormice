@@ -82,6 +82,7 @@ const finder = new Finder(
   new NameCache(),
   httpAskNode(config.DORMICE_API_TOKEN),
   log,
+  { skipDown: config.DORMICE_GATEWAY_LOOKUP_SKIP_DOWN },
 );
 
 // One queue for the whole gateway: the native acquire/destroy and the E2B

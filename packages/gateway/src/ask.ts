@@ -27,7 +27,17 @@ export type LookupAnswer =
   | { kind: 'found'; id: string; name: string; state: SandboxState }
   | { kind: 'absent' }
   /** The node did not answer: no connection, a timeout, a non-200, an unreadable body. `why` is the transport's word. */
-  | { kind: 'silent'; why: string };
+  | { kind: 'silent'; why: string }
+  /**
+   * The node was not asked: confirmed down (fleet.ts confirmedDown) while
+   * DORMICE_GATEWAY_LOOKUP_SKIP_DOWN reads true. Only find.ts's askNode
+   * produces this — the transport itself always dials — and the finder's
+   * aggregation treats it as neither a yes nor a silence, the way
+   * removal does: the name may be judged new without the node's answer,
+   * and the skip is logged for the operator (ask.ts never logs; the
+   * judgement is the finder's, so the record is too).
+   */
+  | { kind: 'skipped'; why: string };
 
 export interface AskedNode {
   id: string;
