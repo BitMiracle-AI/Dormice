@@ -76,6 +76,21 @@ describe('the home prefill knob', () => {
   });
 });
 
+describe('the home overlay knob (fork#211 方案②, OMA #217)', () => {
+  it('defaults off: a host that never validated the runsc overlay bind keeps the true copy', () => {
+    expect(loadConfig(TOKEN).DORMICE_HOME_OVERLAY).toBe(false);
+  });
+
+  it("'1' turns the overlay prefill on, anything else is refused", () => {
+    expect(
+      loadConfig({ ...TOKEN, DORMICE_HOME_OVERLAY: '1' }).DORMICE_HOME_OVERLAY,
+    ).toBe(true);
+    expect(() =>
+      loadConfig({ ...TOKEN, DORMICE_HOME_OVERLAY: 'true' }),
+    ).toThrow();
+  });
+});
+
 describe('the home prefill budget knob', () => {
   it("defaults to 45s — inside the OMA adapter's 90s acquire timeout even at the worst case", () => {
     expect(loadConfig(TOKEN).DORMICE_HOME_PREFILL_BUDGET_SECONDS).toBe(45);

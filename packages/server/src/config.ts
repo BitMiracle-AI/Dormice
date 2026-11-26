@@ -148,6 +148,26 @@ const envSchema = z.object({
     .max(MAX_TIMER_SECONDS)
     .default(45),
   /**
+   * Birth home prefill runs as an overlay copy-on-write mount instead of a
+   * true copy (fork#211 方案②, OMA issue #217): one node-shared read-only
+   * snapshot per template digest, each sandbox's HOME an overlay over it
+   * with the sandbox's own disk as the increment layer — the ≈517MB
+   * static per-sandbox write disappears and acquire's prefill seconds go
+   * with it. Default off on purpose: the mechanism mounts a host
+   * overlayfs and binds it into a runsc container, and that bind is
+   * exactly the compatibility a gVisor host must validate in its deploy
+   * window (a02) before fleet births take the new shape. '1' turns it on
+   * for the next births of every template listed in
+   * DORMICE_HOME_PREFILL_TEMPLATES; already-running sandboxes and disks
+   * born either way are untouched (their marker follows the disk, not the
+   * knob). A host where the overlay mount fails falls back to the true
+   * copy per birth — the knob changes the cost, never the outcome.
+   */
+  DORMICE_HOME_OVERLAY: z
+    .enum(['0', '1'])
+    .default('0')
+    .transform((v) => v === '1'),
+  /**
    * Upper bound on a freeze's memory.reclaim write (executor/docker.ts
    * reclaimMemory) — a SIGKILL deadline on the writer, so a Node timer
    * too, and capped like the intervals (MAX_TIMER_SECONDS): overflowed,
