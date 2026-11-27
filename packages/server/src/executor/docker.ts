@@ -1246,15 +1246,19 @@ export class DockerExecutor implements Executor {
     );
     const tmpHome = path.join(tmp, 'home');
     await mkdir(tmpHome, { recursive: true });
-    const donor = await withTimeout(
-      this.docker.createContainer({
-        Image: image,
-        Labels: { 'dormice.template-donor': digest.slice(0, 24) },
-      }),
-      `template snapshot donor create for ${image}`,
-      deadline - Date.now(),
-    );
+    // Donor creation sits inside the try: a refused create must still clean
+    // the half-built temp tree below (review of MR !16 — the pre-fix shape
+    // leaked it on exactly that path).
+    let donor: Docker.Container | undefined;
     try {
+      donor = await withTimeout(
+        this.docker.createContainer({
+          Image: image,
+          Labels: { 'dormice.template-donor': digest.slice(0, 24) },
+        }),
+        `template snapshot donor create for ${image}`,
+        deadline - Date.now(),
+      );
       const archive = await withTimeout(
         donor.getArchive({ path: '/home/user' }),
         `template snapshot archive read for ${image}`,
@@ -1294,10 +1298,12 @@ export class DockerExecutor implements Executor {
       await rm(tmp, { recursive: true, force: true }).catch(() => {});
       throw err;
     } finally {
-      await this.docker
-        .getContainer(donor.id)
-        .remove({ force: true })
-        .catch(() => {});
+      if (donor) {
+        await this.docker
+          .getContainer(donor.id)
+          .remove({ force: true })
+          .catch(() => {});
+      }
     }
     this.log(
       `template home snapshot ${digest.slice(0, 12)} ready for ${image} in ${Math.round((Date.now() - started) / 1000)}s`,

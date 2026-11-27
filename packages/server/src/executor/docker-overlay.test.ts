@@ -170,12 +170,21 @@ function oneCall(file: string): { file: string; args: string[] } {
   return found[0];
 }
 
-/** Privates reached the same way docker-persist.test.ts reaches its own. */
+/**
+ * Privates reached the way docker-persist.test.ts reaches its own: the
+ * instance cast to the member shape, so the call site reads as
+ * `asExecutorPrivate<IFace>(exec, 'method').method(…)`. The cast must be of
+ * the INSTANCE — indexing `Record<string, T>[name]` instead extracts the
+ * bare method function, and the dot-call below would read a property off a
+ * function and blow up at runtime with "… is not a function" (review of
+ * MR !16; the type lie hid it from tsc until the helper also tripped TS2322).
+ */
 function asExecutorPrivate<T extends object>(
   exec: DockerExecutor,
-  name: string,
+  _name: string,
 ): T {
-  return (exec as unknown as Record<string, T>)[name];
+  void _name;
+  return exec as unknown as T;
 }
 
 async function markOverlay(mnt: string): Promise<void> {
@@ -382,6 +391,10 @@ describe('the marker drives the wake paths', () => {
   it('persistent binds move into the upper layer so /home/user/.dormice stays the merged view', async () => {
     const { mnt, exec } = await stage(overlayDocker());
     await markOverlay(mnt);
+    // Production invariant: the marker lands after attachHomeOverlay, which
+    // mkdirs upper — recreate that state here (ensureOwnDir's mkdir is
+    // deliberately non-recursive, it adopts, never builds, parent trees).
+    await mkdir(path.join(mnt, 'upper'), { recursive: true });
     const binds = await asExecutorPrivate<{
       persistentBinds(id: string): Promise<string[]>;
     }>(exec, 'persistentBinds').persistentBinds('sb1');
