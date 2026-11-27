@@ -1,0 +1,16 @@
+{
+  "host": "gitlab.fanmikeji.cn",
+  "project": "wuzhiguo/Dormice",
+  "status_prefix": "status::",
+  "stale": ["status::doing=48h", "status::blocked=72h"],
+  "ignore_labels": [],
+  "verifying_label": null,
+  "sign_regex": null,
+  "claim_word": null,
+  "result_regex": null,
+  "roles": [
+    {"name": "dormice-supervisor", "role": "supervisor", "runtime": "claude-code"},
+    {"name": "dormice-worker", "role": "worker", "runtime": "claude-code"},
+    {"name": "dormice-verifier", "role": "verifier", "runtime": "claude-code"}
+  ]
+}
