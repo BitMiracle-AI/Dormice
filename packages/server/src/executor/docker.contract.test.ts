@@ -477,6 +477,47 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
       }
     }, 120_000);
   });
+
+  /**
+   * Docker-only: the create-phase timing lines (Dormice#4). The fake has
+   * no phases to time — the lines name pull/disk/prefill/launch, all
+   * docker mechanics — so the journal contract is asserted only where the
+   * phases physically exist.
+   */
+  describe('DockerExecutor: create logs its phases with the caller name and request id', () => {
+    it('one birth reads as image, disk, prefill and launch, each in ms', async () => {
+      const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-contract-'));
+      const logs: string[] = [];
+      const executor = new DockerExecutor({
+        baseImage: () => image,
+        registry: { address: () => null, username: 'dormice', password: 'x' },
+        dataDir,
+        resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+        pidsLimit: () => 256,
+        reclaimTimeoutSeconds: 45,
+        log: (msg) => logs.push(msg),
+      });
+      const id = randomUUID();
+      try {
+        await executor.create(id, {
+          origin: { name: 'phase-log', reqId: 'req-42' },
+        });
+        const journal = logs.join('\n');
+        expect(journal).toMatch(
+          /create phase-log \[req req-42\]: image ready in \d+ms \((present|pulled)\)/,
+        );
+        expect(journal).toMatch(
+          /create phase-log \[req req-42\]: ready in \d+ms — image \d+ms \((present|pulled)\), disk \d+ms, prefill skipped, launch \d+ms/,
+        );
+        // The bare id never fronts an origin-carrying birth's lines — the
+        // name + request id pair is the journal's join key.
+        expect(journal).not.toContain(`create ${id}:`);
+      } finally {
+        await executor.destroy(id).catch(() => {});
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    }, 120_000);
+  });
 } else {
   describe.skip('executor contract: DockerExecutor (set DORMICE_DOCKER_CONTRACT=1 and DORMICE_DOCKER_CONTRACT_IMAGE on a Linux docker host)', () => {});
 }

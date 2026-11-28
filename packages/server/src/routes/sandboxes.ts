@@ -199,6 +199,7 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     template: string | null,
     metadata: string | null,
     spec: SandboxSpecOverride | undefined,
+    reqId: string,
   ): Promise<AcquireOutcome> {
     const existing = findByName(db, name);
     if (existing?.state === 'archived' || existing?.state === 'restoring') {
@@ -269,6 +270,10 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       image: resolveImage(db, template),
       prefillHome,
       ...spec,
+      // The phases inside the executor log against the ledger name and
+      // this request, not the bare id — a 30s birth must be readable as
+      // pull vs prefill vs launch from the journal alone (Dormice#4).
+      origin: { name, reqId },
     });
     return {
       status: 'ready',
@@ -366,7 +371,15 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
         });
       }
 
+      // Queue wait vs slot work split at the task's own first line: the
+      // wait is contention on the name's slot (a retry held behind a slow
+      // birth reads as wait, not work), the rest is provisioning. Both
+      // numbers ride the acquired line — Dormice#4's phases decompose the
+      // work; this decomposes the wait from it.
+      const enqueuedAt = Date.now();
+      let queueMs = 0;
       const outcome = await locks.run(name, async () => {
+        queueMs = Date.now() - enqueuedAt;
         try {
           return await findOrCreate(
             name,
@@ -374,6 +387,7 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
             template ?? null,
             serializeMetadata(metadata),
             spec,
+            request.id,
           );
         } catch (error) {
           // A template whose registry will not serve it fails the create,
@@ -397,7 +411,9 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       }
       // One success line per acquire, so a journal can be reconciled against
       // creations (without it a created sandbox leaves no trace and reads
-      // as a dropped line). `created` tells new from reused.
+      // as a dropped line). `created` tells new from reused; queueMs and
+      // acquireMs say where the time went at this layer — the executor's
+      // create-phase lines (same reqId) decompose the rest.
       request.log.info(
         {
           sandbox: outcome.row.name,
@@ -405,6 +421,8 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
           template: outcome.row.template,
           created: outcome.created,
           prefilled: outcome.prefilled,
+          queueMs,
+          acquireMs: Date.now() - enqueuedAt,
         },
         'sandbox acquired',
       );

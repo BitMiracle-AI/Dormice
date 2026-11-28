@@ -563,6 +563,13 @@ export class DockerExecutor implements Executor {
   }
 
   async create(sandboxId: string, opts?: CreateOptions): Promise<void> {
+    // The log label leads with the ledger name and the request id when the
+    // caller carries one (acquire's birth — Dormice#4), so a journal reads
+    // every phase line back to the request; a bare create stays on the id.
+    const label = opts?.origin
+      ? `${opts.origin.name} [req ${opts.origin.reqId}]`
+      : sandboxId;
+    const started = Date.now();
     if ((await this.inspect(sandboxId)) !== null) {
       throw new Error(`container ${sandboxId} already exists`);
     }
@@ -571,29 +578,42 @@ export class DockerExecutor implements Executor {
     // container nor a row is what the runtime reconciler removes as an
     // orphan on its second pass — under a birth still waiting on its
     // pull. A pull that fails then leaves nothing behind either.
-    await this.ensureImage(opts?.image ?? this.opts.baseImage());
+    const image = opts?.image ?? this.opts.baseImage();
+    const imageStarted = Date.now();
+    const imageState = await this.ensureImage(image);
+    const imageMs = Date.now() - imageStarted;
+    this.log(`create ${label}: image ready in ${imageMs}ms (${imageState})`);
+    const diskStarted = Date.now();
     await this.provisionDisk(sandboxId, opts?.diskGb);
+    const diskMs = Date.now() - diskStarted;
+    let prefillMs: number | null = null;
     if (opts?.prefillHome) {
+      const prefillStarted = Date.now();
       try {
-        await this.prefillHomeFromImage(
-          sandboxId,
-          opts?.image ?? this.opts.baseImage(),
-          opts?.diskGb,
-        );
+        await this.prefillHomeFromImage(sandboxId, image, opts?.diskGb, label);
+        prefillMs = Date.now() - prefillStarted;
       } catch (err) {
         // Prefill is an acceleration, never a gate: rebuild the empty disk
         // and let the birth proceed — the first install just runs cold.
         // A failure here is a provisioning problem on our side (the image
         // reached ensureImage fine), so the birth itself stays alive.
+        prefillMs = Date.now() - prefillStarted;
         this.log(
-          `prefill failed for ${sandboxId}, falling back to a cold first install: ${
+          `prefill failed for ${label} after ${prefillMs}ms, falling back to a cold first install: ${
             err instanceof Error ? err.message : String(err)
           }`,
         );
         await this.provisionDisk(sandboxId, opts?.diskGb);
       }
     }
+    const launchStarted = Date.now();
     await this.launchContainer(sandboxId, opts);
+    const launchMs = Date.now() - launchStarted;
+    this.log(
+      `create ${label}: ready in ${Date.now() - started}ms — image ${imageMs}ms (${imageState}), disk ${diskMs}ms, prefill ${
+        prefillMs === null ? 'skipped' : `${prefillMs}ms`
+      }, launch ${launchMs}ms`,
+    );
   }
 
   async freeze(sandboxId: string): Promise<void> {
@@ -1013,6 +1033,7 @@ export class DockerExecutor implements Executor {
     sandboxId: string,
     image: string,
     diskGb?: number,
+    label: string = sandboxId,
   ): Promise<void> {
     const mnt = this.mountDir(sandboxId);
     const entries = await readdir(mnt);
@@ -1022,9 +1043,16 @@ export class DockerExecutor implements Executor {
     if (
       !entries.every((name) => name === 'lost+found' || name === PERSIST_DIR)
     ) {
-      this.log(`prefill skipped for ${sandboxId}: disk is not empty`);
+      this.log(`prefill skipped for ${label}: disk is not empty`);
       return;
     }
+    const started = Date.now();
+    // The start marker, not just the end: a prefill can hold the birth for
+    // the whole budget (minutes), and a journal watching it live needs the
+    // point the wait began, not only when it ended. It rides ahead of the
+    // overlay branch — the marker and the clock cover the overlay flavor
+    // and the true copy alike (Dormice#4).
+    this.log(`prefill started for ${label} from ${image}`);
     // The waits share one deadline: whatever a stage leaves of the
     // budget is all the next one gets, so the worst case is the budget
     // itself, never the sum of three caps. An exhausted budget rejects at
@@ -1033,7 +1061,7 @@ export class DockerExecutor implements Executor {
     const deadline = this.prefillDeadline();
     if (this.opts.homeOverlay === true) {
       try {
-        await this.prefillHomeOverlay(sandboxId, image, deadline);
+        await this.prefillHomeOverlay(sandboxId, image, deadline, label);
         return;
       } catch (err) {
         // The overlay is an acceleration like the copy: rebuild the empty
@@ -1041,7 +1069,7 @@ export class DockerExecutor implements Executor {
         // kernel or runsc refusing the mount) keeps births working, at the
         // old per-sandbox cost, until the host is fixed.
         this.log(
-          `overlay home prefill failed for ${sandboxId}, falling back to a true copy: ${
+          `overlay home prefill failed for ${label} after ${Date.now() - started}ms, falling back to a true copy: ${
             err instanceof Error ? err.message : String(err)
           }`,
         );
@@ -1049,7 +1077,6 @@ export class DockerExecutor implements Executor {
         await this.provisionDisk(sandboxId, diskGb);
       }
     }
-    const started = Date.now();
     // The donor is created, never started: it exists only so the archive
     // API can read its rootfs, and carries a label so a crashed birth's
     // leftovers stay identifiable. The create call itself is raced — a
@@ -1086,7 +1113,7 @@ export class DockerExecutor implements Executor {
         killSignal: 'SIGKILL',
       });
       this.log(
-        `prefilled ${sandboxId} /home/user from ${image} in ${Math.round((Date.now() - started) / 1000)}s`,
+        `prefilled ${label} /home/user from ${image} in ${Date.now() - started}ms`,
       );
     } catch (err) {
       // A failed or timed-out prefill can leave half a HOME on the disk:
@@ -1113,6 +1140,7 @@ export class DockerExecutor implements Executor {
     sandboxId: string,
     image: string,
     deadline: number,
+    label: string = sandboxId,
   ): Promise<void> {
     // The digest is the share key: two sandboxes may overlay the same
     // snapshot only when the bytes under them are provably identical. An
@@ -1137,7 +1165,7 @@ export class DockerExecutor implements Executor {
       } satisfies HomeOverlayMarker),
     );
     this.log(
-      `overlay-prefilled ${sandboxId} /home/user from ${image} (${digest.slice(0, 12)}) in ${Math.round((Date.now() - started) / 1000)}s — copy-on-write, no per-sandbox copy`,
+      `overlay-prefilled ${label} /home/user from ${image} (${digest.slice(0, 12)}) in ${Date.now() - started}ms — copy-on-write, no per-sandbox copy`,
     );
   }
 
