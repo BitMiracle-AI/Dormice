@@ -477,14 +477,18 @@ describe.skipIf(skip)('the gateway in front of two daemons', () => {
       // Leave the fleet as found: the gate reads the nodes' readings, which
       // catch up with the destroys at their next check-in — the next test
       // must not inherit a closed gate.
-      await until(async () =>
-        (await listNodes()).every(
-          (n) =>
-            n.reading?.sandboxes.byState.active === baseline.get(n.id) &&
-            n.placedSinceCheckIn === 0,
-        )
-          ? true
-          : undefined,
+      await until(
+        async () =>
+          (await listNodes()).every(
+            (n) =>
+              n.reading?.sandboxes.byState.active === baseline.get(n.id) &&
+              n.placedSinceCheckIn === 0,
+          )
+            ? true
+            : undefined,
+        // CI runners schedule the nodes' 1s check-ins loosely; the default
+        // 10s deadline expires before a slow check-in lands the readings.
+        30_000,
       );
     }
   });
