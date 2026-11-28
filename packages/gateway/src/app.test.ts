@@ -1284,6 +1284,120 @@ describe('using, destroying, and the cache', () => {
     });
     expect(h.nodes[0]?.hits).toEqual([]);
   });
+
+  it('a scoped key destroys and nothing else — sandbox:recycle opens destroySandbox alone, null-scoped keys stay full-power (issue 10)', async () => {
+    const h = await gateway(['a']);
+    // The recycler credential, minted with its one scope (the #10 contract).
+    const minted = await rpc(h, '/createApiKey', {
+      name: 'recycler',
+      scopes: ['sandbox:recycle'],
+    });
+      expect(minted.status).toBe(200);
+      expect((minted.body as { apiKey: { scopes: string[] | null } }).apiKey.scopes).toEqual([
+        'sandbox:recycle',
+      ]);
+      const recycleToken = (minted.body as { token: string }).token;
+
+      // Its one verb: a destroy of a real sandbox succeeds.
+      await rpc(h, '/acquireSandbox', { name: 'recyclable' });
+      const gone = await rpc(
+        h,
+        '/destroySandbox',
+        { name: 'recyclable' },
+        recycleToken,
+      );
+      expect(gone.status).toBe(200);
+      expect(gone.body).toEqual({ destroyed: true });
+
+      // Every other route of the gate is closed to it — the whitelist is
+      // the whole of its power, not a single guarded door.
+      const acquire = await rpc(
+        h,
+        '/acquireSandbox',
+        { name: 'nope' },
+        recycleToken,
+      );
+      expect(acquire.status).toBe(403);
+      expect(message(acquire)).toContain('recycler');
+      expect(message(acquire)).toContain('sandbox:recycle');
+      expect((await rpc(h, '/getFleetMetrics', {}, recycleToken)).status).toBe(
+        403,
+      );
+
+      // A scope that names no route: destroy refused with the same 403.
+      const other = await rpc(h, '/createApiKey', {
+        name: 'other',
+        scopes: ['sandbox:different'],
+      });
+      const otherToken = (other.body as { token: string }).token;
+      expect(
+        (await rpc(h, '/destroySandbox', { name: 'x' }, otherToken)).status,
+      ).toBe(403);
+
+      // A key minted without scopes (and one minted with scopes:null
+      // explicitly) keeps the full-power semantics every earlier key had.
+      const plain = await rpc(h, '/createApiKey', { name: 'plain' });
+      expect(
+        (plain.body as { apiKey: { scopes: string[] | null } }).apiKey.scopes,
+      ).toBeNull();
+      const plainToken = (plain.body as { token: string }).token;
+      expect(
+        (await rpc(h, '/acquireSandbox', { name: 'still-full' }, plainToken))
+          .status,
+      ).toBe(200);
+      expect(
+        (
+          await rpc(h, '/destroySandbox', { name: 'still-full' }, plainToken)
+        ).body,
+      ).toEqual({ destroyed: true });
+      const explicit = await rpc(h, '/createApiKey', {
+        name: 'explicit-null',
+        scopes: null,
+      });
+      const explicitToken = (explicit.body as { token: string }).token;
+      expect(
+        (await rpc(h, '/acquireSandbox', { name: 'also-full' }, explicitToken))
+          .status,
+      ).toBe(200);
+
+      // Narrowing and widening through updateApiKey takes effect on the
+      // next call — the adjudication reads the ledger per request.
+      const plainId = (plain.body as { apiKey: { id: string } }).apiKey.id;
+      const narrowed = await rpc(h, '/updateApiKey', {
+        id: plainId,
+        scopes: ['sandbox:recycle'],
+      });
+      expect(
+        (narrowed.body as { apiKey: { scopes: string[] | null } }).apiKey
+          .scopes,
+      ).toEqual(['sandbox:recycle']);
+      expect(
+        (await rpc(h, '/acquireSandbox', { name: 'nope-2' }, plainToken))
+          .status,
+      ).toBe(403);
+      const restored = await rpc(h, '/updateApiKey', {
+        id: plainId,
+        scopes: null,
+      });
+      expect(
+        (restored.body as { apiKey: { scopes: string[] | null } }).apiKey
+          .scopes,
+      ).toBeNull();
+      expect(
+        (await rpc(h, '/acquireSandbox', { name: 'full-again' }, plainToken))
+          .status,
+      ).toBe(200);
+
+      // A malformed scope is refused at mint time, not discovered later.
+      expect(
+        (
+          await rpc(h, '/createApiKey', {
+            name: 'bad-scope',
+            scopes: ['Recycle'],
+          })
+        ).status,
+      ).toBe(400);
+  });
 });
 
 describe('the E2B faces', () => {

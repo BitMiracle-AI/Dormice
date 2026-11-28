@@ -18,7 +18,12 @@ import {
 import { type Logger, pino } from 'pino';
 import { z } from 'zod';
 import { type AskVerb, httpAsk } from './ask';
-import { requireAdminAuth, requireApiAuth, tokensEqual } from './auth';
+import {
+  requireAdminAuth,
+  requireApiAuth,
+  requireScopesGate,
+  tokensEqual,
+} from './auth';
 import { classify, isOriginForm, ORIGIN_FORM_REQUIRED } from './classify';
 import {
   type Config,
@@ -27,7 +32,11 @@ import {
   excludedNodeIds,
 } from './config';
 import { getConsoleAccount } from './db/account';
-import { isLiveApiKey, verifyApiKeyToken } from './db/api-keys';
+import {
+  isLiveApiKey,
+  verifyApiKeyCredentials,
+  verifyApiKeyToken,
+} from './db/api-keys';
 import type { Db } from './db/db';
 import { readSettings } from './db/settings';
 import { renderError } from './errors';
@@ -283,6 +292,24 @@ export function buildGatewayApp({
     (bare) => isLiveApiKey(db, bare),
     sessionSecret,
   );
+  // The one scope gate today, as the verb→scope map the gate adjudicates
+  // against (issue 10 — the recycler credential's single verb). A scoped
+  // key reaching any other route of this gate earns a 403: the whitelist
+  // is the whole of its power. Fleet tokens and console sessions pass
+  // untouched; a key with no scope list keeps the full-power semantics it
+  // was minted with.
+  const routeScopeOf = (pathname: string): string | null =>
+    pathname === '/destroySandbox' ? 'sandbox:recycle' : null;
+  const scopeGate = requireScopesGate(
+    (request) => {
+      const header = request.headers.authorization;
+      return header?.startsWith('Bearer ') ? header.slice(7) : null;
+    },
+    (bare) => tokensEqual(bare, token),
+    (bare) => verifyApiKeyCredentials(db, bare),
+    sessionSecret,
+    routeScopeOf,
+  );
 
   const knobs = placementKnobs(config);
   const askVerb = ask ?? httpAsk(token);
@@ -303,9 +330,11 @@ export function buildGatewayApp({
 
   // The sandbox gate: everything that addresses a sandbox — and the
   // fleet-wide observation (the merged lists), which every credential
-  // that may address a sandbox may read, as on a node.
+  // that may address a sandbox may read, as on a node. Two hooks: the
+  // door (apiAuth), then the scope gate for keys minted with a whitelist.
   app.register(async (api) => {
     api.addHook('onRequest', apiAuth);
+    api.addHook('onRequest', scopeGate);
     await api.register(envdTokenRoutes, { finder, token });
     await api.register(observeRoutes, { fleet, ask: askVerb });
     await api.register(fleetRoutes, { db, fleet });

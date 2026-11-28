@@ -35,6 +35,11 @@ function normalizeIso(value: string): string {
  * `e2b_[0-9a-f]+` client-side, so anything non-hex could never be used on
  * the X-API-KEY face at all.
  *
+ * `scopes`: null/undefined = full power (the pre-scoping semantics, the
+ * default for a plain rotation key); a list = whitelist (issue 10 — e.g.
+ * ["sandbox:recycle"] for the #10 recycler credential). Stored as its JSON
+ * text.
+ *
  * The caller (route) has already refused a duplicate active name with a
  * 409; the partial unique index backstops that check as a schema fact.
  */
@@ -42,6 +47,7 @@ export function createApiKey(
   db: Db,
   name: string,
   expiresAt: string | undefined,
+  scopes?: string[] | null,
 ): { row: ApiKeyRow; token: string } {
   const token = randomBytes(32).toString('hex');
   const row: ApiKeyRow = {
@@ -54,6 +60,7 @@ export function createApiKey(
     expiresAt: expiresAt ? normalizeIso(expiresAt) : null,
     disabledAt: null,
     revokedAt: null,
+    scopes: scopes === undefined ? null : JSON.stringify(scopes),
   };
   db.insert(apiKeys).values(row).run();
   return { row, token };
@@ -118,7 +125,12 @@ export function revokeApiKey(db: Db, id: string): boolean {
 export function updateApiKey(
   db: Db,
   row: ApiKeyRow,
-  patch: { name?: string; expiresAt?: string | null; disabled?: boolean },
+  patch: {
+    name?: string;
+    expiresAt?: string | null;
+    disabled?: boolean;
+    scopes?: string[] | null;
+  },
 ): ApiKeyRow {
   const changes: Partial<ApiKeyRow> = {};
   if (patch.name !== undefined && patch.name !== row.name) {
@@ -135,6 +147,15 @@ export function updateApiKey(
     changes.disabledAt = new Date().toISOString();
   } else if (patch.disabled === false && row.disabledAt !== null) {
     changes.disabledAt = null;
+  }
+  if (patch.scopes !== undefined) {
+    // null and [] differ by design: null restores full power, [] is the
+    // honest "opens nothing" — so identity is on the exact patch value.
+    const next =
+      patch.scopes === null ? null : JSON.stringify(patch.scopes);
+    if (next !== row.scopes) {
+      changes.scopes = next;
+    }
   }
 
   if (Object.keys(changes).length === 0) {
@@ -155,9 +176,19 @@ export function updateApiKey(
 export function findLiveApiKeyByHash(
   db: Db,
   hash: string,
-): { id: string; lastUsedAt: string | null } | undefined {
+): {
+  id: string;
+  name: string;
+  lastUsedAt: string | null;
+  scopes: string | null;
+} | undefined {
   return db
-    .select({ id: apiKeys.id, lastUsedAt: apiKeys.lastUsedAt })
+    .select({
+      id: apiKeys.id,
+      name: apiKeys.name,
+      lastUsedAt: apiKeys.lastUsedAt,
+      scopes: apiKeys.scopes,
+    })
     .from(apiKeys)
     .where(
       and(
@@ -173,24 +204,17 @@ export function findLiveApiKeyByHash(
     .get();
 }
 
-/** findLiveApiKeyByHash for callers holding the bare token — hashing stays in this module. */
-export function isLiveApiKey(db: Db, bareToken: string): boolean {
-  return findLiveApiKeyByHash(db, hashApiKeyToken(bareToken)) !== undefined;
-}
-
 /**
- * The ledger leg of credential verification: does this bare token match a
- * live key? An indexed exact-match lookup on sha256(token) — not a
- * timing-safe scan, deliberately: the comparison can at worst leak bytes of
- * sha256(key), which preimage resistance makes worthless to an attacker
- * (the argument GitHub token storage rests on).
- *
- * A hit answers the key's id and stamps lastUsedAt — only a hit:
- * verification is the one moment a credential was actually honored. Throttled to LAST_USED_GRANULARITY_MS so a polling client does
- * not write the ledger per request. ISO strings compare lexicographically
- * as timestamps, so the cutoff is a plain string <.
+ * The credential leg of verification with the key's scope list attached —
+ * what the scope-adjudicating hooks (auth.ts) need beyond bare liveness.
+ * scopes comes back parsed: null = full power, a list = whitelist. The
+ * lastUsedAt stamping is the same single moment of honored use
+ * verifyApiKeyToken performs; both rest on this one body.
  */
-export function verifyApiKeyToken(db: Db, bareToken: string): string | null {
+export function verifyApiKeyCredentials(
+  db: Db,
+  bareToken: string,
+): { id: string; name: string; scopes: string[] | null } | null {
   const row = findLiveApiKeyByHash(db, hashApiKeyToken(bareToken));
   if (!row) {
     return null;
@@ -206,5 +230,28 @@ export function verifyApiKeyToken(db: Db, bareToken: string): string | null {
       ),
     )
     .run();
-  return row.id;
+  return {
+    id: row.id,
+    name: row.name,
+    scopes: row.scopes === null ? null : (JSON.parse(row.scopes) as string[]),
+  };
+}
+
+/** verifyApiKeyCredentials for callers that only need liveness — the id. */
+export function verifyApiKeyToken(db: Db, bareToken: string): string | null {
+  return verifyApiKeyCredentials(db, bareToken)?.id ?? null;
+}
+
+/**
+ * The ledger leg of credential verification: does this bare token match a
+ * live key? An indexed exact-match lookup on sha256(token) — not a
+ * timing-safe scan, deliberately: the comparison can at worst leak bytes of
+ * sha256(key), which preimage resistance makes worthless to an attacker
+ * (the argument GitHub token storage rests on).
+ *
+ * A hit answers the key's id and stamps lastUsedAt — only a hit:
+ * verification is the one moment a credential was actually honored.
+ */
+export function isLiveApiKey(db: Db, bareToken: string): boolean {
+  return findLiveApiKeyByHash(db, hashApiKeyToken(bareToken)) !== undefined;
 }

@@ -15,14 +15,45 @@ import { z } from 'zod';
  * a self-replication ladder — one leaked credential minting itself an
  * unrevoked successor and revoking every legitimate peer. Rotating
  * credentials is an administrator's act, so it takes an administrator's
- * credential. There is no other per-key authorization scoping — that would
- * be a multi-tenant model, and Dormice is single-operator.
+ * credential.
+ *
+ * Scoping (issue 10, revising the earlier "no per-key scoping" doctrine):
+ * a key may carry an explicit scope list (e.g. ["sandbox:recycle"]) and
+ * then opens only the verbs its scopes name — the minimum a machine
+ * credential needs, minted for one outside job (an external recycler
+ * calling destroySandbox, keke-fig per the #10 contract). A key with no
+ * scope list (null) keeps the original full-power semantics — every key
+ * minted before scoping existed stays exactly as powerful as it was, and
+ * the single-operator model stays the default: scoping is opt-in per key,
+ * not a tenant model. The env token is the bootstrap credential and is
+ * never scoped.
  *
  * The key material is 64 hex chars, no brand prefix: the official Python
  * E2B SDK validates `e2b_[0-9a-f]+` client-side, so anything non-hex could
  * never be used on the E2B face at all.
  */
 export const apiKeyNameSchema = z.string().trim().min(1).max(64);
+
+/**
+ * One entry of a key's scope list: `<resource>:<action>`, lowercase. The
+ * first scope ever needed is sandbox:recycle (destroySandbox — the #10
+ * contract's recycler credential); new resources add new words here.
+ */
+export const apiKeyScopeSchema = z
+  .string()
+  .regex(
+    /^[a-z][a-z0-9]*:[a-z][a-z0-9-]*$/,
+    'a scope names "<resource>:<action>" in lowercase, e.g. "sandbox:recycle"',
+  );
+
+/**
+ * Null = full power (the pre-scoping semantics, unchanged for every key
+ * minted before the column existed). A present list is the whitelist: the
+ * key opens only verbs that name one of its scopes — an empty list is the
+ * honest "opens nothing" (disable is its reversible cousin; this is the
+ * shape of the least power a key can hold while staying enabled).
+ */
+export const apiKeyScopesSchema = z.array(apiKeyScopeSchema).nullable();
 
 export const apiKeySchema = z.object({
   /**
@@ -55,6 +86,11 @@ export const apiKeySchema = z.object({
   disabledAt: z.iso.datetime().nullable(),
   /** Null = active. Revoked rows stay listed — they are the rotation history. */
   revokedAt: z.iso.datetime().nullable(),
+  /**
+   * Null = full power (pre-scoping semantics). A list = whitelist: the key
+   * opens only verbs its scopes name (see apiKeyScopesSchema).
+   */
+  scopes: apiKeyScopesSchema,
 });
 
 export type ApiKey = z.infer<typeof apiKeySchema>;
@@ -92,6 +128,12 @@ export const createApiKeyRequestSchema = z.object({
   name: apiKeyNameSchema,
   /** Omitted = never expires. */
   expiresAt: z.iso.datetime().optional(),
+  /**
+   * Omitted/null = full power (pre-scoping semantics, the default for a
+   * plain rotation key). A list = whitelist, e.g. ["sandbox:recycle"] for
+   * the #10 recycler credential.
+   */
+  scopes: apiKeyScopesSchema.optional(),
 });
 
 export type CreateApiKeyRequest = z.infer<typeof createApiKeyRequestSchema>;
@@ -125,6 +167,8 @@ export const updateApiKeyRequestSchema = z.object({
   name: apiKeyNameSchema.optional(),
   expiresAt: z.iso.datetime().nullable().optional(),
   disabled: z.boolean().optional(),
+  /** null = back to full power; a list = replace the whitelist in place. */
+  scopes: apiKeyScopesSchema.optional(),
 });
 
 export type UpdateApiKeyRequest = z.infer<typeof updateApiKeyRequestSchema>;

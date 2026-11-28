@@ -36,6 +36,7 @@ function view(row: ApiKeyRow): ApiKey {
     expiresAt: row.expiresAt,
     disabledAt: row.disabledAt,
     revokedAt: row.revokedAt,
+    scopes: row.scopes === null ? null : (JSON.parse(row.scopes) as string[]),
   };
 }
 
@@ -62,7 +63,7 @@ export const apiKeyRoutes: FastifyPluginAsyncZod<ApiKeyRoutesOptions> = async (
       },
     },
     async (request) => {
-      const { name, expiresAt } = request.body;
+      const { name, expiresAt, scopes } = request.body;
       // Two live credentials answering to one name is a rotation mistake,
       // not a goal — refused by name, like removeTemplate's 409. The
       // partial unique index backstops this check as a schema fact; no
@@ -73,7 +74,7 @@ export const apiKeyRoutes: FastifyPluginAsyncZod<ApiKeyRoutesOptions> = async (
           `an active API key named '${name}' already exists — revoke it first or pick another name`,
         );
       }
-      const { row, token } = createApiKey(db, name, expiresAt);
+      const { row, token } = createApiKey(db, name, expiresAt, scopes ?? null);
       // The token itself never reaches the log.
       request.log.info(
         { apiKey: row.id, name, prefix: row.prefix, expiresAt: row.expiresAt },
