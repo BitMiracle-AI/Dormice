@@ -1,0 +1,103 @@
+# Dormice CI —— 验证与部署（设计、变量清单与迁移记录见 deploy/CI.md）
+#
+# 形态：实例共享 docker runner。validate 跑任意 docker/linux/amd64 runner；
+# deploy 固定 r730a02 标签 runner（部署机本体，对双目标 tailscale 连通性最确定）。
+# env 配置一律收 GitLab CI variables（file 型、protected），部署时渲染写入目标机；
+# 宿主机手改 /etc/dormice/* 会被下次部署覆盖——改 env 请走 CI variables。
+# 「合并 ≠ 上线」纪律由 deploy 的手动闸门保留；要转全自动，删掉 when: manual 一行。
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+stages:
+  - validate
+  - deploy
+
+# ---------- validate：全量门禁（typecheck + build + test） ----------
+validate:
+  stage: validate
+  image: node:24-bookworm
+  # 首跑诊断（2026-11-28）：夜窗 mirror 全链超时回退 Docker Hub 直连被黑洞，拉镜像挂死
+  # 90min+；已手动补拉镜像落 r730a02 宿主本地（8 runner 共享同 daemon，pull policy
+  # if-not-present 直接复用）。收敛 r730a02 标签保证确定性（该宿主 daemon 挂
+  # daocloud/1ms/1panel 三源 mirror）。
+  tags: [r730a02]
+  cache:
+    key:
+      files:
+        - pnpm-lock.yaml
+    paths:
+      - .pnpm-store/
+    # keke 侧合并共识条件 a（2026-11-28）：r730a02 是共享 runner 宿主机且根盘有
+    # 撑盘前科，缓存必须限期，防旧归档在宿主囤积
+    expire_in: 7 days
+  before_script:
+    - corepack enable
+    - corepack prepare pnpm@10.30.2 --activate
+    - pnpm config set store-dir .pnpm-store/
+  script:
+    - pnpm install --frozen-lockfile
+    # typecheck 依赖 @dormice/shared 的 dist 类型产物（exports 指向 dist/index.d.ts），
+    # 必须先 build 再 typecheck，否则 server 侧全量 TS2307 级联失败
+    - pnpm -r build
+    - pnpm -r typecheck
+    - pnpm -r test
+
+# ---------- deploy：目标机窗同构部署（手动闸门） ----------
+# r730a02 = gateway + node；cw = node（gateway.env 在 cw 属 11-06 迁移遗留，不触碰）。
+# 部署动作与人工窗（2026-11-19 r730a02 部署窗）同构：fetch→checkout→install→build→
+# env 原子替换→gateway 先于 node 重启→存活检查。脚本：deploy/ci/deploy-target.sh。
+
+.ssh_setup: &ssh_setup
+  before_script:
+    - install -m 600 "$DORMICE_DEPLOY_SSH_KEY" /tmp/deploy_key
+    - install -m 644 "$DORMICE_DEPLOY_KNOWN_HOSTS" /tmp/known_hosts
+    - eval "$(ssh-agent -s)"
+    - ssh-add /tmp/deploy_key
+
+deploy-r730a02:
+  stage: deploy
+  image: node:24-bookworm
+  tags: [r730a02]
+  needs: [validate]
+  environment:
+    name: production-r730a02
+  <<: *ssh_setup
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+  script:
+    # 统一走 wuzhiguo + NOPASSWD sudo（cw sshd 禁 root 登录，sshd 策略不动）
+    - mkdir -p /tmp/ci-env
+    - cp "$R730A02_NODE_ENV" /tmp/ci-env/node.env
+    - cp "$R730A02_GATEWAY_ENV" /tmp/ci-env/gateway.env
+    - scp -i /tmp/deploy_key -o UserKnownHostsFile=/tmp/known_hosts -o StrictHostKeyChecking=yes
+      /tmp/ci-env/node.env /tmp/ci-env/gateway.env deploy/ci/deploy-target.sh wuzhiguo@100.64.0.45:/tmp/
+    - ssh -i /tmp/deploy_key -o UserKnownHostsFile=/tmp/known_hosts -o StrictHostKeyChecking=yes
+      wuzhiguo@100.64.0.45 "sudo bash /tmp/deploy-target.sh $CI_COMMIT_SHA gateway,node"
+  after_script:
+    - rm -f /tmp/deploy_key /tmp/known_hosts
+
+deploy-cw:
+  stage: deploy
+  image: node:24-bookworm
+  tags: [r730a02]
+  needs: [validate]
+  environment:
+    name: production-cw
+  <<: *ssh_setup
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+  script:
+    # cw sshd 在 222 端口（scp 用 -P、ssh 用 -p；known_hosts 为 [host]:222 形式）
+    - mkdir -p /tmp/ci-env
+    - cp "$CW_NODE_ENV" /tmp/ci-env/node.env
+    - scp -P 222 -i /tmp/deploy_key -o UserKnownHostsFile=/tmp/known_hosts -o StrictHostKeyChecking=yes
+      /tmp/ci-env/node.env deploy/ci/deploy-target.sh wuzhiguo@100.64.0.2:/tmp/
+    - ssh -p 222 -i /tmp/deploy_key -o UserKnownHostsFile=/tmp/known_hosts -o StrictHostKeyChecking=yes
+      wuzhiguo@100.64.0.2 "sudo bash /tmp/deploy-target.sh $CI_COMMIT_SHA node"
+  after_script:
+    - rm -f /tmp/deploy_key /tmp/known_hosts
