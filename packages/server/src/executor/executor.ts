@@ -305,6 +305,14 @@ export interface CreateOptions extends ShellOptions {
    * is never touched.
    */
   prefillHome?: boolean;
+  /**
+   * Who this birth answers, for the create-phase log lines: the ledger
+   * name and the acquire request's id. The executor otherwise knows only
+   * the generated id, which a log journal cannot read back to a request —
+   * with it, every phase line (image, prefill, launch) correlates to the
+   * route's own lines. Observability only: no executor behavior reads it.
+   */
+  origin?: { name: string; reqId: string };
 }
 
 /**

@@ -240,6 +240,13 @@ describe('overlay home prefill (fork#211 方案②)', () => {
     expect(chownCalls).toContain(path.join(mnt, 'upper'));
     // The extraction went into the snapshot, never into the disk.
     expect(oneCall('tar').args).not.toContain(mnt);
+    // Dormice#4: the journal reads the seed — the start marker rides ahead
+    // of the flavor branches, and the overlay's own line is ms-grained
+    // under the caller's label.
+    expect(logs.join('\n')).toMatch(/prefill started for sb1 from tpl:1/);
+    expect(logs.join('\n')).toMatch(
+      /overlay-prefilled sb1 \/home\/user from tpl:1 \([0-9a-f]{12}\) in \d+ms — copy-on-write/,
+    );
   });
 
   it('a second birth of the same image shares the snapshot: no second donor', async () => {
