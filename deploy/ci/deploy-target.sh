@@ -40,7 +40,10 @@ for f in node gateway; do
     install -m 600 "$src" "$dst"
     echo "[ci-deploy] env 就位: $dst（旧档 $dst.bak-$TS-pre-ci）"
   else
-    echo "[ci-deploy] ⚠️ 无 $src，保留现有 $dst"
+    # 硬失败：CI 承诺上传两个 env（角色在列而文件缺失 = 管道 bug），静默保留旧
+    # env 会把变量改动（如 overlay 开关）无声吞掉——!29 前车之鉴
+    echo "[ci-deploy] ❌ 缺 $src（角色 $f 在列）：env 注入链断，拒绝部署"
+    exit 1
   fi
 done
 
