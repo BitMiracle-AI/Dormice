@@ -28,6 +28,27 @@
 - wheels 三件丢失时的抢救路径：从旧镜像层 `docker cp` 捞回（历史实证可行），
   或干净容器内 `pip wheel` 预 build。
 
+## keke-design-subset（keke#617，2026-11-29 增补）
+
+与 `wheels/` 三件同类的**构建前取回**资产，但来源是 CI artifact 而非手工下载，
+不入 git：keke CI job `design-assets:snapshot`（keke 仓 !1266，方案 !1265 §4.3）
+产出 artifact `keke-design-subset.tar.gz`（expire 30 天，web 手动管道为刷新主
+路径）。解包落位 `dormice-sci-desktop/keke-design-subset/`，构建时 COPY 进镜像
+`/opt/keke-design/`（只读参考库，系统路径——勿放 /home/user，bind mount 会盖掉）。
+
+- **来源与钉版**：keke-science 私有仓 `wuzhiguo/keke-design`，钉版提交
+  `6f6195fdf73ef69f0036383c798f421a58339e62`。单一钉版源 = keke 仓
+  `deploy/skill-marketplaces/keke-design/SOURCE.json`，HEAD≠PIN 即上游漂移。
+- **内容**：白名单 32 文件（保留上游原生目录层级，含 `packages/tokens/`）+
+  `MANIFEST.sha256` + `SOURCE.md`，共 34 文件，体积预算 [1KiB, 512KiB)。
+- **核对口径**：构建窗解包后 `sha256sum -c MANIFEST.sha256` 必须全绿 + 文件数
+  断言 34。`SKILL.md` **有意不在镜像子集**——走技能通道防双技能源，两通道
+  同仓同钉版即同源证据。
+- **token 卫生**：纯 .md/.css/.json/.svg 文本、无任何凭据形态；快照断供时用
+  上一版快照兜底（方案 §5），不阻塞构建。
+- **烘焙纪律**：独立日期 tag 烘焙不碰现役 tag（dormice 铁律 3，keke#280 暂停令
+  已随 #477 关单解除）。
+
 ## 交付铁律
 
 镜像 build 启动即锁 context，构建数小时中改 repo 不进镜像——交付前
