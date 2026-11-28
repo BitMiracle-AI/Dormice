@@ -494,17 +494,24 @@ describe.skipIf(skip)('the gateway in front of two daemons', () => {
   }, 30_000);
 
   it('getFleetMetrics sums both nodes from their check-ins without asking them; getFleetStateHistory grows a point per sampler tick with a peak', async () => {
-    const metrics = await viaGateway().getFleetMetrics();
-    expect(metrics.nodes).toEqual({ total: 2, reachable: 2, reported: 2 });
+    // The gateway answers from its nodes' last check-in readings and never
+    // asks them (design record #24): the aggregate legitimately lags a live
+    // direct read by up to one check-in period — right after the preceding
+    // test's destroys, the nodes' own counts have moved while the gateway's
+    // cache has not. Converge instead of racing the tick (issue 8).
     const own = await Promise.all(
       nodes().map((n) => direct(n.id).getHostMetrics()),
     );
-    expect(metrics.sandboxes.total).toBe(
-      own.reduce((sum, m) => sum + m.sandboxes.total, 0),
-    );
-    expect(metrics.sandboxDisks.count).toBe(
-      own.reduce((sum, m) => sum + m.sandboxDisks.count, 0),
-    );
+    const liveSandboxes = own.reduce((sum, m) => sum + m.sandboxes.total, 0);
+    const liveDisks = own.reduce((sum, m) => sum + m.sandboxDisks.count, 0);
+    const metrics = await until(async () => {
+      const cached = await viaGateway().getFleetMetrics();
+      return cached.sandboxes.total === liveSandboxes &&
+        cached.sandboxDisks.count === liveDisks
+        ? cached
+        : undefined;
+    }, 3_000);
+    expect(metrics.nodes).toEqual({ total: 2, reachable: 2, reported: 2 });
     // The gateway samples every second in the exam: a couple of ticks
     // bring points and a peak.
     // Over the last ten seconds, not the default day: what is asserted of
