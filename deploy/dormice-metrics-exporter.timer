@@ -1,0 +1,17 @@
+# Fires dormice-metrics-exporter.service every 30 seconds. The export is
+# a cheap read of what the gateway already holds (no node fan-out), and
+# the obs stack scrapes the rendered file at its own cadence, so the two
+# intervals stay independent — the file is a snapshot, not a stream.
+[Unit]
+Description=Run dormice-metrics-exporter periodically
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=30s
+AccuracySec=5s
+# A tick missed while the machine was off needs no catching up: the next
+# tick's scrape is exactly as good as the skipped one's would have been.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

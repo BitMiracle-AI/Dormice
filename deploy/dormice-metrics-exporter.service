@@ -1,0 +1,42 @@
+# Dormice metrics exporter: a one-shot, read-only poll of the gateway's
+# JSON observation verbs (getFleetMetrics, listNodes, getHostMetrics per
+# reachable node) that renders the answer as Prometheus exposition text —
+# the bridge that lets the shared obs stack (obs.tun, vmagent) scrape the
+# fleet figures the gateway serves only as JSON. Fired by
+# dormice-metrics-exporter.timer; never a daemon, never a node fan-out
+# beyond what listNodes marks reachable.
+#
+# Installed by hand beside the gateway (a fleet's exporter rides its
+# gateway machine; deploy/install.sh does not know this unit yet):
+#   scp deploy/dormice-metrics-exporter.{service,timer} root@<gw>:/etc/systemd/system/
+#   ssh root@<gw> 'systemctl daemon-reload && systemctl enable --now dormice-metrics-exporter.timer'
+#
+# Configuration rides the gateway's own env file: DORMICE_API_TOKEN and
+# DORMICE_GATEWAY_PORT come from /etc/dormice/gateway.env, so a token
+# rotation needs no exporter-side edit (DORMICE_GATEWAY_URL is only set
+# when the gateway does not live on loopback). The exposition lands in
+# the StateDirectory below; the obs side reads it from there. Exporter
+# knobs (rarely needed): DORMICE_EXPORTER_OUTPUT_FILE, and
+# DORMICE_EXPORTER_TIMEOUT_SECONDS for the per-ask timeout.
+[Unit]
+Description=Dormice metrics exporter (gateway JSON to Prometheus exposition)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/node /opt/dormice/packages/exporter/dist/main.js
+EnvironmentFile=/etc/dormice/gateway.env
+Environment=DORMICE_EXPORTER_OUTPUT_FILE=/var/lib/dormice-metrics/metrics.prom
+StateDirectory=dormice-metrics
+# The exporter holds no state and mutates nothing — it is the read-only
+# side of an already-authenticated read — so it runs as nobody but keeps
+# a normal process hygiene anyway.
+DynamicUser=yes
+NoNewPrivileges=yes
+# A failed run costs nothing but its own metrics; the timer's next tick
+# is the retry, so no Restart here (a oneshot with Restart fights the
+# timer — the timer owns the cadence).
+
+[Install]
+WantedBy=multi-user.target
