@@ -36,8 +36,10 @@ validate:
     - pnpm config set store-dir .pnpm-store/
   script:
     - pnpm install --frozen-lockfile
-    - pnpm -r typecheck
+    # typecheck 依赖 @dormice/shared 的 dist 类型产物（exports 指向 dist/index.d.ts），
+    # 必须先 build 再 typecheck，否则 server 侧全量 TS2307 级联失败
     - pnpm -r build
+    - pnpm -r typecheck
     - pnpm -r test
 
 # ---------- deploy：目标机窗同构部署（手动闸门） ----------
