@@ -6,3 +6,5 @@
 *.whl
 wheels/*
 !wheels/.gitkeep
+# keke-design 设计资产子集（keke#617）—— CI artifact 预取落地，核对口径见 VENDOR.md「keke-design-subset」节
+keke-design-subset/

@@ -183,6 +183,12 @@ RUN sh /usr/local/bin/apt-install.sh \
       texlive-xetex texlive-lang-chinese latexmk \
  && rm -rf /var/lib/apt/lists/*
 
+# keke-design 设计规范参考库(keke#617)。keke-design-subset/ 由预取步骤按 VENDOR.md
+# 「keke-design-subset」节产出(固定提交号 + MANIFEST.sha256 核对),**不入 git**。
+# 只读参考库放 /opt/keke-design 系统路径;不要放进 /home/user——运行时 bind mount 会
+# 盖掉构建产物(2026-11-02 四轮沙箱实证,见本文件上方既有注释)。
+COPY keke-design-subset/ /opt/keke-design/
+
 USER user
 WORKDIR /home/user
 CMD ["/bin/bash"]
