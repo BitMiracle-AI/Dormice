@@ -28,9 +28,10 @@
 
 ## 部署通知（飞书卡片）
 
-- deploy job 的 `after_script` 调 `deploy/ci/notify-feishu.sh`，按 `CI_JOB_STATUS` 发绿/红/黄三色终态卡（成功含回滚指针提示，失败含 env 备份位置）。形态为 **after_script 而非独立 notify job**——独立 job 需要 `needs` 与 manual 闸 deploy 锁步，manual 未点击时悬空 needs 会打死 pipeline 创建（keke-science 线实证坑）；after_script 天然三终态覆盖、manual 未点击不发卡。
-- 通知永不影响部署结论：脚本恒 `exit 0`；`FEISHU_WEBHOOK` 未配置静默跳过；发送失败仅打日志。
-- 卡片字段：仓库/分支/Commit（短 sha 链接）/标题/操作人（GITLAB_USER_NAME）/触发来源 + 「查看部署日志」按钮（`CI_JOB_URL`）。JSON 由 node 构建（runner 镜像 node:24-bookworm 无 jq），env 注入杜绝 shell 拼接注入。
+- 独立 notify job 成对（`notify-deploy-success` / `notify-deploy-failure`，on_success/on_failure），`needs` 指向 deploy、rules 与 deploy 严格锁步——needs 的 job 不创建时悬空会打死整条 pipeline 创建（keke-science 线实证头号坑）。manual 闸未点击不发卡；点击后 success/failed 各发对应卡（canceled 不发，与 keke 线一致）。
+- 通知永不连累 pipeline：`allow_failure: true` + `interruptible: false`；`FEISHU_WEBHOOK` 未配置时 before_script 守卫静默跳过。
+- 卡片六字段：仓库/分支/Commit（短 sha 链接）/标题/操作人（GITLAB_USER_NAME）/触发来源 + 「查看部署日志」按钮（CI_JOB_URL）。JSON 由 `jq -n --arg` 构建（keke 线同款 docker-tools 镜像，宿主 daemon 已缓存，引号/换行转义天然安全）。
+- `FEISHU_WEBHOOK` 开 protected 是安全的：deploy 与 notify job 仅在默认分支（protected）创建，无「非 protected 分支变量缺失致通知无声消失」风险。
 
 **env 纪律变化**：改 env 一律走 CI variables（GitLab Settings → CI/CD → Variables，或 `glab api projects/74/variables/<KEY> -X PUT -f value=...`），下一次 deploy 自动生效；宿主机手改会被下次部署覆盖。env 文件内 `DORMICE_API_TOKEN` 轮换须两处同批（`R730A02_NODE_ENV`/`R730A02_GATEWAY_ENV`，两文件必须一致，消费方 clawsgo/openma 侧另行同步）。
 
