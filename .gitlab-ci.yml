@@ -55,10 +55,12 @@ validate:
 
 .ssh_setup: &ssh_setup
   before_script:
-    - install -m 600 "$DORMICE_DEPLOY_SSH_KEY" /tmp/deploy_key
-    - install -m 644 "$DORMICE_DEPLOY_KNOWN_HOSTS" /tmp/known_hosts
-    - eval "$(ssh-agent -s)"
-    - ssh-add /tmp/deploy_key
+    # 密钥/钉扎走 base64 单行传输（B64 变量 = 原文 base64 -w0），job 内解码落盘——
+    # 规避 file 变量渲染畸变 × libcrypto 严格解析的首点实证失败（job 153297
+    # "error in libcrypto"；同内容本机 ssh-keygen/ssh-add 均 OK）。agent/ssh-add 删除：
+    # scp/ssh 一律 -i，agent 纯冗余。
+    - echo "$DORMICE_DEPLOY_SSH_KEY_B64" | base64 -d > /tmp/deploy_key && chmod 600 /tmp/deploy_key
+    - echo "$DORMICE_DEPLOY_KNOWN_HOSTS_B64" | base64 -d > /tmp/known_hosts && chmod 644 /tmp/known_hosts
 
 deploy-r730a02:
   stage: deploy
