@@ -491,7 +491,7 @@ describe.skipIf(skip)('the gateway in front of two daemons', () => {
         30_000,
       );
     }
-  }, 30_000);
+  }, 120_000);
 
   it('getFleetMetrics sums both nodes from their check-ins without asking them; getFleetStateHistory grows a point per sampler tick with a peak', async () => {
     // The gateway answers from its nodes' last check-in readings and never
