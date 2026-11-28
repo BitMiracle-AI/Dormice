@@ -41,6 +41,8 @@
 | done | verifier（唯一） | 验收通过，原子调用同时挂 done+关单 |
 
 - Git 合并权：supervisor（owner 授权或无人值守段与 keke-science 协商一致后执行）；拒收条件：冲突、偏离基准分支 main、issue 无验收记录关联
+- **合并硬门（2026-11-28 keke 线裁定②，约束全员含 supervisor）**：head pipeline 必须 validate 绿；**红管线下任何合并需 owner 或 keke 线 supervisor 双确认**——角色限制挡不住误判，此门为主防线（首例事故=巡检会话红头合并 !19+实例故障误判归因）
+- 合并执行权：仅主控会话（巡检/worker/verifier 一律不得执行 merge，条件齐备时留言挂账）
 - 验收不通过不重开原单：建修复新单进 backlog，原单留档
 - glab 写权形态：本机 `issue update --add-label/--remove-label` 静默失败，一律 `glab api -X PUT -f add_labels/-f remove_labels` + 回读断言（教训 [26]）
 
