@@ -30,9 +30,9 @@ validate:
         - pnpm-lock.yaml
     paths:
       - .pnpm-store/
-    # keke 侧合并共识条件 a（2026-11-28）：r730a02 是共享 runner 宿主机且根盘有
-    # 撑盘前科，缓存必须限期，防旧归档在宿主囤积
-    expire_in: 7 days
+    # 勿加 cache:expire_in——本实例 GitLab 19.5.5 不认该键（cache:expire_in 为新版
+    # 特性），非法键会让 workflow:rules 评估失败，pipeline 全部零 job 瞬时 failed
+    # （2026-11-28 实证）。a02 磁盘保护依赖实例默认 cache 清理 + 宿主管家线周期巡检。
   before_script:
     - corepack enable
     - corepack prepare pnpm@10.30.2 --activate
