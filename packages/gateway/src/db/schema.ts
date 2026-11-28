@@ -203,6 +203,15 @@ export const apiKeys = sqliteTable(
     disabledAt: text('disabled_at'),
     /** Null = active. Set once by revokeApiKey; never cleared. */
     revokedAt: text('revoked_at'),
+    /**
+     * JSON array of "<resource>:<action>" strings, or null = full power
+     * (the pre-scoping semantics every earlier key keeps). A present list
+     * is a whitelist: the key opens only verbs that name one of its scopes
+     * (sandbox:recycle → destroySandbox, the #10 recycler contract).
+     * Stored as JSON text — reads parse it per verification; there is no
+     * query that filters by scope, so a column beats a join table.
+     */
+    scopes: text('scopes'),
   },
   (table) => [
     uniqueIndex('api_keys_active_name_idx')
