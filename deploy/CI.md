@@ -24,6 +24,14 @@
 | `DORMICE_DEPLOY_KNOWN_HOSTS` | 两台目标机的 host key 钉扎（ed25519） | job 内 known_hosts（StrictHostKeyChecking=yes） |
 | `R730A02_NODE_ENV` | r730a02 `/etc/dormice/env` 全文 | r730a02 `/etc/dormice/env`（600） |
 | `R730A02_GATEWAY_ENV` | r730a02 `/etc/dormice/gateway.env` 全文 | r730a02 `/etc/dormice/gateway.env`（600） |
+| `FEISHU_WEBHOOK` | 飞书群机器人 webhook（部署终态卡片） | deploy job after_script → `notify-feishu.sh` |
+
+## 部署通知（飞书卡片）
+
+- 独立 notify job 成对（`notify-deploy-success` / `notify-deploy-failure`，on_success/on_failure），`needs` 指向 deploy、rules 与 deploy 严格锁步——needs 的 job 不创建时悬空会打死整条 pipeline 创建（keke-science 线实证头号坑）。manual 闸未点击不发卡；点击后 success/failed 各发对应卡（canceled 不发，与 keke 线一致）。
+- 通知永不连累 pipeline：`allow_failure: true` + `interruptible: false`；`FEISHU_WEBHOOK` 未配置时 before_script 守卫静默跳过。
+- 卡片六字段：仓库/分支/Commit（短 sha 链接）/标题/操作人（GITLAB_USER_NAME）/触发来源 + 「查看部署日志」按钮（CI_JOB_URL）。JSON 由 `jq -n --arg` 构建（keke 线同款 docker-tools 镜像，宿主 daemon 已缓存，引号/换行转义天然安全）。
+- `FEISHU_WEBHOOK` 开 protected 是安全的：deploy 与 notify job 仅在默认分支（protected）创建，无「非 protected 分支变量缺失致通知无声消失」风险。
 
 **env 纪律变化**：改 env 一律走 CI variables（GitLab Settings → CI/CD → Variables，或 `glab api projects/74/variables/<KEY> -X PUT -f value=...`），下一次 deploy 自动生效；宿主机手改会被下次部署覆盖。env 文件内 `DORMICE_API_TOKEN` 轮换须两处同批（`R730A02_NODE_ENV`/`R730A02_GATEWAY_ENV`，两文件必须一致，消费方 clawsgo/openma 侧另行同步）。
 

@@ -14,6 +14,7 @@ workflow:
 stages:
   - validate
   - deploy
+  - notify
 
 # ---------- validate：全量门禁（typecheck + build + test） ----------
 validate:
@@ -81,3 +82,83 @@ deploy-r730a02:
       wuzhiguo@100.64.0.45 "sudo bash /tmp/deploy-target.sh $CI_COMMIT_SHA gateway,node"
   after_script:
     - rm -f /tmp/deploy_key /tmp/known_hosts
+
+# ---------- notify：飞书部署终态卡片（keke-science 线 .feishu_notify 同构，owner 2026-11-28 指令） ----------
+# 独立 notify job 成对（on_success/on_failure），needs 指向 deploy，rules 与 deploy 严格锁步——
+# needs 的 job 不创建时悬空会打死整条 pipeline 创建（keke 线实证头号坑）。manual 闸未点击
+# → deploy 不跑 → 两卡都不发；点击后 success/failed 各发对应卡。allow_failure：通知永不
+# 连累 pipeline。镜像与 keke 线同款（jq 构建卡片 JSON，宿主 daemon 已缓存）；
+# FEISHU_WEBHOOK 为 CI variables protected+masked——deploy/notify 仅在默认分支跑，可见性成立。
+
+.feishu_notify: &feishu_notify
+  stage: notify
+  image: zot.tun.fanmikeji.cn/ci/docker-tools:24-bash
+  tags: [r730a02]
+  needs: [deploy-r730a02]
+  interruptible: false
+  allow_failure: true
+  before_script:
+    - '[ -n "$FEISHU_WEBHOOK" ] || { echo "feishu: FEISHU_WEBHOOK 未配置，跳过通知"; exit 0; }'
+  script:
+    - |
+      SHORT_SHA=$(echo "$CI_COMMIT_SHA" | cut -c1-8)
+      COMMIT_TITLE=$(echo "$CI_COMMIT_MESSAGE" | head -1)
+      PAYLOAD=$(jq -n \
+        --arg header "$NOTIFY_TITLE" \
+        --arg template "$NOTIFY_TEMPLATE" \
+        --arg repo "$CI_PROJECT_PATH" \
+        --arg branch "${CI_COMMIT_BRANCH:-main}" \
+        --arg short_sha "$SHORT_SHA" \
+        --arg commit_url "${CI_PROJECT_URL}/-/commit/${CI_COMMIT_SHA}" \
+        --arg title "$COMMIT_TITLE" \
+        --arg msg "$NOTIFY_MSG" \
+        --arg btn_url "${CI_JOB_URL}" \
+        --arg actor "${GITLAB_USER_NAME:-自动}" \
+        --arg source "${CI_PIPELINE_SOURCE}（manual 闸）" \
+        '{
+          msg_type: "interactive",
+          card: {
+            config: { wide_screen_mode: true },
+            header: { title: { tag: "plain_text", content: $header }, template: $template },
+            elements: [
+              { tag: "div", fields: [
+                { is_short: true, text: { tag: "lark_md", content: ("**仓库：**\n" + $repo) } },
+                { is_short: true, text: { tag: "lark_md", content: ("**分支：**\n" + $branch) } }
+              ] },
+              { tag: "div", fields: [
+                { is_short: true, text: { tag: "lark_md", content: ("**Commit：**\n[" + $short_sha + "](" + $commit_url + ")") } },
+                { is_short: true, text: { tag: "lark_md", content: ("**标题：**\n" + $title) } }
+              ] },
+              { tag: "div", fields: [
+                { is_short: true, text: { tag: "lark_md", content: ("**操作人：**\n" + $actor) } },
+                { is_short: true, text: { tag: "lark_md", content: ("**触发：**\n" + $source) } }
+              ] },
+              { tag: "div", text: { tag: "lark_md", content: $msg } },
+              { tag: "action", actions: [
+                { tag: "button", text: { tag: "plain_text", content: "查看部署日志" }, url: $btn_url, type: "primary" }
+              ] }
+            ]
+          }
+        }')
+      curl -sS --connect-timeout 5 --max-time 10 --fail-with-body \
+        -X POST "$FEISHU_WEBHOOK" -H "Content-Type: application/json" -d "$PAYLOAD"
+
+notify-deploy-success:
+  <<: *feishu_notify
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: on_success
+  variables:
+    NOTIFY_TITLE: "🚀 r730a02 部署成功"
+    NOTIFY_TEMPLATE: "green"
+    NOTIFY_MSG: "deploy-target.sh 存活检查通过（gateway 先于 node 重启，20s 无 crash 循环）。**回滚** = 对 job 日志中 PREV_SHA 重跑 deploy job。"
+
+notify-deploy-failure:
+  <<: *feishu_notify
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: on_failure
+  variables:
+    NOTIFY_TITLE: "❌ r730a02 部署失败"
+    NOTIFY_TEMPLATE: "red"
+    NOTIFY_MSG: "部署脚本失败或存活检查未过。env 已原子替换（备份 env.bak-* 在目标机），回滚步骤见 deploy/CI.md。"
