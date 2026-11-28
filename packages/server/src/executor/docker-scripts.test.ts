@@ -25,7 +25,11 @@ import {
  * (stat -c, dd iflag) so the suite is honest on a Mac dev box too; the
  * scripts' happy paths are the executor contract's job, under real
  * sandbox permissions on the Linux host.
+ *
+ * Skipped as root (CI runners execute as root): POSIX permission bits
+ * simply don't apply to uid 0, so the refusal premise never fires there.
  */
+const isRoot = process.getuid?.() === 0;
 function runScript(script: string, ...args: string[]): Promise<number> {
   return new Promise((resolve, reject) => {
     const child = spawn('bash', ['-c', script, 'bash', ...args], {
@@ -36,7 +40,7 @@ function runScript(script: string, ...args: string[]): Promise<number> {
   });
 }
 
-describe('file-op scripts: permission refusal exit', () => {
+describe.skipIf(isRoot)('file-op scripts: permission refusal exit', () => {
   const roots: string[] = [];
 
   afterEach(async () => {
