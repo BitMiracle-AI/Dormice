@@ -105,18 +105,21 @@ const envSchema = z.object({
    * Lookup: whether a node that has gone silent past two of its own
    * intervals (fleet.ts downReason — the same word listNodes' reachable
    * and removeNode's guard read) is skipped instead of asked when a name
-   * is looked up. False by default: the finder asks every node, and one
-   * that does not answer makes the name `unsure` — a 503 with
-   * Retry-After (design record #28) — because a name that lives only on
-   * the silent node must not be built a second time elsewhere. True
-   * trades that refusal for availability: the silent node is treated as
-   * if the operator had removed it (its cached entries evict, a name it
-   * may still hold is built afresh on a live node), and when it checks in
-   * again the two copies surface as a conflict for an operator to
-   * adjudicate. A node that has never checked in is never skipped —
-   * nothing is known of it, so it is asked like any other.
+   * is looked up. True by default (issue 9, after the keke 556 outage: one
+   * dead node must not refuse every uncached name in the fleet): the
+   * silent node is treated as if the operator had removed it (its cached
+   * entries evict, a name it may still hold is built afresh on a live
+   * node), and when it checks in again the two copies surface as a
+   * conflict for an operator to adjudicate. False buys the opposite
+   * guarantee — the finder asks every node, and one that does not answer
+   * makes the name `unsure`, a 503 with Retry-After (design record #28),
+   * because a name that lives only on the silent node must not be built a
+   * second time elsewhere — at the price availability paid in that
+   * outage: every create in the fleet fails while the node is gone. A
+   * node that has never checked in is never skipped — nothing is known
+   * of it, so it is asked like any other.
    */
-  DORMICE_GATEWAY_LOOKUP_SKIP_DOWN: z.stringbool().default(false),
+  DORMICE_GATEWAY_LOOKUP_SKIP_DOWN: z.stringbool().default(true),
   /**
    * How often the gateway writes one row of the fleet's state census —
    * the data behind the console's concurrency curve (db/fleet-samples.ts).
