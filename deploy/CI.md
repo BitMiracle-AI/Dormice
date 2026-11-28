@@ -24,6 +24,13 @@
 | `DORMICE_DEPLOY_KNOWN_HOSTS` | 两台目标机的 host key 钉扎（ed25519） | job 内 known_hosts（StrictHostKeyChecking=yes） |
 | `R730A02_NODE_ENV` | r730a02 `/etc/dormice/env` 全文 | r730a02 `/etc/dormice/env`（600） |
 | `R730A02_GATEWAY_ENV` | r730a02 `/etc/dormice/gateway.env` 全文 | r730a02 `/etc/dormice/gateway.env`（600） |
+| `FEISHU_WEBHOOK` | 飞书群机器人 webhook（部署终态卡片） | deploy job after_script → `notify-feishu.sh` |
+
+## 部署通知（飞书卡片）
+
+- deploy job 的 `after_script` 调 `deploy/ci/notify-feishu.sh`，按 `CI_JOB_STATUS` 发绿/红/黄三色终态卡（成功含回滚指针提示，失败含 env 备份位置）。形态为 **after_script 而非独立 notify job**——独立 job 需要 `needs` 与 manual 闸 deploy 锁步，manual 未点击时悬空 needs 会打死 pipeline 创建（keke-science 线实证坑）；after_script 天然三终态覆盖、manual 未点击不发卡。
+- 通知永不影响部署结论：脚本恒 `exit 0`；`FEISHU_WEBHOOK` 未配置静默跳过；发送失败仅打日志。
+- 卡片字段：仓库/分支/Commit（短 sha 链接）/标题/操作人（GITLAB_USER_NAME）/触发来源 + 「查看部署日志」按钮（`CI_JOB_URL`）。JSON 由 node 构建（runner 镜像 node:24-bookworm 无 jq），env 注入杜绝 shell 拼接注入。
 
 **env 纪律变化**：改 env 一律走 CI variables（GitLab Settings → CI/CD → Variables，或 `glab api projects/74/variables/<KEY> -X PUT -f value=...`），下一次 deploy 自动生效；宿主机手改会被下次部署覆盖。env 文件内 `DORMICE_API_TOKEN` 轮换须两处同批（`R730A02_NODE_ENV`/`R730A02_GATEWAY_ENV`，两文件必须一致，消费方 clawsgo/openma 侧另行同步）。
 

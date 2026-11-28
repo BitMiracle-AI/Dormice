@@ -81,3 +81,8 @@ deploy-r730a02:
       wuzhiguo@100.64.0.45 "sudo bash /tmp/deploy-target.sh $CI_COMMIT_SHA gateway,node"
   after_script:
     - rm -f /tmp/deploy_key /tmp/known_hosts
+    # 飞书部署终态卡片（keke-science 线 .feishu_notify 同构，owner 2026-11-28 指令）。
+    # 用 after_script 而非独立 notify job——规避「notify needs 一个被 manual skip 的
+    # deploy 悬空打死 pipeline 创建」坑（keke 线实证）；脚本恒 exit 0，未配置
+    # FEISHU_WEBHOOK（CI variables，protected+masked）则静默跳过，发送失败不影响结论。
+    - bash deploy/ci/notify-feishu.sh
