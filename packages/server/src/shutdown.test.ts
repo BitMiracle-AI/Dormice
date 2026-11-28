@@ -10,7 +10,17 @@ import { closeWithGrace, trackConnections } from './shutdown';
  * under test is the grace-then-cut arithmetic, not any route.
  */
 function hangingServer() {
-  const server = http.createServer((_req, _res) => {
+  let firstRequestArrived!: () => void;
+  // Resolves when the hanging request has actually been dispatched to the
+  // handler. Until that instant the connection is accepted but not yet
+  // blocking: a close() called this early can find the server drained and
+  // answer at once (~3ms, macOS/Node 26 measured) — the grace the test is
+  // here to measure never runs.
+  const firstRequest = new Promise<void>(
+    (resolve) => (firstRequestArrived = resolve),
+  );
+  const server = http.createServer(() => {
+    firstRequestArrived();
     // Never responds; the socket stays in flight until someone destroys it.
   });
   const sockets = trackConnections(server);
@@ -20,7 +30,7 @@ function hangingServer() {
         server.close((error) => (error ? reject(error) : resolve()));
       }),
   };
-  return { server, sockets, app };
+  return { server, sockets, app, firstRequest };
 }
 
 function listen(server: http.Server): Promise<number> {
@@ -58,11 +68,14 @@ describe('closeWithGrace', () => {
   });
 
   it('cuts the sockets still open when the grace period ends, and close() then finishes', async () => {
-    const { server, sockets, app } = hangingServer();
+    const { server, sockets, app, firstRequest } = hangingServer();
     const port = await listen(server);
     const client = await openRequest(server, port);
     cleanups.push(() => client.destroy());
     expect(sockets.size).toBe(1);
+    // The request is now in flight and blocks close(): the grace period,
+    // not the accept/close race, decides when the cut happens.
+    await firstRequest;
 
     const closed = new Promise<void>((resolve) =>
       client.once('close', resolve),
