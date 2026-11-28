@@ -39,12 +39,14 @@ export interface FinderLog {
  * other node was slow to say no. Down nodes are asked like any other:
  * the reading a node last reported says where NOT to place, never where
  * a sandbox is; a node that has missed its check-ins but still answers a
- * lookup still holds its sandboxes. The one exception is configured away
- * (DORMICE_GATEWAY_LOOKUP_SKIP_DOWN): a node confirmed down — it checked
- * in once and has now been silent past two of its own intervals
+ * lookup still holds its sandboxes. The one exception is on by default
+ * (DORMICE_GATEWAY_LOOKUP_SKIP_DOWN, issue 9 — one dead host must not
+ * refuse every uncached name in the fleet): a node confirmed down — it
+ * checked in once and has now been silent past two of its own intervals
  * (fleet.ts confirmedDown) — is skipped, judged as if the operator had
- * removed it, because a fleet of one live node must not refuse every
- * uncached name while the other host is gone. Each skip is warned with
+ * removed it; setting the flag false buys the opposite guarantee (a name
+ * is never built a second time while a node that may hold it is silent)
+ * at the price that outage paid. Each skip is warned with
  * the node and its reason, so the availability is never silent about
  * what it cost.
  */

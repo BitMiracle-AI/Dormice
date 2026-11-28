@@ -25,8 +25,8 @@ describe('loadConfig', () => {
     expect([...excludedNodeIds(config)]).toEqual(['cw', 'n2']);
   });
 
-  it('DORMICE_GATEWAY_LOOKUP_SKIP_DOWN: a stringbool, off by default', () => {
-    expect(loadConfig(TOKEN).DORMICE_GATEWAY_LOOKUP_SKIP_DOWN).toBe(false);
+  it('DORMICE_GATEWAY_LOOKUP_SKIP_DOWN: a stringbool, on by default (issue 9)', () => {
+    expect(loadConfig(TOKEN).DORMICE_GATEWAY_LOOKUP_SKIP_DOWN).toBe(true);
     expect(
       loadConfig({ ...TOKEN, DORMICE_GATEWAY_LOOKUP_SKIP_DOWN: 'true' })
         .DORMICE_GATEWAY_LOOKUP_SKIP_DOWN,
