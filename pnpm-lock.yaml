@@ -183,6 +183,12 @@ importers:
         specifier: ^8.1.3
         version: 8.1.3(@types/node@26.1.0)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.23.0)(yaml@2.9.0)
 
+  packages/exporter:
+    dependencies:
+      '@dormice/shared':
+        specifier: workspace:^
+        version: link:../shared
+
   packages/gateway:
     dependencies:
       '@dormice/server':
