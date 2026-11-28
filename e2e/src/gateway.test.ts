@@ -473,7 +473,10 @@ describe.skipIf(skip)('the gateway in front of two daemons', () => {
       names.push('gw-fill-late');
       expect(reopened.status).toBe('ready');
     } finally {
-      for (const name of names) await viaGateway().destroySandbox(name);
+      // In parallel: under CI load each destroy can take ~10s, and the fill
+      // loop may leave nine of them — sequential destroys alone could eat
+      // the whole test budget before the convergence wait even starts.
+      await Promise.all(names.map((name) => viaGateway().destroySandbox(name)));
       // Leave the fleet as found: the gate reads the nodes' readings, which
       // catch up with the destroys at their next check-in — the next test
       // must not inherit a closed gate.
@@ -486,12 +489,13 @@ describe.skipIf(skip)('the gateway in front of two daemons', () => {
           )
             ? true
             : undefined,
-        // CI runners schedule the nodes' 1s check-ins loosely; the default
-        // 10s deadline expires before a slow check-in lands the readings.
-        30_000,
+        // CI runners schedule the nodes' 1s check-ins loosely, and under
+        // load the readings land slower still — this deadline expired twice
+        // in CI (pipelines 17180/17237) while the test body itself passed.
+        60_000,
       );
     }
-  }, 120_000);
+  }, 180_000);
 
   it('getFleetMetrics sums both nodes from their check-ins without asking them; getFleetStateHistory grows a point per sampler tick with a peak', async () => {
     // The gateway answers from its nodes' last check-in readings and never
