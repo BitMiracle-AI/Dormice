@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+// Nothing in this file does real I/O — its only slow cause is a crowded
+// host: pipeline 17242 spent ~10s on module transform and import alone.
+// The default 5s testTimeout is wall-clock the stub path need not defend;
+// 30s keeps a validate dogpile from timing out a stub call.
+vi.setConfig({ testTimeout: 30_000 });
+
 function stubBrowser(options: { signedIn?: boolean } = {}) {
   const storage = new Map<string, string>();
   if (options.signedIn) storage.set('dormice.console.signed-in', '1');
@@ -27,6 +33,14 @@ const jsonResponse = (body: unknown, status = 200) =>
     headers: { 'content-type': 'application/json' },
   });
 
+// Every call answers with its own Response — a body reads once, and a test
+// that times out leaves its call mid-flight; when that leftover call
+// resumes against the next test's stub, a shared instance is already
+// drained, and the next test sees the fallback message instead of its own.
+function stubFetch(respond: () => Response) {
+  vi.stubGlobal('fetch', vi.fn(async () => respond()));
+}
+
 async function expectPending(promise: Promise<unknown>) {
   const fulfilled = vi.fn();
   const rejected = vi.fn();
@@ -47,10 +61,7 @@ afterEach(() => {
 describe('console RPC transport', () => {
   it('returns a valid JSON response', async () => {
     stubBrowser();
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(jsonResponse({ sandboxes: [] })),
-    );
+    stubFetch(() => jsonResponse({ sandboxes: [] }));
     const { listSandboxes } = await import('./api');
 
     await expect(listSandboxes()).resolves.toEqual({ sandboxes: [] });
@@ -58,10 +69,7 @@ describe('console RPC transport', () => {
 
   it('throws a named ApiError with the daemon message', async () => {
     stubBrowser();
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(jsonResponse({ message: 'nope' }, 403)),
-    );
+    stubFetch(() => jsonResponse({ message: 'nope' }, 403));
     const { listSandboxes } = await import('./api');
 
     await expect(listSandboxes()).rejects.toMatchObject({
@@ -73,10 +81,7 @@ describe('console RPC transport', () => {
 
   it('falls back to route and status for a malformed error body', async () => {
     stubBrowser();
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(new Response('not json', { status: 500 })),
-    );
+    stubFetch(() => new Response('not json', { status: 500 }));
     const { listSandboxes } = await import('./api');
 
     await expect(listSandboxes()).rejects.toMatchObject({
@@ -92,7 +97,7 @@ describe('console RPC transport', () => {
     ['empty 204', new Response(null, { status: 204 })],
   ])('rejects %s instead of inventing a typed success', async (_label, res) => {
     stubBrowser();
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(res));
+    stubFetch(() => res.clone());
     const { listSandboxes } = await import('./api');
 
     await expect(listSandboxes()).rejects.toMatchObject({
@@ -105,14 +110,7 @@ describe('console RPC transport', () => {
 
   it('redirects an expired session without settling the RPC', async () => {
     const { storage, redirects } = stubBrowser({ signedIn: true });
-    vi.stubGlobal(
-      'fetch',
-      vi
-        .fn()
-        .mockResolvedValue(
-          jsonResponse({ message: 'missing or invalid API token' }, 401),
-        ),
-    );
+    stubFetch(() => jsonResponse({ message: 'missing or invalid API token' }, 401));
     const { listSandboxes } = await import('./api');
 
     const request = listSandboxes();
@@ -125,14 +123,7 @@ describe('console RPC transport', () => {
 
   it('holds concurrent 401s behind the same single redirect', async () => {
     const { redirects } = stubBrowser({ signedIn: true });
-    vi.stubGlobal(
-      'fetch',
-      vi
-        .fn()
-        .mockResolvedValue(
-          jsonResponse({ message: 'missing or invalid API token' }, 401),
-        ),
-    );
+    stubFetch(() => jsonResponse({ message: 'missing or invalid API token' }, 401));
     const { getConfig, listSandboxes } = await import('./api');
 
     const first = listSandboxes();
@@ -144,10 +135,7 @@ describe('console RPC transport', () => {
 
   it('rejects a protected 401 when no signed-in marker exists', async () => {
     const { redirects } = stubBrowser();
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(jsonResponse({ message: 'unauthorized' }, 401)),
-    );
+    stubFetch(() => jsonResponse({ message: 'unauthorized' }, 401));
     const { listSandboxes } = await import('./api');
 
     await expect(listSandboxes()).rejects.toMatchObject({
@@ -160,14 +148,7 @@ describe('console RPC transport', () => {
 
   it('keeps login 401s local to the form', async () => {
     const { storage, redirects } = stubBrowser({ signedIn: true });
-    vi.stubGlobal(
-      'fetch',
-      vi
-        .fn()
-        .mockResolvedValue(
-          jsonResponse({ message: 'invalid username or password' }, 401),
-        ),
-    );
+    stubFetch(() => jsonResponse({ message: 'invalid username or password' }, 401));
     const { login } = await import('./api');
 
     await expect(
