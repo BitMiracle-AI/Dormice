@@ -49,3 +49,6 @@ coverage/
 e2e/python/__pycache__/
 e2e/python/.pytest_cache/
 e2e/python/.venv/
+
+# 团队共享版代理说明书（agent-team-orchestrator 建队，2026-11-28 起有意跟踪；根级 AGENTS.md 仍为本地私有）
+!.claude/AGENTS.md

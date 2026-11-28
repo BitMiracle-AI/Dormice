@@ -1,0 +1,52 @@
+# 团队章程：Dormice
+
+> **团队状态**：运行中（2026-11-28 建队，agent-team-orchestrator）
+> 本文件是团队的单一事实来源。所有角色开工第一件事是读它；变更须提交进 git 并在提交说明写原因。
+
+## 1. 项目与仓库
+
+- 仓库：gitlab.fanmikeji.cn/wuzhiguo/Dormice（本机检出 ~/projects/Dormice；`origin`=GitLab，`github`=上游只读参照）
+- 基准分支：**main**（worktree 一律从 origin/main 切）
+- 仓库说明书：[AGENTS.md](../AGENTS.md)（开工必读）
+- 机械验收门槛：`pnpm -r typecheck && pnpm -r build && pnpm -r test` 失败 0——这是本仓库的完成定义
+- 看板：Development 六列（backlog→todo→doing→in-review→verifying→blocked），七态标签体系见 gitlab-issues-governance
+
+## 2. 角色配置
+
+| 角色 | 部署 | 命名约定 |
+| --- | --- | --- |
+| supervisor | 本会话（Desktop 主控会话） | dormice-supervisor |
+| worker | 按需：一 issue 一会话一 worktree（start_session） | worker-<issue号> |
+| verifier | 按需：一验一会，积压才并行 | verifier-<issue号> |
+| reflector | 事件触发，复盘完即退 | 一次性派发 |
+
+## 3. 通信通道（全团队统一）
+
+- 运行环境：**Claude Desktop**（start_session 派生 worker / SendMessage 点对点 / side-sessions-event 唤醒）
+- 派活：自包含简报四要素（目标范围 / 已知资产 / 纪律边界 / 完成标准与汇报条款），代码定位线索必须 supervisor 先 rg 核实（教训 36）
+- 汇报：worker 五触发点（状态变化 / 阻塞超 30 分钟 / 决策点 / 里程碑 / 不可行判定带证据），`<cross-session report>` 格式
+- **无人值守条款（2026-11-28 起生效）**：owner 睡眠时段，supervisor 独立处置常规流转；**重大/生产类决策（合并进 main、点 deploy 部署闸、模板指针操作）须先与 keke-science local supervisor 会话协商，协商一致方可执行**；协商无果或对方不可达 → 挂 blocked 留待 owner 醒后裁决，不抢跑
+- 巡检：定时任务（每小时 supervisor 巡检）+ 事件驱动（side-sessions-event / CI 绑定回报）双路；无人值守凭据：宿主托管（Desktop 会话免 setup-token）
+
+## 4. 状态机写权（谁写哪个状态）
+
+| 状态 | 唯一写权角色 | 触发动作 |
+| --- | --- | --- |
+| backlog | supervisor / verifier（修复单） | 核验建单 / 验收不通过建修复单 |
+| todo | supervisor | 编排拉起 |
+| doing | worker | 领取（标签+assignee 同一调用，认领回帖署会话名） |
+| in-review | worker | 自我验证通过 |
+| verifying | supervisor | 送验 |
+| blocked | worker | 阻塞超 30 分钟必报 |
+| done | verifier（唯一） | 验收通过，原子调用同时挂 done+关单 |
+
+- Git 合并权：supervisor（owner 授权或无人值守段与 keke-science 协商一致后执行）；拒收条件：冲突、偏离基准分支 main、issue 无验收记录关联
+- 验收不通过不重开原单：建修复新单进 backlog，原单留档
+- glab 写权形态：本机 `issue update --add-label/--remove-label` 静默失败，一律 `glab api -X PUT -f add_labels/-f remove_labels` + 回读断言（教训 [26]）
+
+## 5. 留痕与移交
+
+- 运维留痕：~/projects/selfhosting-anything/ops-audit.md（追加一行：时间 + 会话名 + 动作 + 结果）
+- 交接文件：HANDOFF.md（关账时产出）
+- 定时任务：Dormice supervisor 巡检（每小时；关账时停用）
+- 下游消费方：clawsgo / openma / keke-science（需求经其 supervisor 会话或 feedback-to-issues 进 backlog）
