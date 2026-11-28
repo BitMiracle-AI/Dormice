@@ -78,8 +78,10 @@ deploy-r730a02:
     - mkdir -p /tmp/ci-env
     - cp "$R730A02_NODE_ENV" /tmp/ci-env/node.env
     - cp "$R730A02_GATEWAY_ENV" /tmp/ci-env/gateway.env
-    - scp -i /tmp/deploy_key -o UserKnownHostsFile=/tmp/known_hosts -o StrictHostKeyChecking=yes
-      /tmp/ci-env/node.env /tmp/ci-env/gateway.env deploy/ci/deploy-target.sh wuzhiguo@100.64.0.45:/tmp/
+    # scp -r 传整个目录：目标机自建 /tmp/ci-env/（此前平铺 /tmp/ 与脚本读
+    # /tmp/ci-env/ 错位 → env 静默跳过，oma 验证线 #217 验证窗实证，!29 修复）
+    - scp -r -i /tmp/deploy_key -o UserKnownHostsFile=/tmp/known_hosts -o StrictHostKeyChecking=yes
+      /tmp/ci-env deploy/ci/deploy-target.sh wuzhiguo@100.64.0.45:/tmp/
     - ssh -i /tmp/deploy_key -o UserKnownHostsFile=/tmp/known_hosts -o StrictHostKeyChecking=yes
       wuzhiguo@100.64.0.45 "sudo bash /tmp/deploy-target.sh $CI_COMMIT_SHA gateway,node"
   after_script:
