@@ -1,0 +1,113 @@
+# =============================================================================
+# dormice fleet 告警最小集 —— vmalert 规则文件（issue #15）
+# =============================================================================
+#
+# 定位：dormice 指标面（issue #14 接入公共 obs 栈）的最小告警集，初版宽松线：
+# 只在「明显异常」时才火，上线运行一周、按 obs-vm 真实分布精调后再收紧。
+#
+# 指标事实（#14 关单核验记录，2026-11-28）：
+#   - dormice_ 前缀 series 共 35 条；标签形态 project=dormice, service=dormice,
+#     job=dormice-metrics, instance=127.0.0.1:9350
+#   - dormice_exporter_up{component="fleet"|"nodes"|"host", node?}：exporter 对
+#     数据源每轮询问的成败记账（fleet=getFleetMetrics，nodes=listNodes，
+#     host=逐节点 getHostMetrics），失败如实写 0，不伪造 0
+#   - dormice_exporter_last_scrape_timestamp_seconds：textfile staleness 探针
+#     （writer 停摆时文件停在旧值）
+#   - dormice_fleet_sandboxes_total：fleet 沙箱总量 gauge
+#
+# 本文件 expr 一律不带 project/service 标签过滤：dormice_ 名字前缀已自隔离，
+# 不与 vmagent external labels 的配置策略耦合——obs 栈侧标签形态调整不应
+# 牵动本文件。
+#
+# 设计纪律（出处：keke 线 2026-11-28 告警面三教训，已入库
+# alert-threshold-design-lessons.md）：
+#   教训① 实测基线定线，不拍脑袋——反例：keke FirstTokenP95High 阈值 30s，
+#          真实流量 p50 已 21-23s，上线即常火。本文件规则 1/2 只告「断供/
+#          断流」这类无歧义异常；规则 3（计数骤变）在分布数据积累前保持
+#          占位不启用。
+#   教训② 绝对线优于比值线——反例：keke SandboxDiskLow 用 free/total<20%，
+#          分母语义一变立即假警报。本文件全部绝对线（== 0 / absent），
+#          规则 3 启用时也以绝对阈值对齐行动线。
+#   教训③ 规则文件一律走仓 MR 同步，勿热改宿主——反例：keke#868 回退事故
+#          （规则热改宿主与仓内版本漂移，执行中被迫回退）。本文件唯一合法
+#          变更路径是仓内 MR；在宿主机上直接改规则文件即事故。
+#
+# 部署落点：待 selfhost 线对齐（由其 vmalert 实例加载本文件，或 dormice 侧
+# 自建）——部署、演练告警端到端验证与一周观察期属 issue #15 Done 后半段，
+# 不在本文件阶段范围内。
+# =============================================================================
+
+groups:
+  - name: dormice-fleet-minimal
+    # 宽松线：评估间隔 1m 足够，warning 级别无需更密。
+    interval: 1m
+    rules:
+      # ── 规则 1：exporter 断供 ────────────────────────────────────────────
+      # 任一数据源询问分量连续 5 分钟失败（up=0）。5m 是宽松线：单次抖动
+      # 不火，真断了 5 分钟内必见。
+      - alert: DormiceExporterComponentDown
+        expr: dormice_exporter_up{component=~"fleet|nodes|host"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "dormice exporter 断供：component={{ $labels.component }} 连续 5 分钟失败"
+          description: |
+            发现了什么：exporter 每轮抓取中对数据源的询问连续 5 分钟未得到成功
+            应答，对应指标族已从 exposition 缺席（exporter 以 up=0 如实记账）。
+            - component=fleet：gateway /getFleetMetrics 失败
+            - component=nodes：gateway /listNodes 失败
+            - component=host：节点 {{ $labels.node }} 的 /getHostMetrics 失败
+
+            该看哪里：
+            - component=fleet|nodes → gateway 面：systemctl status dormice-gateway；
+              journalctl -u dormice-gateway -n 200；gateway.env 里 DORMICE_API_TOKEN
+              是否仍有效
+            - component=host → 节点 {{ $labels.node }}：systemctl status dormice
+              （node daemon）；结合 dormice_fleet_nodes{kind="reachable"} 判断节点
+              是否整体失联
+            - exporter 本体（全分量共同成因）：gateway 同机 systemctl status
+              dormice-metrics-exporter.timer（30s oneshot 节拍），
+              journalctl -u dormice-metrics-exporter
+
+      # ── 规则 2：dormice 指标全面断流 ─────────────────────────────────────
+      # obs-vm 里 dormice_ 前缀 series 归零持续 10 分钟——不是某个分量失败，
+      # 而是整条链路（exporter → textfile → vmagent → obs-vm）断了。
+      #
+      # 实现注记：必须用 absent()，不能写 count({__name__=~"dormice_.*"}) == 0。
+      # PromQL/MetricsQL 空结果语义：series 全部消失时 count 返回空向量，过滤后
+      # 仍为空，for 计时永不启动——告警在它唯一该火的场景下永不触发。
+      # absent() 在无匹配时每个评估周期返回 1，for: 10m 才有意义。
+      - alert: DormiceMetricsBlackhole
+        expr: absent({__name__=~"dormice_.*"})
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "dormice 指标全面断流：obs-vm 中 dormice_ 系列 10 分钟为零"
+          description: |
+            发现了什么：obs-vm 里已无任何 dormice_ 前缀时间序列。规则 1 只覆盖
+            「exporter 还在写、数据源失败」的场景；本规则覆盖链路性断供——
+            exporter 停摆（systemd timer 死）、textfile 不再落盘、vmagent 抓取或
+            remote_write 断链，三者表现相同：vm 里 dormice 系列整体消失。
+
+            该看哪里（自链路尾部向头部排查）：
+            - vmagent 抓取面：dormice textfile 端点的 last scrape 时间戳与失败计数
+            - textfile 落点：gateway 同机 /var/lib/dormice-metrics/metrics.prom 是否
+              仍在翻新；文件内 dormice_exporter_last_scrape_timestamp_seconds 若停在
+              旧值，即 writer（exporter timer）停摆——staleness 探针
+            - exporter 本体：systemctl status dormice-metrics-exporter.timer
+            - vmagent → obs-vm remote_write 链路：vmagent 自身 push 失败计数
+
+      # ── 规则 3（占位，未启用）：fleet 沙箱计数骤变 ────────────────────────
+      # 指标：dormice_fleet_sandboxes_total（fleet 沙箱总量 gauge，exporter 自
+      # getFleetMetrics 转换）。
+      # 设计意图：总量在窗口内骤变超过绝对阈值 → warning。候选形态（定线后
+      # 启用，勿照抄）：
+      #   abs(dormice_fleet_sandboxes_total - dormice_fleet_sandboxes_total offset 1h)
+      #     > <绝对阈值>
+      #
+      # 为什么保持占位：真实分布数据未积累，现在定阈值就是拍脑袋——keke 教训①
+      # 反例（FirstTokenP95High 30s vs 真实 p50 21-23s，上线即常火）。dormice_
+      # 系列自 2026-11-29 起在 obs-vm 持续积累；观察一周后按真实分布以绝对线
+      # 对齐行动线定阈值（教训②），走仓 MR 启用（教训③）。
