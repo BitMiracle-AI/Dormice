@@ -16,6 +16,11 @@
 - **deploy-r730a02**（仅 main，`when: manual` 手动闸，runner 标签 `r730a02`）：目标机执行 `deploy/ci/deploy-target.sh`，流程与人工窗同构——`git fetch <sha> → checkout --detach → pnpm install --frozen-lockfile → pnpm -r build → env 原子替换 → gateway 先于 node 重启 → 存活检查（active + 20s 无 crash 循环）`。
 - 「合并 ≠ 上线」由手动闸保留；转全自动 = 删 `.gitlab-ci.yml` 里 `when: manual` 两行。
 
+## 目标机 git remote 前置
+
+- `deploy-target.sh` 在目标机的 `git fetch`/`checkout --detach` 依赖 `/opt/dormice` 的 origin 指向 GitLab 实例（gitlab.fanmikeji.cn）。历史上该 remote 曾误指 GitHub 镜像（经 ghfast.top 代理），部署 fetch 报「upload-pack: not our ref」失败（2026-11-28 实证），已改用 GitLab deploy token（read_repository scope，凭据在 GitLab CI variables file 型受控位置）重定向。
+- 换机/重建目标机时先核 `git -C /opt/dormice remote -v` 再跑部署。
+
 ## GitLab CI variables（env 配置一律收这里，protected + file 型）
 
 | 变量 | 内容 | 渲染到 |

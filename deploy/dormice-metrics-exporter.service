@@ -18,6 +18,7 @@
 # the StateDirectory below; the obs side reads it from there. Exporter
 # knobs (rarely needed): DORMICE_EXPORTER_OUTPUT_FILE, and
 # DORMICE_EXPORTER_TIMEOUT_SECONDS for the per-ask timeout.
+# a02 note: the host's env file is actually /etc/dormice/env; /etc/dormice/gateway.env is a symlink bridging to it (host-side arrangement by the obs line, 2026-11-29 — the unit file itself is untouched).
 [Unit]
 Description=Dormice metrics exporter (gateway JSON to Prometheus exposition)
 Wants=network-online.target
