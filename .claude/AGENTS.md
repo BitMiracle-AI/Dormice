@@ -31,7 +31,7 @@ pnpm -r typecheck && pnpm -r test   # 验收命令，失败 0 是完成定义
 
 1. **中文提交信息 + conventional 前缀**（feat/fix/perf/obs/build/chore），MR 进 main；标题自含根因/证据（`<type>: <现象>——<根因>（<来源 日期>）`）。
 2. **env/配置改动走 GitLab CI variables**（deploy/CI.md），不改宿主机手写 env；env 文件内 `DORMICE_API_TOKEN` 轮换须三处同批（r730a02 node/gateway + cw node）。
-3. **模板镜像**（deploy/selfhost-cw/templates/）改动不碰现役 tag：独立日期 tag 烘焙；模板登记/指针切换受 keke#280 暂停令约束（两指针对齐后解除）。
+3. **模板镜像**（deploy/selfhost-cw/templates/）改动不碰现役 tag：独立日期 tag 烘焙；模板登记/预发指针切换按 #477 先例=selfhost 执行+owner 知会，生产模板指针升级需 owner 亲批（#754 Scope 惯例）。（原 keke#280 暂停令已随 #477 关单 2026-11-28 解除。）
 4. **新依赖由人拍板**：加依赖先问 owner，同意后在提交说明写原因。
 5. **日志纪律**：进程内日志带单调 seq（!12 起），关键生命周期动作（create/destroy/freeze/stop/resume/deadline kill）必须有一行可对账日志（issue 2/3 先例）——不加日志的销毁/转换会被复盘当成丢行。
 6. **行为面改动先核现有实现**（rg 端点/函数再动手，防重复造轮子）；「完成」不由实现者自宣，机械验收 + verifier 裁决。
