@@ -31,3 +31,9 @@
 - keke 生产核查：keke-science-server/web env 无 RI_CREDIT_HUB_*——生产用旧代际 RESEARCH_IDE_CREDIT_HUB_*（URL=credit-hub.tun 活域名，连通 200）——**生产零断链无需变更**；RI_* 死地址只影响 pre（#23 三键已落 GitLab preview scope，SECRET 同键坑解锁候 owner 亲批）。
 - **G15 迁移检查单新增一条（keke 补充采纳）**：「新旧两套 env 键名都查」——生产/pre 代际差异（RESEARCH_IDE_* vs RI_*）导致 grep 新键名漏掉生产旧键配——已写入方案 M4.1；检查单现状两步=消费方连通性验证+代际双查。
 - #952 协调闭环：frt 主数据源采纳（probe 降兜底校准）、PUT 全对象语义（get 回读→改 weight→del status/key、status 拒收走专用端点）已派 worker 改造——与 affinity TTL 缩短捆绑决策页一致。
+
+## 2026-12-01 17:1x | #952 架构收敛定调：控制器改为消费 vm 指标（感知层=APM，决策执行层=#952）
+
+- keke 采纳：#952 数据源改直接消费 vm（真实流量 newapi_traffic_ttft_ms_sum/count 10m 窗+APM probe newapi_probe_response_time_ms 校准），自有探针循环整体移除（不双打），relay log 直拉降级为 vm 不可用 fallback——worker 改造在途。
+- endpoint 形态回执：r730→http://100.64.0.10:8401（TS 内网零鉴权）/api/v1/query（latencyOffset 30s 偏置+channel 数字串标签坑）——两坑已给 worker 面。
+- 架构定性：APM exporter=感知层（owner 直令提前建成），#952=决策+执行层——重复探测面消除，probe-only 12-02 部署计划不变。
