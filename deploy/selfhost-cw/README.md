@@ -1,5 +1,16 @@
 # Dormice 自托管部署（本仓库私有维护面）
 
+> **宿主退役记录（2026-12-01，owner 直令）**：ln/cw 宿主（100.64.0.2，双代号混用——文件名用 cw、
+> 早期文档用 ln，同一台机）dormice 停服、下线、数据清理完成（selfhost 执行）：systemd unit 五件删
+> （dormice.service/dormice-gateway/dormice-metadata-firewall/dormice-registry + caddy 门面——
+> Caddyfile 全文核实纯 dormice 面「Managed by Dormice」，非通用反代）+ /opt/dormice（1.1G）+
+> /var/lib/dormice（空壳）清零；宿主验证 unit 残留 0、18477/18478/3676/3677 零监听、进程零；
+> 宿主侧 Caddyfile 退役留档 /etc/caddy/Caddyfile.retired-20261201。本目录退役件三份
+> （docker-daemon-cw.json / cw-install-preflight.sh / caddy-Caddyfile）随本记录从 HEAD 移除
+> （git 历史可考）；**目录名 selfhost-cw 为历史遗留**，其余资产（templates 烘焙配方、
+> docker-daemon-r730a02.json、build-base-image.sh 等）服务 r730a02 现役部署保留。
+> 宿主退役后 fleet 部署面唯 r730a02（dormice.tun → gw@r730a02:18477 链路不受影响）。
+
 > 上游 [BitMiracle-AI/Dormice](https://github.com/BitMiracle-AI/Dormice)：「Agent 沙箱界的
 > SQLite」——自托管、E2B 协议兼容的沙箱平台。本目录是我们 fleet 的**部署事实源**：
 > install.sh 的使用姿势、宿主机预置、网关反代、模板镜像构建资产、运维脚本与坑位实录。
