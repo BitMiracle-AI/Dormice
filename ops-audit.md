@@ -69,3 +69,9 @@
 - 实测三态：gpt-6.2-sol/gpt-6.1-terra/gpt-6-luna 经 /v1/messages（token=#333 keke-cc-acp-r3 keke-science 组）**全返标准 anthropic message 形态**——路由面 ch61 tihub GPT（启用）；E1 omA 建卡即走。
 - product 组可见性=不可见（abilities 表实锚：三模型路由行仅 keke-science 组 ch61 enabled=t+ch62 enabled=f 残留，product 零行）——补齐方案（ch61 挂组/建渠道）候 owner 批。
 - token Reveal 坑复踩：key 输出 grep 用 [A-Za-z0-9]{48}（含大写——纯 [a-f0-9] 假阴性）。
+
+## 2026-12-01 23:5x | P0 定谳收口反转：FTTO 跨网路径没断——SPOF 真身=tihub 单上游（keke 定谳请求收口）
+
+- 19:30-21:00 全窗 gw log：沙箱疑似出口 IP（206.12.17.37×22+142.58.215.116×3+183.241.33.76×22）**到达且全 200**——keke「零到达=FTTO 断」假说被否，FTTO 跨网路径故障窗内畅通；风暴源=114.241.105.49×808（codex 重试循环：167s 超时×9 次/分）。
+- **最终定谳**：沙箱请求到达 gw 200→newapi relay→tihub 上游挂（流式 hang：ch59+ch61 同上游）→回合挂+挂住的流式不写完成 log（ch59/62 流量 0 的真相）→codex gw 层 504 重试风暴。23:19 起 tihub 恢复，与 keke 23:21 探针出字吻合（故障窗定谳 19:30-21:00 自愈）。
+- SPOF 立项评估（候呈批）：**P1=tihub 面分散**（ch61 挂 product 组候批+keke-science 组 claude 系补第二上游——一上游挂双灭今晚刚实证）；**P2=FTTO 备用入口**（真解=kb 公网 81.70.184.94 反代→TS→r730+沙箱侧双域名切换；newapi-api.tun 第二域名同 gw 同线路不解 SPOF 勿当解法）。
