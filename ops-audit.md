@@ -83,3 +83,11 @@
 - **cw 清理执行**（三证先行：hostname=wuzhiguo-SYS-7048GR-TR+tailscale0=100.64.0.2 身份实锚；docker ps 零沙箱；数据留档）：①停用+删 unit 5 个=4 dormice（dormice.service/dormice-gateway/dormice-metadata-firewall/dormice-registry——前两 dead disabled、metadata-firewall active exited）+**caddy.service**（Caddyfile 全文核实纯 dormice 门面「Managed by Dormice」18477→3677+18478→3676 fleet 迁移遗产，非通用反代）；②rm /opt/dormice（1.1G 仓 checkout）+/var/lib/dormice（4K 空壳——记忆里 80G 沙箱存量早已不在，本轮空壳收尾）；③Caddyfile 退役留档 .retired-20261201；docker daemon.json 无 dormice 项未动。
 - 验证：unit 残留 0/18477-18478-3676-3677 零监听/caddy+两 unit inactive/dormice 进程零（pgrep 自匹配排除）；**dormice.tun →404 正常态（gw→a02 链路不受影响）**。
 - 留档面：clawsgo-vnc-firewall（active exited，规则名引用 dormice 网桥）属 clawsgo 面保留不动。仓面 deploy/CI.md cw/r730 引用清理单归 dormice 线 MR（其供数⑤）。
+
+## 2026-12-02 00:1x | owner 追加直令：r730 整机退役——盘点成文+批次 0 执行+分批计划候批
+
+- owner 原话（dormice 会话）r730（100.64.0.14）退役清理——**盘点画像修正：154 容器约 30 活跃生产栈**（newapi 全家/SSO Logto[postgres 在病盘 sdb！]/kbs[今晚刚 recreate 窗待考]/kb-mall/papers-wiki/research-ide preview/trigger.dev/overleaf/elabftw/scinote/omA dormice+osbtest/open-connector/p2p-search/docuseal/livekit/ignis 等）——整机退役=数周级迁移工程。
+- **批次 0 已执行**（owner 已批）：keke premig×3+keke-v784b×2+credit-hub premig×2+omA premig×2=9 Exited 容器删净（卷未动）。
+- **zot :18090 定谳=kb-mall-gateway 端口映射**（非独立 zot，正身在 kb-linux-pc）——dormice 供数的「r730 Zot」更正。
+- **退役计划 v1 落盘**：obsidian 20-调研/r730-退役计划-20261201.md——四节（盘点分类 A 活跃生产栈迁移表/B Exited 残留候批清单/C 数据备份面 sdb 病盘与备份链/D 特判）+分批路线图（批次 1 垃圾面/2a SSO 病盘第一优先/2b newapi/2c 各栈/3 omA+观测链/4 收尾）+风险与决策项六条（sdb×退役合并/备份链先行/gw conf 域名面/research-ide r730 份归属/omA 协调/a02 资源画像）。
+- 纪律守住：omA dormice/osbtest 协调窗前不动；依赖面（otel-gateway=keke Tempo 出口）先落；dormice fleet 零残留（前条目）不重复。
