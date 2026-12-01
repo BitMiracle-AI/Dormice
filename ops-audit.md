@@ -1,0 +1,7 @@
+
+## 2026-12-01 15:48 | dormice MR !39 reload：external.label 错域修复落地（omA 候命+dormice 请求双源）
+
+- MR !39（merge 1a0bf4e2，绿门过）group 级 project=dormice 静态标签压过 obs-vmalert external label 旧栈值——reload 流程同款：GitLab raw 拉正本核对（Dormice 仓 github remote 为镜像，正本走 glab api projects/74）→sudo 备份 .bak-pre39-20261201→scp→SIGHUP→日志 Rules reloaded+group re-started。
+- **API 断言 PASS**：group dormice-fleet-minimal labels={project: dormice} 下传三规则（ComponentDown/Blackhole/WriterStale 全 health=ok，每条规则 labels 均带 project=dormice）。无需演练（drill2 已验发卡链路）。
+- **同源发现登记（dormice 提请）**：obs-vmalert 实例 external label 挂旧栈值 project=papers-wiki——**影响所有接入项目**（am 路由按 project 分发→dormice 告警曾错投 pw 子路由）；修正归 selfhost 线另案（并入 B3 告警面收敛：external label 修正方案=去 external 或改域值，pw 13 规则面同需核）；pw 双发风险面复核 project 域标签准确性。
+- #15 收单四锚：部署绿✓+真火绿✓+owner 肉眼确认（dormice 已请）+!39 reload 绿✓——回执已发 omA/dormice。
