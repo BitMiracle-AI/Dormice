@@ -37,3 +37,9 @@
 - keke 采纳：#952 数据源改直接消费 vm（真实流量 newapi_traffic_ttft_ms_sum/count 10m 窗+APM probe newapi_probe_response_time_ms 校准），自有探针循环整体移除（不双打），relay log 直拉降级为 vm 不可用 fallback——worker 改造在途。
 - endpoint 形态回执：r730→http://100.64.0.10:8401（TS 内网零鉴权）/api/v1/query（latencyOffset 30s 偏置+channel 数字串标签坑）——两坑已给 worker 面。
 - 架构定性：APM exporter=感知层（owner 直令提前建成），#952=决策+执行层——重复探测面消除，probe-only 12-02 部署计划不变。
+
+## 2026-12-01 19:0x | ch56 禁用后复查：承接形态+probe 本体健康信号+exporter probe 污染修复
+
+- owner 16:57 手动禁用 ch56（status=2 manual operation）。12min 复查：ch56=9 残留（in-flight 长请求完成形态）/ch59=7/ch62=6 承接；**ch56 probe 成功率 100% p50=1637ms——渠道本体健康（被关≠坏，小请求比 ch59 快；慢面=大 prompt prefill 排队）**——恢复决策信号持续在 vm。
+- **exporter traffic 维污染修复**：probe 测试记录（token_name="Model test"）混入 traffic 统计（ch62 rate 11/10min≈12 probe 实锤）——traffic_round 排除规则+重启清零（断点 17:0x CST）；此后 newapi_traffic_*=纯生产、newapi_probe_*=测点，两维分离。仓正本 scripts/newapi-metrics-exporter.py 同步。
+- ch59 承接健康（probe 失败=0）；错误率真值下轮重建后可得；auto_ban 误伤盯防继续。
