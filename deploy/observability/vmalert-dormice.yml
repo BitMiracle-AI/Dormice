@@ -41,6 +41,13 @@ groups:
   - name: dormice-fleet-minimal
     # 宽松线：评估间隔 1m 足够，warning 级别无需更密。
     interval: 1m
+    # project 域标签：obs-vmalert 实例的 external label 挂旧栈值 project=papers-wiki
+    # （fork15-drill-2 演练附带发现，2026-12-01）——不加则 dormice 告警命中 pw
+    # 子路由（am 路由按 project 分发）。group 级静态标签压过 external label，
+    # 三条规则全打 project=dormice；栈侧 external label 修正归 selfhost 线（动
+    # 面大影响所有接入项目，不在本单）。
+    labels:
+      project: dormice
     rules:
       # ── 规则 1：exporter 断供 ────────────────────────────────────────────
       # 任一数据源询问分量连续 5 分钟失败（up=0）。5m 是宽松线：单次抖动
