@@ -111,3 +111,34 @@ groups:
       # 反例（FirstTokenP95High 30s vs 真实 p50 21-23s，上线即常火）。dormice_
       # 系列自 2026-11-29 起在 obs-vm 持续积累；观察一周后按真实分布以绝对线
       # 对齐行动线定阈值（教训②），走仓 MR 启用（教训③）。
+
+      # ── 规则 4：exporter writer 停摆（textfile 残留盲区补桩）──────────────
+      # fork15-drill 演练实锚（2026-12-01，停 timer ≥5min 假设检验）：停摆形态下
+      # metrics.prom 由常驻 node textfile 服务供数（127.0.0.1:9350 每请求现读
+      # 文件，与 timer 无生命周期耦合），vmagent 每 30s 成功抓取冻结文件——
+      # series 永不断流：规则 1（up==0）恒假（up 恒 1）、规则 2（absent）恒假
+      # （series 在）、vmagent 抓取 up 不可依赖（9350 存活即恒 1）。唯一可辨信号
+      # = staleness 探针 dormice_exporter_last_scrape_timestamp_seconds 冻结在
+      # 停摆前最后一次在途写入。
+      # 形态：探针年龄（绝对线，教训②）。writer 30s 节拍，>180s 即 6 个连续
+      # 周期漏采；for 2m 后有效告警延迟 ≈5min，与规则 1 同量级（宽松线一致）。
+      - alert: DormiceExporterWriterStale
+        expr: time() - dormice_exporter_last_scrape_timestamp_seconds > 180
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "dormice exporter writer 停摆：staleness 探针冻结超 3 分钟"
+          description: |
+            发现了什么：exporter 最后一次成功写入 textfile 的时间戳距今超过 3
+            分钟——writer（dormice-metrics-exporter.timer，30s oneshot 节拍）停摆，
+            而 textfile 仍被常驻服务持有、vmagent 持续抓到冻结数据，规则 1/2 在
+            此形态下均不会触发（fork15-drill 2026-12-01 假设检验实锚）。
+
+            该看哪里：
+            - exporter 本体：systemctl status dormice-metrics-exporter.timer；
+              journalctl -u dormice-metrics-exporter -n 200
+            - textfile 落点：/var/lib/dormice-metrics/metrics.prom 的 mtime 是否
+              停在旧值（探针值与 mtime 精确一致是恢复判据）
+            - 若 timer 在而写入失败：exporter 运行日志里的数据源询问错误
+              （此时规则 1 的 up=0 分量会同步给出 component 细分）
