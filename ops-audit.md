@@ -55,3 +55,10 @@
 - owner 令「APM 可视化监控 newapi 各渠道各模型的缓存命中率」：exporter traffic 维新增 newapi_traffic_cache_hit_tokens_total/cache_creation_tokens_total（other.cache_tokens/cache_creation_tokens 聚合）+Grafana 看板第 8 面板「缓存命中率 %（10m 窗，per 渠道×模型）」（hit/(prompt+hit+creation) 口径，顶层 prompt=未缓存输入）——provisioned 部署验证 8 面板。
 - **顺带发现并修复 TTFT 维哑火**：log API 的 other 字段常为 **JSON 字符串**（非对象）——exporter 只处理 dict 形态致 frt 解析永远落空（vm TTFT 样本累计=0 实锚）——修为 str→json.loads try/except；验证=ch59 24h frt 有效样本 38/100、有效 p50=3231ms（与已知 p50=3s 口径吻合）。cache 指标同链路一并生效。
 - 知会面：#952 worker 消费 traffic 维注意断点（TTFT 修复+cache 指标新增，20:0x 重启清零断点）。
+
+## 2026-12-01 23:3x | P0 会诊（keke 请求）：沙箱→newapi 断面定谳=tihub 上游时段挂（非公网侧）
+
+- 现象：19:30 起两环境回合挂模型段、ch59/ch62 完成面流量 0、codex 19:4x 收 504。
+- selfhost 证据链：①公网三点全通（DNS 8.8.8.8→61.149.15.120/入口 200/newapi 上游 504 零记录）②gw 真 log（.log 非 .access.log 死文件坑）19:29-19:40 窗 114 行——海外 IP（206.12/142.58 疑似沙箱出口）/v1/messages 18 行全 200；504=114.241（codex）21:19-21:22 六发 167s 超时③newapi 完成面 ch59=2/ch56=2（暴跌——挂住的流式请求不写完成 log）④product 组 ch38/40（kbsys 智谱不同上游）全程正常⑤23:2x 实测三渠道 test 全通（ch59 2.1s/ch61 7.5s/ch38 0.87s）。
+- **定谳**：tihub 上游（platform.tihub.ai）时段挂 19:30-21:2x——ch59（claude 系）+ch61（gpt 系/codex）同上游全挂；恢复点 21:2x-23:19 之间（23:19 起 gw 200+test 全通）。沙箱内回合恢复由 keke 探针复跑定谳。
+- 洞见：tihub 单上游承载 keke-science claude 系+gpt 系双面——时段挂即双灭——ch61 挂 product 组方案的容量风险预警（候 owner 批合并评估）。
