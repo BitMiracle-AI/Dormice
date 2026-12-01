@@ -10,3 +10,9 @@
 
 - keke #952 sidecar（探针 EMA→分层权重→滞回换层，默认 dry-run）交付同步，四项确认逐条回执：①**选路形态定谳=查库路径**（r730 newapi-app 未设 MEMORY_CACHE_ENABLED，rc.51 init.go:90 env 开关默认 false+GetChannel 查库实锚）——**建议不开缓存改拉大权重差**（100:1≈91%:9% 零重启零副作用，分层权重建议 <3s→50/3-8s→10/>8s→1）；②探针计费日志形态 probe-only 24h 窗补实锚（type=5 是错误透传非测试记录）；③**{id,weight} 部分更新修正**：GORM 零值跳过成立但关键=abilities 表联动更新必须实测（选路读 abilities 表非 channels 表），实测列 probe-only 批后第一动作（ch62 金丝雀 0→1→0）；④限流修正：GA 桶现值 1200/180s（非 keke 读到的 180/3min 默认），探针量级充裕。
 - 部署时点：probe-only 排 12-02 白天窗（B1 午夜窗后），24h 观察=12-03 白天出报告（数据分布+计费形态+abilities 实测+限流占用）——切 write 评估与 affinity TTL 缩短方案同窗配合。生产面动作候 owner 亲批不变。
+
+## 2026-12-01 16:5x | keke 四项全采纳确认+三件套回执重发（原 16:1x 消息未送达教训）
+
+- keke 采纳四项全量：分层权重默认改 50/10/1（拉权重差替代开缓存）、probe-only 24h 形态实锚、ch62 联动实测批后第一动作、限流 1200/180s——部署时点 12-02 白天窗 probe-only/12-03 报告锁进决策页合并。
+- **重发三件套回执**（message cc080b55 名字通道送达回执确认）：原 16:1x 用 from 地址发送时对端 session busy 队列态后丢失——**跨 session 回执发送一律用 ListAgents 名字通道（已验证可达路径），发后核对 message_id 回执**；Raft 草稿暂存教训同族。
+- 登记联动面：#23 SECRET 解锁（DELETE *→POST preview→回建）owner 亲批回执到我线后同步 keke 再动。
