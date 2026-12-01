@@ -91,3 +91,9 @@
 - **zot :18090 定谳=kb-mall-gateway 端口映射**（非独立 zot，正身在 kb-linux-pc）——dormice 供数的「r730 Zot」更正。
 - **退役计划 v1 落盘**：obsidian 20-调研/r730-退役计划-20261201.md——四节（盘点分类 A 活跃生产栈迁移表/B Exited 残留候批清单/C 数据备份面 sdb 病盘与备份链/D 特判）+分批路线图（批次 1 垃圾面/2a SSO 病盘第一优先/2b newapi/2c 各栈/3 omA+观测链/4 收尾）+风险与决策项六条（sdb×退役合并/备份链先行/gw conf 域名面/research-ide r730 份归属/omA 协调/a02 资源画像）。
 - 纪律守住：omA dormice/osbtest 协调窗前不动；依赖面（otel-gateway=keke Tempo 出口）先落；dormice fleet 零残留（前条目）不重复。
+
+## 2026-12-02 00:3x | MR !40 复核 PASS+omA 供给入退役计划（opensandbox 零依赖定谳）
+
+- **MR !40 复核（宿主面执行方，dormice 请求）**：六文件精确值=删 3（deploy/selfhost-cw/{docker-daemon-cw.json,cw-install-preflight.sh,caddy-Caddyfile}）+改 3（AGENTS.md/README/CI.md）——与宿主清理面一一对应（/opt/dormice 整删+Caddyfile 留档 .retired+5 unit 删+daemon.json 零引用实锚），无遗漏无多删——**复核 PASS 绿灯合并**。
+- **omA 供给入退役计划 §E**：编排线依赖=零（迁移窗自由）；处置=omA dormice+osbtest 迁 a03（不建议下线）；交接六项（~/openma-dormice 整目录+DB 卷冷迁移/镜像代际核对/**PUBLIC_BASE_URL 硬坑**（TS 网段 SYN 黑洞前科勿照抄旧值）/SANDBOX_PROVIDER=dormice 不变/lazy provisioning 真实工具调用冒烟/zot 18090 定谳更正）。
+- **opensandbox 关键核实定谳**：r730 容器/进程/18080 监听三面零 opensandbox 实体；a02 生产+osbtest env 均 SANDBOX_PROVIDER=dormice——**opensandbox 车道全面退役零依赖残留**，OPENSANDBOX_DOMAIN 转发链核实项关闭。
