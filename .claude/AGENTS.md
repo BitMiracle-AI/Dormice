@@ -30,7 +30,7 @@ pnpm -r typecheck && pnpm -r test   # 验收命令，失败 0 是完成定义
 ## 2. 铁律
 
 1. **中文提交信息 + conventional 前缀**（feat/fix/perf/obs/build/chore），MR 进 main；标题自含根因/证据（`<type>: <现象>——<根因>（<来源 日期>）`）。
-2. **env/配置改动走 GitLab CI variables**（deploy/CI.md），不改宿主机手写 env；env 文件内 `DORMICE_API_TOKEN` 轮换须三处同批（r730a02 node/gateway + cw node）。
+2. **env/配置改动走 GitLab CI variables**（deploy/CI.md），不改宿主机手写 env；env 文件内 `DORMICE_API_TOKEN` 轮换须两处同批（r730a02 node/gateway）——ln/cw node 已随 2026-12-01 宿主退役清理退出轮换面。
 3. **模板镜像**（deploy/selfhost-cw/templates/）改动不碰现役 tag：独立日期 tag 烘焙；模板登记/预发指针切换按 #477 先例=selfhost 执行+owner 知会，生产模板指针升级需 owner 亲批（#754 Scope 惯例）。（原 keke#280 暂停令已随 #477 关单 2026-11-28 解除。）
 4. **新依赖由人拍板**：加依赖先问 owner，同意后在提交说明写原因。
 5. **日志纪律**：进程内日志带单调 seq（!12 起），关键生命周期动作（create/destroy/freeze/stop/resume/deadline kill）必须有一行可对账日志（issue 2/3 先例）——不加日志的销毁/转换会被复盘当成丢行。
@@ -56,6 +56,6 @@ pnpm -r typecheck && pnpm -r test   # 验收命令，失败 0 是完成定义
 ## 4. 踩过的坑（持续追加）
 
 - 本机 glab 的 `issue update --add-label/--remove-label` 静默失败（exit 0 无效果）→ 用 `glab api "projects/<enc>/issues/<iid>" -X PUT -f add_labels=... -f remove_labels=...`，改完一律 API 回读断言（2026-11-20）
-- cw 的 sshd 在 **222 端口**且 `PermitRootLogin no` → 连 `wuzhiguo@100.64.0.2 -p 222` + NOPASSWD sudo，root 路径走不通
+- ln/cw（同一台机 100.64.0.2 的双代号）的 sshd 在 **222 端口**且 `PermitRootLogin no` → 连 `wuzhiguo@100.64.0.2 -p 222` + NOPASSWD sudo，root 路径走不通（2026-12-01 起 dormice 面已从该宿主退役清理，ssh 基线知识仍有效）
 - 跨机/跨会话沉默不是同意 → issue 状态流转是唯一权威通道，消息只是便签；写权调用（glab POST/PUT）必须与后续动作分步、中间回读断言
 - 生产部署 = main 分支 dist 构建 + systemd 部署（历史上人工窗，2026-11-28 起 CI 手动闸）；沙箱镜像 = `dormice-base-*:YYYYMMDD` 日期 tag 经 Zot + a02 registry :5000 分发

@@ -44,7 +44,7 @@
 
 ## 密钥与安全边界
 
-- CI 部署私钥为本特性新生成，公钥仅追加到两台目标机 `wuzhiguo` 的 `authorized_keys`（注释 `dormice-ci-deploy`），连接路径 = wuzhiguo + `sudo bash`（两台机 NOPASSWD sudo 在册；cw 的 sshd `PermitRootLogin no` 基线保持不动），撤销 = 删两行 + 删变量。
+- CI 部署私钥为本特性新生成，公钥仅追加到目标机 `wuzhiguo` 的 `authorized_keys`（注释 `dormice-ci-deploy`），连接路径 = wuzhiguo + `sudo bash`（r730a02 NOPASSWD sudo 在册），撤销 = 删行 + 删变量。**2026-11-28 时为两台（ln/cw + r730a02）；ln/cw 已于 2026-12-01 owner 直令退役清理（宿主面 unit/数据/Caddy 门面全清，见 selfhost-cw/README 退役记录），现役部署目标机唯 r730a02**——宿主上 authorized_keys 的 `dormice-ci-deploy` 行与 /etc/dormice 旧 env 无害留档不清理。
 - 变量全部 protected：仅默认分支（main）的 job 可读；MR 流水线（validate）不可见。
 - 变量值是宿主 env 原文（含 `DORMICE_API_TOKEN`），可见范围 = 仓库 Maintainer。
 
