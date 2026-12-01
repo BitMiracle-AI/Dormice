@@ -62,3 +62,10 @@
 - selfhost 证据链：①公网三点全通（DNS 8.8.8.8→61.149.15.120/入口 200/newapi 上游 504 零记录）②gw 真 log（.log 非 .access.log 死文件坑）19:29-19:40 窗 114 行——海外 IP（206.12/142.58 疑似沙箱出口）/v1/messages 18 行全 200；504=114.241（codex）21:19-21:22 六发 167s 超时③newapi 完成面 ch59=2/ch56=2（暴跌——挂住的流式请求不写完成 log）④product 组 ch38/40（kbsys 智谱不同上游）全程正常⑤23:2x 实测三渠道 test 全通（ch59 2.1s/ch61 7.5s/ch38 0.87s）。
 - **定谳**：tihub 上游（platform.tihub.ai）时段挂 19:30-21:2x——ch59（claude 系）+ch61（gpt 系/codex）同上游全挂；恢复点 21:2x-23:19 之间（23:19 起 gw 200+test 全通）。沙箱内回合恢复由 keke 探针复跑定谳。
 - 洞见：tihub 单上游承载 keke-science claude 系+gpt 系双面——时段挂即双灭——ch61 挂 product 组方案的容量风险预警（候 owner 批合并评估）。
+
+## 2026-12-01 23:4x | omA N2 验证：gpt 系经 /v1/messages（anthropic 入站）三模型全可用
+
+- omA 三型号接入评估定谳的头号缺口验证：CC adapter supportedProtocols=anthropic-messages——omA 链路必须走 newapi /v1/messages。
+- 实测三态：gpt-6.2-sol/gpt-6.1-terra/gpt-6-luna 经 /v1/messages（token=#333 keke-cc-acp-r3 keke-science 组）**全返标准 anthropic message 形态**——路由面 ch61 tihub GPT（启用）；E1 omA 建卡即走。
+- product 组可见性=不可见（abilities 表实锚：三模型路由行仅 keke-science 组 ch61 enabled=t+ch62 enabled=f 残留，product 零行）——补齐方案（ch61 挂组/建渠道）候 owner 批。
+- token Reveal 坑复踩：key 输出 grep 用 [A-Za-z0-9]{48}（含大写——纯 [a-f0-9] 假阴性）。
