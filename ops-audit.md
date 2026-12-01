@@ -49,3 +49,9 @@
 **keke 生产灌装（owner 亲批，keke 转达六步流程）**：pipeline 18410（sha=530cfdd9ff6c，11 MR 增量全 pre 验证，!1363 brand-kit 整包移除为核心）→tag 按_runbook=rc-530cfdd9（v* 是 main 祖先链专用发版闸，development 班车 tag 不满足假造纪律）→a02 pull 双镜像（web 1af1e5801a16/server 253c0e4b7ec2）→**app.env 改 SERVER_IMAGE/WEB_IMAGE 两行（坑位：keke 生产 compose image 走 app.env 变量注入，compose 文件无 image 字面量）**+bak 双备份→recreate web+server 19:24。三证：镜像实读 rc-530cfdd9 双读+healthy+公网 200+**容器内 /mnt/session/brand-kit 双容器均不存在（零注入实锚，route 级由 keke 探针）**。30min 观察窗挂起（bus5pgqal）。
 
 **omA pre recreate（候命素材转执行）**：refill3 五修复齐候选 c1f0ee25d（#393 LRU 8 锚点+F1-F6+F7）——a03 本地镜像 ID=sha256:09016ebefd10 与素材精确一致（同机 store 直核）→compose 改 image 行+**OMA_ACP_RESIDENT_MAX 4→8**（.bak-pre-c1f0ee25d-20261201）→recreate oma-server-pre 19:47。三证：env 三键（HARNESS=1/IDLE_MS=600000/MAX=8）+镜像 ID 精确一致+日志心跳正常（session_execution.claim 1ms 周期零错误）。回执 omA→转 keke 开 pre 复测（用户路径 <10s 收官面）。生产 a02 oma 面不动（resident 批闸候 owner 决策页）。
+
+## 2026-12-01 20:1x | owner 增令落地：缓存命中率监控+TTFT 维哑火修复（other JSON 字符串根因）
+
+- owner 令「APM 可视化监控 newapi 各渠道各模型的缓存命中率」：exporter traffic 维新增 newapi_traffic_cache_hit_tokens_total/cache_creation_tokens_total（other.cache_tokens/cache_creation_tokens 聚合）+Grafana 看板第 8 面板「缓存命中率 %（10m 窗，per 渠道×模型）」（hit/(prompt+hit+creation) 口径，顶层 prompt=未缓存输入）——provisioned 部署验证 8 面板。
+- **顺带发现并修复 TTFT 维哑火**：log API 的 other 字段常为 **JSON 字符串**（非对象）——exporter 只处理 dict 形态致 frt 解析永远落空（vm TTFT 样本累计=0 实锚）——修为 str→json.loads try/except；验证=ch59 24h frt 有效样本 38/100、有效 p50=3231ms（与已知 p50=3s 口径吻合）。cache 指标同链路一并生效。
+- 知会面：#952 worker 消费 traffic 维注意断点（TTFT 修复+cache 指标新增，20:0x 重启清零断点）。
