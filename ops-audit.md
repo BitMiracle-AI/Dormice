@@ -16,3 +16,12 @@
 - keke 采纳四项全量：分层权重默认改 50/10/1（拉权重差替代开缓存）、probe-only 24h 形态实锚、ch62 联动实测批后第一动作、限流 1200/180s——部署时点 12-02 白天窗 probe-only/12-03 报告锁进决策页合并。
 - **重发三件套回执**（message cc080b55 名字通道送达回执确认）：原 16:1x 用 from 地址发送时对端 session busy 队列态后丢失——**跨 session 回执发送一律用 ListAgents 名字通道（已验证可达路径），发后核对 message_id 回执**；Raft 草稿暂存教训同族。
 - 登记联动面：#23 SECRET 解锁（DELETE *→POST preview→回建）owner 亲批回执到我线后同步 keke 再动。
+
+## 2026-12-01 16:5x | owner 直需落地：newapi keke-science 渠道健康 APM 监控（TTFT/错误率/用量，全链通）
+
+- owner 令（含补充「每10分钟用简单的请求probe一次」）：keke-science 分组各渠道各文本模型的首Token时延、错误率、Token用量进 APM 组件。
+- **落地形态（全零业务面改动）**：r730 newapi-metrics-exporter（仓正本 scripts/newapi-metrics-exporter.py；python 常驻 systemd newapi-metrics-exporter.service）双维度——**probe 维**=渠道测试端点每 10min×24 模型（ch56×9/ch59×3/ch62×12 动态清单，time 秒转 ms）+**traffic 维**=log API 增量聚合（type=2+5，other.frt 真实 TTFT[-1000 非流式剔除]/错误/Token 用量，seen_ids 去重叠双计）；暴露 127.0.0.1:9351 → r730 newapi-obs-vmagent 容器（zot vmagent:v1.122.0 同 tag，127.0.0.1:8432，**零 external label 注入——project="newapi" 由 exporter 自带，dormice !39 错域教训前置规避**）→ remote_write a03 obs-vm。
+- **验收全通**：a03 实锚 probe series=24/traffic series=15/exporter_up=1；probe 抽样三渠道 sonnet 2.8-3.3s 齐平、最慢 deepseek-v4.1-flash 11s（小请求口径；真实流量慢面见 traffic ttft 维）；Grafana provisioned 看板 uid=newapi-keke-science（7 面板：claude 系 probe 时序/Top8 最慢/真实流量 TTFT/错误率%/prompt+completion 速率/probe 失败计数）——provider 为 a03 首个 dashboard provisioning（provisioning/dashboards/ 目录新建）。
+- 坑位：a03 obs 组件 127.0.0.1 拒连（绑 TS IP）API 验证走 100.64.0.10:8400；grafana 13 provider 需 restart 加载（updateIntervalSeconds 轮询未生效）；test 端点 time 字段=秒（渠道列表 response_time=ms）。
+- **Gap 登记**：a03 obs-vm 自带 promscrape 的 oa 面旧 job 全 refused（oa-fetcher/worker/postgres/node_exporter 100.64.0.45 旧端口+openma 100.64.0.14:8789 旧址）——新栈 VM 残留旧栈 scrape 配置，归 oa 栈退役批次三清理（噪音+错误日志面）。
+- 协同知会 keke：APM probe（渠道测试端点 10min）与 #952 sidecar probe 双探测面协调（建议 #952 读 vm 的 newapi_probe_response_time_ms 消费，避免双倍探测+双份测试 log）。
