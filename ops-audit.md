@@ -75,3 +75,11 @@
 - 19:30-21:00 全窗 gw log：沙箱疑似出口 IP（206.12.17.37×22+142.58.215.116×3+183.241.33.76×22）**到达且全 200**——keke「零到达=FTTO 断」假说被否，FTTO 跨网路径故障窗内畅通；风暴源=114.241.105.49×808（codex 重试循环：167s 超时×9 次/分）。
 - **最终定谳**：沙箱请求到达 gw 200→newapi relay→tihub 上游挂（流式 hang：ch59+ch61 同上游）→回合挂+挂住的流式不写完成 log（ch59/62 流量 0 的真相）→codex gw 层 504 重试风暴。23:19 起 tihub 恢复，与 keke 23:21 探针出字吻合（故障窗定谳 19:30-21:00 自愈）。
 - SPOF 立项评估（候呈批）：**P1=tihub 面分散**（ch61 挂 product 组候批+keke-science 组 claude 系补第二上游——一上游挂双灭今晚刚实证）；**P2=FTTO 备用入口**（真解=kb 公网 81.70.184.94 反代→TS→r730+沙箱侧双域名切换；newapi-api.tun 第二域名同 gw 同线路不解 SPOF 勿当解法）。
+
+## 2026-12-01 23:5x | owner 直令执行：cw/r730 dormice 停服下线清理（a02 生产面未触及）
+
+- owner 原话（dormice 会话亲批）「cw 和 r730 上面的 dormice 停服、下线、清理数据」，dormice 线供数边界+纪律照办。
+- **r730 零残留定谳**：systemd units 零、dormice 数据目录零、volumes/网桥零；唯一疑似 oma-server-dormice（Up 4d healthy）=**omA 线 dormice 沙箱车道引擎实例（28790）**，omA 依赖资产保留不属停服面（zot :18090 同理）。
+- **cw 清理执行**（三证先行：hostname=wuzhiguo-SYS-7048GR-TR+tailscale0=100.64.0.2 身份实锚；docker ps 零沙箱；数据留档）：①停用+删 unit 5 个=4 dormice（dormice.service/dormice-gateway/dormice-metadata-firewall/dormice-registry——前两 dead disabled、metadata-firewall active exited）+**caddy.service**（Caddyfile 全文核实纯 dormice 门面「Managed by Dormice」18477→3677+18478→3676 fleet 迁移遗产，非通用反代）；②rm /opt/dormice（1.1G 仓 checkout）+/var/lib/dormice（4K 空壳——记忆里 80G 沙箱存量早已不在，本轮空壳收尾）；③Caddyfile 退役留档 .retired-20261201；docker daemon.json 无 dormice 项未动。
+- 验证：unit 残留 0/18477-18478-3676-3677 零监听/caddy+两 unit inactive/dormice 进程零（pgrep 自匹配排除）；**dormice.tun →404 正常态（gw→a02 链路不受影响）**。
+- 留档面：clawsgo-vnc-firewall（active exited，规则名引用 dormice 网桥）属 clawsgo 面保留不动。仓面 deploy/CI.md cw/r730 引用清理单归 dormice 线 MR（其供数⑤）。
