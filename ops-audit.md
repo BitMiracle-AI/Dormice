@@ -43,3 +43,9 @@
 - owner 16:57 手动禁用 ch56（status=2 manual operation）。12min 复查：ch56=9 残留（in-flight 长请求完成形态）/ch59=7/ch62=6 承接；**ch56 probe 成功率 100% p50=1637ms——渠道本体健康（被关≠坏，小请求比 ch59 快；慢面=大 prompt prefill 排队）**——恢复决策信号持续在 vm。
 - **exporter traffic 维污染修复**：probe 测试记录（token_name="Model test"）混入 traffic 统计（ch62 rate 11/10min≈12 probe 实锤）——traffic_round 排除规则+重启清零（断点 17:0x CST）；此后 newapi_traffic_*=纯生产、newapi_probe_*=测点，两维分离。仓正本 scripts/newapi-metrics-exporter.py 同步。
 - ch59 承接健康（probe 失败=0）；错误率真值下轮重建后可得；auto_ban 误伤盯防继续。
+
+## 2026-12-01 19:2x-19:4x | 双灌装窗：keke 生产 brand-kit 移除+omA pre recreate（MAX 8）——三证全绿
+
+**keke 生产灌装（owner 亲批，keke 转达六步流程）**：pipeline 18410（sha=530cfdd9ff6c，11 MR 增量全 pre 验证，!1363 brand-kit 整包移除为核心）→tag 按_runbook=rc-530cfdd9（v* 是 main 祖先链专用发版闸，development 班车 tag 不满足假造纪律）→a02 pull 双镜像（web 1af1e5801a16/server 253c0e4b7ec2）→**app.env 改 SERVER_IMAGE/WEB_IMAGE 两行（坑位：keke 生产 compose image 走 app.env 变量注入，compose 文件无 image 字面量）**+bak 双备份→recreate web+server 19:24。三证：镜像实读 rc-530cfdd9 双读+healthy+公网 200+**容器内 /mnt/session/brand-kit 双容器均不存在（零注入实锚，route 级由 keke 探针）**。30min 观察窗挂起（bus5pgqal）。
+
+**omA pre recreate（候命素材转执行）**：refill3 五修复齐候选 c1f0ee25d（#393 LRU 8 锚点+F1-F6+F7）——a03 本地镜像 ID=sha256:09016ebefd10 与素材精确一致（同机 store 直核）→compose 改 image 行+**OMA_ACP_RESIDENT_MAX 4→8**（.bak-pre-c1f0ee25d-20261201）→recreate oma-server-pre 19:47。三证：env 三键（HARNESS=1/IDLE_MS=600000/MAX=8）+镜像 ID 精确一致+日志心跳正常（session_execution.claim 1ms 周期零错误）。回执 omA→转 keke 开 pre 复测（用户路径 <10s 收官面）。生产 a02 oma 面不动（resident 批闸候 owner 决策页）。
