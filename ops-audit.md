@@ -25,3 +25,9 @@
 - 坑位：a03 obs 组件 127.0.0.1 拒连（绑 TS IP）API 验证走 100.64.0.10:8400；grafana 13 provider 需 restart 加载（updateIntervalSeconds 轮询未生效）；test 端点 time 字段=秒（渠道列表 response_time=ms）。
 - **Gap 登记**：a03 obs-vm 自带 promscrape 的 oa 面旧 job 全 refused（oa-fetcher/worker/postgres/node_exporter 100.64.0.45 旧端口+openma 100.64.0.14:8789 旧址）——新栈 VM 残留旧栈 scrape 配置，归 oa 栈退役批次三清理（噪音+错误日志面）。
 - 协同知会 keke：APM probe（渠道测试端点 10min）与 #952 sidecar probe 双探测面协调（建议 #952 读 vm 的 newapi_probe_response_time_ms 消费，避免双倍探测+双份测试 log）。
+
+## 2026-12-01 17:0x | keke 协查回执：生产 keke 零断链（代际变量名实锚）+G15 检查单补条采纳
+
+- keke 生产核查：keke-science-server/web env 无 RI_CREDIT_HUB_*——生产用旧代际 RESEARCH_IDE_CREDIT_HUB_*（URL=credit-hub.tun 活域名，连通 200）——**生产零断链无需变更**；RI_* 死地址只影响 pre（#23 三键已落 GitLab preview scope，SECRET 同键坑解锁候 owner 亲批）。
+- **G15 迁移检查单新增一条（keke 补充采纳）**：「新旧两套 env 键名都查」——生产/pre 代际差异（RESEARCH_IDE_* vs RI_*）导致 grep 新键名漏掉生产旧键配——已写入方案 M4.1；检查单现状两步=消费方连通性验证+代际双查。
+- #952 协调闭环：frt 主数据源采纳（probe 降兜底校准）、PUT 全对象语义（get 回读→改 weight→del status/key、status 拒收走专用端点）已派 worker 改造——与 affinity TTL 缩短捆绑决策页一致。
