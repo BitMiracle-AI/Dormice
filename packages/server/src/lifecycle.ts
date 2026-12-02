@@ -62,6 +62,25 @@ function logTransition(
 }
 
 /**
+ * Dormice#18: one `sandbox.wake` info line per wakeSandbox call — the branch
+ * taken, the executor steps it cost (millisecond split), and the total. The
+ * cold start is the biggest TTFT component users feel, and until now its
+ * seconds had no internal decomposition. Like the transition line, it speaks
+ * only when a logger is set (main.ts); the line carries the logger's `seq`.
+ */
+function logWake(
+  sandboxId: string,
+  branch: string,
+  steps: Record<string, number>,
+  totalMs: number,
+): void {
+  transitionLog?.info(
+    { sandboxId, branch, steps, totalMs },
+    'sandbox.wake',
+  );
+}
+
+/**
  * The verbs return the row they left behind and say nothing themselves:
  * the caller with a logger (a route's request log, the heartbeat's
  * summary in main.ts) is the one that speaks. The activity ring that once
@@ -268,9 +287,12 @@ export async function wakeSandbox(
       // this does not cover is a shell that is *gone* (also null): only an
       // operator's prune or rm reaches a live-row container, and the
       // reconciler's next pass records that as stopped-with-disk.
+      const wakeStarted = Date.now();
       const exit = await executor.exitOf(row.id);
+      const exitOfMs = Date.now() - wakeStarted;
       if (exit === null) {
         await watchers?.reapDeferred(row.id);
+        logWake(row.id, 'active', { exitOf: exitOfMs }, Date.now() - wakeStarted);
         return row;
       }
       recordShellDeath(db, row, exit, watchers);
@@ -278,12 +300,25 @@ export async function wakeSandbox(
       if (dead === undefined) {
         throw new Error(`sandbox ${row.id} vanished while recording its death`);
       }
+      // The death line tells its own half; the cold start this falls into
+      // logs its own stopped-branch line with the heavy steps (#18).
+      logWake(row.id, 'active', { exitOf: exitOfMs }, Date.now() - wakeStarted);
       return wakeSandbox(db, executor, dead, watchers, trigger);
     }
     case 'frozen':
     case 'stopped': {
+      const wakeStarted = Date.now();
+      const steps: Record<string, number> = {};
+      const step = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
+        const at = Date.now();
+        try {
+          return await run();
+        } finally {
+          steps[name] = Date.now() - at;
+        }
+      };
       const next = resolveImage(db, row.template) ?? executor.baseImage();
-      const born = await executor.imageOf(row.id);
+      const born = await step('imageOf', () => executor.imageOf(row.id));
       // The spec in force, in the runtime's integer units — what a shell
       // built right now would be born with.
       const spec = resolveSpec(row, readRuntimeSettings(db).sandboxDefaults);
@@ -292,7 +327,9 @@ export async function wakeSandbox(
       // Consulted only when the image already matches: a shell stale by
       // image is swapped regardless of what limits it was born with.
       const limits =
-        born !== null && born === next ? await executor.limitsOf(row.id) : null;
+        born !== null && born === next
+          ? await step('limitsOf', () => executor.limitsOf(row.id))
+          : null;
       const stale =
         (born !== null && born !== next) ||
         (limits !== null &&
@@ -301,21 +338,27 @@ export async function wakeSandbox(
             (row.state === 'stopped' &&
               limits.rootfsBytes !== ROOTFS_LIMIT_GB * 1024 ** 3)));
       const fresh = stale
-        ? await rebuildSandbox(db, executor, row, watchers)
+        ? await step('rebuild', () =>
+            rebuildSandbox(db, executor, row, watchers),
+          )
         : row;
       if (fresh.state === 'frozen') {
-        await executor.unfreeze(fresh.id);
+        await step('unfreeze', () => executor.unfreeze(fresh.id));
         await watchers?.reapDeferred(fresh.id);
+        logWake(row.id, row.state, steps, Date.now() - wakeStarted);
         return awaken(db, fresh, trigger);
       }
       // If no container object exists (pruned away, or the stale shell was
       // just removed), start rebuilds it from the current image and the
       // row's own spec (absent knobs fall to the executor's live default).
-      await executor.start(fresh.id, {
-        image: resolveImage(db, fresh.template),
-        ...shellSpecOf(fresh),
-      });
+      await step('start', () =>
+        executor.start(fresh.id, {
+          image: resolveImage(db, fresh.template),
+          ...shellSpecOf(fresh),
+        }),
+      );
       await watchers?.reapDeferred(fresh.id);
+      logWake(row.id, row.state, steps, Date.now() - wakeStarted);
       return awaken(db, fresh, trigger);
     }
     case 'archived':

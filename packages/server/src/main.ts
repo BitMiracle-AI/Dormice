@@ -167,7 +167,8 @@ const beat = () => bootWatchdog.beat();
 
 // One queue for the whole daemon: HTTP verbs and the heartbeat's actors
 // must share the same per-sandbox slots or the serialization means nothing.
-const locks = new KeyedQueue();
+// #18: the queue logs its wait/hold split through the daemon logger.
+const locks = new KeyedQueue({ log });
 const watchers = new WatcherTable();
 
 // One Archiver for the daemon's whole life — its restore tracker is daemon

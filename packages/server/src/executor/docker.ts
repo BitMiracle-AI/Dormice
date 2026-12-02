@@ -2139,28 +2139,48 @@ export class DockerExecutor implements Executor {
   ): Promise<void> {
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
-    // In array order, failing fast — the batch saves round-trips, it is not
-    // a transaction; earlier files stay written, as the protocol documents.
-    for (const file of files) {
-      const path = resolveSandboxPath(file.path);
-      const run = await this.runInContainer(container, sandboxId, {
-        cmd: ['bash', '-c', WRITE_FILE_SCRIPT, 'bash', path],
-        timeoutSeconds: FILE_OP_TIMEOUT_SECONDS,
-        outputCap: EXEC_OUTPUT_LIMIT_BYTES,
-        stdin: file.content,
-        user,
-      });
-      if (run.exitCode === NOT_A_FILE_EXIT) {
-        throw new NotAFileError(`not a regular file: ${path}`);
-      }
-      if (run.exitCode === PERMISSION_DENIED_EXIT) {
-        throw new PermissionDeniedError(cannotWriteMessage(path));
-      }
-      if (run.exitCode !== 0) {
-        throw new Error(
-          `writing ${path} in ${sandboxId} failed (exit ${run.exitCode}): ${run.stderr.text().trim()}`,
+    // Dormice#18: per-file and batch timing. The prepare segment of a cold
+    // start lands here and had no internal decomposition — one line per
+    // file, one summary for the batch, so a slow write can be told apart
+    // from many writes.
+    const batchStarted = Date.now();
+    let written = 0;
+    let totalBytes = 0;
+    try {
+      // In array order, failing fast — the batch saves round-trips, it is not
+      // a transaction; earlier files stay written, as the protocol documents.
+      for (const file of files) {
+        const path = resolveSandboxPath(file.path);
+        const fileStarted = Date.now();
+        const run = await this.runInContainer(container, sandboxId, {
+          cmd: ['bash', '-c', WRITE_FILE_SCRIPT, 'bash', path],
+          timeoutSeconds: FILE_OP_TIMEOUT_SECONDS,
+          outputCap: EXEC_OUTPUT_LIMIT_BYTES,
+          stdin: file.content,
+          user,
+        });
+        if (run.exitCode === NOT_A_FILE_EXIT) {
+          throw new NotAFileError(`not a regular file: ${path}`);
+        }
+        if (run.exitCode === PERMISSION_DENIED_EXIT) {
+          throw new PermissionDeniedError(cannotWriteMessage(path));
+        }
+        if (run.exitCode !== 0) {
+          throw new Error(
+            `writing ${path} in ${sandboxId} failed (exit ${run.exitCode}): ${run.stderr.text().trim()}`,
+          );
+        }
+        written += 1;
+        totalBytes += file.content.length;
+        this.log(
+          `writeFiles ${sandboxId}: wrote ${path} (${file.content.length} bytes) in ${Date.now() - fileStarted}ms`,
         );
       }
+    } finally {
+      // Even a fail-fast batch reports what it got done before the throw.
+      this.log(
+        `writeFiles ${sandboxId}: ${written}/${files.length} files, ${totalBytes} bytes in ${Date.now() - batchStarted}ms`,
+      );
     }
   }
 

@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { KeyedQueue, SKIPPED } from './keyed-queue';
-
 function gate() {
   let open!: () => void;
   const opened = new Promise<void>((resolve) => {
@@ -96,5 +95,85 @@ describe('KeyedQueue.tryRun', () => {
     expect(await queue.tryRun('b', async () => 'ran')).toBe('ran');
     busy.open();
     await holder;
+  });
+});
+
+describe('KeyedQueue wait/hold logging (#18)', () => {
+  interface Line {
+    obj: Record<string, unknown>;
+    msg?: string;
+    level: 'info' | 'warn';
+  }
+
+  function loggedQueue(waitWarnMs?: number) {
+    const lines: Line[] = [];
+    const queue = new KeyedQueue({
+      waitWarnMs,
+      log: {
+        info: (obj, msg) =>
+          lines.push({
+            obj: obj as Record<string, unknown>,
+            msg,
+            level: 'info',
+          }),
+        warn: (obj, msg) =>
+          lines.push({
+            obj: obj as Record<string, unknown>,
+            msg,
+            level: 'warn',
+          }),
+      },
+    });
+    return { queue, lines };
+  }
+
+  it('logs one wait/hold line per run, split so a queued task shows its wait', async () => {
+    const { queue, lines } = loggedQueue();
+    // The first run takes the empty slot at once; the second queues behind
+    // it and must account its wait for the first's hold, not its own work.
+    const first = queue.run('k', () => new Promise((r) => setTimeout(r, 40)));
+    const second = queue.run('k', async () => 'second');
+    await first;
+    await expect(second).resolves.toBe('second');
+
+    expect(lines.map((l) => l.msg)).toEqual(['locks.run', 'locks.run']);
+    const fast = lines[0]?.obj as { waitMs: number; holdMs: number };
+    const queued = lines[1]?.obj as { waitMs: number; holdMs: number };
+    expect(fast).toMatchObject({ key: 'k' });
+    expect(queued).toMatchObject({ key: 'k' });
+    expect(fast.waitMs).toBeLessThan(queued.waitMs);
+    expect(queued.waitMs).toBeGreaterThanOrEqual(30);
+    // The queued task itself did almost nothing while holding the slot.
+    expect(queued.holdMs).toBeLessThan(20);
+  });
+
+  it('warns on its own line once a wait passes the threshold', async () => {
+    const { queue, lines } = loggedQueue(20);
+    const first = queue.run('k', () => new Promise((r) => setTimeout(r, 40)));
+    const second = queue.run('k', async () => 'second');
+    await first;
+    await second;
+
+    const warns = lines.filter((l) => l.level === 'warn');
+    expect(warns).toHaveLength(1);
+    expect(warns[0]?.msg).toBe('locks.wait');
+    expect(warns[0]?.obj).toMatchObject({ key: 'k' });
+    expect(warns[0]?.obj.waitMs as number).toBeGreaterThan(20);
+    // The infos still say what the warn warns about.
+    expect(lines.filter((l) => l.level === 'info')).toHaveLength(2);
+  });
+
+  it('a failing task still logs its hold, and the rejection propagates', async () => {
+    const { queue, lines } = loggedQueue();
+    await expect(
+      queue.run('k', async () => {
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.obj).toMatchObject({ key: 'k' });
+    expect(typeof lines[0]?.obj.holdMs).toBe('number');
+    expect(typeof lines[0]?.obj.waitMs).toBe('number');
   });
 });

@@ -472,3 +472,50 @@ describe('rootfsBytesOf', () => {
     expect(rootfsBytesOf('root:self')).toBeNull();
   });
 });
+
+describe('DockerExecutor writeFiles (#18)', () => {
+  it('logs one line per file and a batch summary with counts, bytes and ms', async () => {
+    const logged: string[] = [];
+    const { docker, execs } = stubDocker();
+    const writing = executor(docker, (msg) => logged.push(msg)).writeFiles(
+      'box',
+      [
+        { path: '/home/user/a.txt', content: Buffer.from('aaa') },
+        { path: '/home/user/b.txt', content: Buffer.from('bb') },
+      ],
+    );
+    end(await started(execs, 0), 0);
+    end(await started(execs, 1), 0);
+    await expect(writing).resolves.toBeUndefined();
+
+    expect(logged).toHaveLength(3);
+    expect(logged[0]).toMatch(/^writeFiles box: wrote \/home\/user\/a\.txt \(3 bytes\) in \d+ms$/);
+    expect(logged[1]).toMatch(/^writeFiles box: wrote \/home\/user\/b\.txt \(2 bytes\) in \d+ms$/);
+    expect(logged[2]).toMatch(/^writeFiles box: 2\/2 files, 5 bytes in \d+ms$/);
+  });
+
+  it('a fail-fast batch still reports what it wrote before the throw', async () => {
+    const logged: string[] = [];
+    const { docker, execs } = stubDocker();
+    const writing = executor(docker, (msg) => logged.push(msg)).writeFiles(
+      'box',
+      [
+        { path: '/home/user/ok.txt', content: Buffer.from('y') },
+        { path: '/home/user/bad.txt', content: Buffer.from('n') },
+      ],
+    );
+    end(await started(execs, 0), 0);
+    // The writeFiles exec carries its payload on stdin — the stub's stream
+    // is already EOF by the time the exec starts, so only the exit code is
+    // ours to set; the message's stderr tail stays stub-empty.
+    end(await started(execs, 1), 1);
+    await expect(writing).rejects.toThrow(
+      'writing /home/user/bad.txt in box failed (exit 1)',
+    );
+
+    expect(logged).toHaveLength(2);
+    expect(logged[0]).toMatch(/^writeFiles box: wrote \/home\/user\/ok\.txt \(1 bytes\) in \d+ms$/);
+    // Only what got written counts: the thrown file is not in the sum.
+    expect(logged[1]).toMatch(/^writeFiles box: 1\/2 files, 1 bytes in \d+ms$/);
+  });
+});
