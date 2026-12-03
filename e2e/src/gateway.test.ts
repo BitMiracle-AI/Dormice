@@ -437,12 +437,6 @@ describe.skipIf(skip)('the gateway in front of two daemons', () => {
   });
 
   it('the active gate (2 per node here) refuses with a 503 naming every node, and reopens when a sandbox is destroyed', async () => {
-    const baseline = new Map(
-      (await listNodes()).map((n) => [
-        n.id,
-        n.reading?.sandboxes.byState.active ?? 0,
-      ]),
-    );
     const names: string[] = [];
     try {
       const refusal = await until(async () => {
@@ -479,19 +473,27 @@ describe.skipIf(skip)('the gateway in front of two daemons', () => {
       await Promise.all(names.map((name) => viaGateway().destroySandbox(name)));
       // Leave the fleet as found: the gate reads the nodes' readings, which
       // catch up with the destroys at their next check-in — the next test
-      // must not inherit a closed gate.
+      // must not inherit a closed gate. "Caught up" is judged against each
+      // node's own ledger, asked now, never against a reading remembered
+      // from before the test: that one may still count a sandbox an earlier
+      // test has just destroyed, a number no later reading returns to (#19).
       await until(
-        async () =>
-          (await listNodes()).every(
-            (n) =>
-              n.reading?.sandboxes.byState.active === baseline.get(n.id) &&
-              n.placedSinceCheckIn === 0,
-          )
-            ? true
-            : undefined,
+        async () => {
+          const listed = await listNodes();
+          const caughtUp = await Promise.all(
+            listed.map(async (n) => {
+              const { sandboxes } = await direct(n.id).listSandboxes();
+              const active = sandboxes.filter((s) => s.state === 'active');
+              return (
+                n.reading?.sandboxes.byState.active === active.length &&
+                n.placedSinceCheckIn === 0
+              );
+            }),
+          );
+          return caughtUp.every(Boolean) ? true : undefined;
+        },
         // CI runners schedule the nodes' 1s check-ins loosely, and under
-        // load the readings land slower still — this deadline expired twice
-        // in CI (pipelines 17180/17237) while the test body itself passed.
+        // load the readings land slower still.
         60_000,
       );
     }
