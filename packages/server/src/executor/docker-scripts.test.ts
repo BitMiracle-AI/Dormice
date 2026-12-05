@@ -1,11 +1,13 @@
 import { spawn } from 'node:child_process';
 import {
   chmod,
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -304,10 +306,13 @@ describe('buildWriteBatchTar: the manifest-and-index ustar shape', () => {
 });
 
 /**
- * Refusal paths that exit before any mv: these run wherever a bash and a
- * tar exist — a Mac dev box included, like the per-file refusals above.
+ * The happy paths end in `cat >`, WRITE_FILE_SCRIPT's own landing — and
+ * every other ingredient (bash, mktemp, bsdtar/GNU tar, read -d '') runs
+ * on a Mac dev box the same as in the Ubuntu sandbox, so the whole
+ * behavioral exam runs here rather than behind a Linux gate. The
+ * gVisor/overlay physics stay the executor contract's job on CI.
  */
-describe('WRITE_BATCH_SCRIPT: the refusals that come before any move', () => {
+describe('WRITE_BATCH_SCRIPT against a live bash', () => {
   const roots: string[] = [];
 
   afterEach(async () => {
@@ -329,8 +334,136 @@ describe('WRITE_BATCH_SCRIPT: the refusals that come before any move', () => {
     expect(run.stdout).toBe('');
   });
 
+  it('writes the whole batch: deep parents, overwrites, byte-exact content', async () => {
+    const root = await stage();
+    await writeFile(path.join(root, 'old.txt'), 'stale');
+    const files: FileToWrite[] = [
+      { path: 'one.txt', content: Buffer.from('first') },
+      {
+        path: `${root}/made/up/deep/two.bin`,
+        content: Buffer.from([1, 2, 3, 0, 255]),
+      },
+      { path: `${root}/old.txt`, content: Buffer.from('fresh') },
+    ];
+    const run = await runBatchScript(
+      await batchArchive(files, [
+        `${root}/one.txt`,
+        `${root}/made/up/deep/two.bin`,
+        `${root}/old.txt`,
+      ]),
+    );
+    expect(run.exit).toBe(0);
+    expect(run.stdout).toBe('');
+    expect(await readFile(path.join(root, 'one.txt'), 'utf8')).toBe('first');
+    expect(
+      await readFile(path.join(root, 'made/up/deep/two.bin')),
+    ).toEqual(Buffer.from([1, 2, 3, 0, 255]));
+    expect(await readFile(path.join(root, 'old.txt'), 'utf8')).toBe('fresh');
+  });
+
+  it('a symlinked target is written through, the link and its mode untouched', async () => {
+    // The landing must stay `cat >`: a rename would swap the link itself
+    // for a regular file and re-stamp the mode — a behavior the per-file
+    // channel never had (Dormice#22 review, supervised).
+    const root = await stage();
+    const real = path.join(root, 'real.txt');
+    await writeFile(real, 'before', { mode: 0o600 });
+    const link = path.join(root, 'link.txt');
+    await mkdir(path.join(root, 'out'));
+    await writeFile(path.join(root, 'out', 'content.txt'), 'after');
+    await symlink(real, link);
+    const files: FileToWrite[] = [
+      { path: link, content: Buffer.from('after') },
+    ];
+    const run = await runBatchScript(
+      await batchArchive(files, files.map((f) => f.path)),
+    );
+    expect(run.exit).toBe(0);
+    // The link still links (lstat: stat would follow it); the pointed-to
+    // file got the content and kept its own 0600 (a rename would have
+    // left a fresh mode on a new file).
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+    expect((await stat(real)).mode & 0o777).toBe(0o600);
+    expect(await readFile(real, 'utf8')).toBe('after');
+  });
+
+  it('fails fast in array order: the earlier file stays written, the later never lands', async () => {
+    const root = await stage();
+    await mkdir(path.join(root, 'occupied'));
+    const files: FileToWrite[] = [
+      { path: `${root}/before.txt`, content: Buffer.from('landed') },
+      { path: `${root}/occupied`, content: Buffer.from('x') },
+      { path: `${root}/after.txt`, content: Buffer.from('never') },
+    ];
+    const run = await runBatchScript(
+      await batchArchive(files, files.map((f) => f.path)),
+    );
+    expect(run.exit).toBe(NOT_A_FILE_EXIT);
+    expect(run.stdout).toBe('1\n');
+    expect(await readFile(path.join(root, 'before.txt'), 'utf8')).toBe(
+      'landed',
+    );
+    await expect(readFile(path.join(root, 'after.txt'))).rejects.toThrow();
+  });
+
+  it('a repeated path settles on the last content, like per-file writes', async () => {
+    const root = await stage();
+    const files: FileToWrite[] = [
+      { path: `${root}/dup.txt`, content: Buffer.from('older') },
+      { path: `${root}/dup.txt`, content: Buffer.from('newer') },
+    ];
+    const run = await runBatchScript(
+      await batchArchive(files, files.map((f) => f.path)),
+    );
+    expect(run.exit).toBe(0);
+    expect(await readFile(path.join(root, 'dup.txt'), 'utf8')).toBe('newer');
+  });
+
+  it('an overwritten file keeps its own mode, like `cat >` would', async () => {
+    // The staging member carries the umask's mode; the target's must
+    // survive — the second of the two semantic drifts the review pinned.
+    const root = await stage();
+    const target = path.join(root, 'modes.txt');
+    await writeFile(target, 'old', { mode: 0o640 });
+    const files: FileToWrite[] = [
+      { path: target, content: Buffer.from('new') },
+    ];
+    const run = await runBatchScript(
+      await batchArchive(files, files.map((f) => f.path)),
+    );
+    expect(run.exit).toBe(0);
+    expect((await stat(target)).mode & 0o777).toBe(0o640);
+    expect(await readFile(target, 'utf8')).toBe('new');
+  });
+
+  it('a manifest line whose member never unpacked is a failure, never a silent zero exit', async () => {
+    // The audit pass is the count-and-path check: hand it a truncated
+    // batch (two manifest records, one payload member) and the missing
+    // file must stop the script with its index — not pass as success.
+    const root = await stage();
+    const archive = await batchArchive(
+      [
+        { path: `${root}/there.txt`, content: Buffer.from('y') },
+        { path: `${root}/absent.txt`, content: Buffer.from('n') },
+      ],
+      [`${root}/there.txt`, `${root}/absent.txt`],
+    );
+    // Strip member "1": header (512) + its payload — everything after the
+    // end of member "0" minus the archive's zero blocks.
+    const members = tarMembers(archive);
+    const truncated = archive.subarray(
+      0,
+      archive.length - 512 - members[2]!.data.length - ((512 - (members[2]!.data.length % 512)) % 512) - 1024,
+    );
+    const run = await runBatchScript(truncated);
+    expect(run.exit).toBe(1);
+    expect(run.stdout).toBe('1\n');
+    expect(await readFile(path.join(root, 'there.txt'), 'utf8')).toBe('y');
+    await expect(readFile(path.join(root, 'absent.txt'))).rejects.toThrow();
+  });
+
   it.skipIf(isRoot)(
-    'an unwritable existing target refuses with its index, nothing moved',
+    'an unwritable existing target refuses with its index, nothing copied',
     async () => {
       const root = await stage();
       const frozen = path.join(root, 'frozen.txt');
@@ -344,117 +477,32 @@ describe('WRITE_BATCH_SCRIPT: the refusals that come before any move', () => {
       );
       expect(run.exit).toBe(PERMISSION_DENIED_EXIT);
       expect(run.stdout).toBe('0\n');
-      // Nothing moved: the old content is still the file's — readable
+      // Nothing landed: the old content is still the file's — readable
       // again once the test gives the mode back.
       await chmod(frozen, 0o644);
       expect(await readFile(frozen, 'utf8')).toBe('old');
     },
   );
-});
 
-/**
- * The happy paths end in `mv -T`, GNU-only (the sandbox is Ubuntu; the
- * per-file channel's MOVE_SCRIPT already leans on the same flag) — so
- * these live behind the Linux gate, like the docker-dependent suites:
- * the executor contract on the CI runner is the other leg of the exam.
- */
-describe.skipIf(process.platform !== 'linux')(
-  'WRITE_BATCH_SCRIPT: the moving happy paths (GNU mv -T)',
-  () => {
-    const roots: string[] = [];
-
-    afterEach(async () => {
-      for (const root of roots.splice(0)) {
-        await chmod(root, 0o755).catch(() => {});
-        await rm(root, { recursive: true, force: true });
-      }
-    });
-
-    async function stage(): Promise<string> {
-      const root = await mkdtemp(path.join(tmpdir(), 'dormice-batch-'));
-      roots.push(root);
-      return root;
-    }
-
-    it('writes the whole batch: deep parents, overwrites, byte-exact content', async () => {
+  it.skipIf(isRoot)(
+    'a target under an unwritable ancestor stops the batch with its index',
+    async () => {
       const root = await stage();
-      await writeFile(path.join(root, 'old.txt'), 'stale');
+      await mkdir(path.join(root, 'locked'), { recursive: true });
+      await chmod(path.join(root, 'locked'), 0o555);
       const files: FileToWrite[] = [
-        { path: 'one.txt', content: Buffer.from('first') },
+        { path: `${root}/ok.txt`, content: Buffer.from('fine') },
         {
-          path: `${root}/made/up/deep/two.bin`,
-          content: Buffer.from([1, 2, 3, 0, 255]),
+          path: `${root}/locked/inner/target.txt`,
+          content: Buffer.from('refused'),
         },
-        { path: `${root}/old.txt`, content: Buffer.from('fresh') },
-      ];
-      const run = await runBatchScript(
-        await batchArchive(files, [
-          `${root}/one.txt`,
-          `${root}/made/up/deep/two.bin`,
-          `${root}/old.txt`,
-        ]),
-      );
-      expect(run.exit).toBe(0);
-      expect(run.stdout).toBe('');
-      expect(await readFile(path.join(root, 'one.txt'), 'utf8')).toBe('first');
-      expect(
-        await readFile(path.join(root, 'made/up/deep/two.bin')),
-      ).toEqual(Buffer.from([1, 2, 3, 0, 255]));
-      expect(await readFile(path.join(root, 'old.txt'), 'utf8')).toBe('fresh');
-    });
-
-    it('fails fast in array order: the earlier file stays written, the later never lands', async () => {
-      const root = await stage();
-      await mkdir(path.join(root, 'occupied'));
-      const files: FileToWrite[] = [
-        { path: `${root}/before.txt`, content: Buffer.from('landed') },
-        { path: `${root}/occupied`, content: Buffer.from('x') },
-        { path: `${root}/after.txt`, content: Buffer.from('never') },
       ];
       const run = await runBatchScript(
         await batchArchive(files, files.map((f) => f.path)),
       );
-      expect(run.exit).toBe(NOT_A_FILE_EXIT);
+      expect(run.exit).toBe(PERMISSION_DENIED_EXIT);
       expect(run.stdout).toBe('1\n');
-      expect(await readFile(path.join(root, 'before.txt'), 'utf8')).toBe(
-        'landed',
-      );
-      await expect(readFile(path.join(root, 'after.txt'))).rejects.toThrow();
-    });
-
-    it('a repeated path settles on the last content, like per-file writes', async () => {
-      const root = await stage();
-      const files: FileToWrite[] = [
-        { path: `${root}/dup.txt`, content: Buffer.from('older') },
-        { path: `${root}/dup.txt`, content: Buffer.from('newer') },
-      ];
-      const run = await runBatchScript(
-        await batchArchive(files, files.map((f) => f.path)),
-      );
-      expect(run.exit).toBe(0);
-      expect(await readFile(path.join(root, 'dup.txt'), 'utf8')).toBe('newer');
-    });
-
-    it.skipIf(isRoot)(
-      'a target under an unwritable ancestor stops the batch with its index',
-      async () => {
-        const root = await stage();
-        await mkdir(path.join(root, 'locked'), { recursive: true });
-        await chmod(path.join(root, 'locked'), 0o555);
-        const files: FileToWrite[] = [
-          { path: `${root}/ok.txt`, content: Buffer.from('fine') },
-          {
-            path: `${root}/locked/inner/target.txt`,
-            content: Buffer.from('refused'),
-          },
-        ];
-        const run = await runBatchScript(
-          await batchArchive(files, files.map((f) => f.path)),
-        );
-        expect(run.exit).toBe(PERMISSION_DENIED_EXIT);
-        expect(run.stdout).toBe('1\n');
-        expect(await readFile(path.join(root, 'ok.txt'), 'utf8')).toBe('fine');
-      },
-    );
-  },
-);
+      expect(await readFile(path.join(root, 'ok.txt'), 'utf8')).toBe('fine');
+    },
+  );
+});

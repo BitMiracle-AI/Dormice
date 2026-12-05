@@ -83,8 +83,11 @@ export const WRITE_FILE_SCRIPT = [
  * names are indices precisely so no path ever becomes a member name,
  * which caps the ustar name field's 99-byte ceiling out of the protocol
  * (paths live in the manifest, size-unbounded). The script walks the
- * manifest in order and moves member n into manifest line n's path; a
- * repeated path just moves again, last content winning.
+ * manifest in order and copies member n into manifest line n's path with
+ * `cat >` — the very writer the per-file channel uses — so a symlinked
+ * target is written through (not replaced) and an overwritten file keeps
+ * its own mode (not the staging umask); a repeated path just copies
+ * again, last content winning.
  *
  * Error semantics are the per-file channel's, preserved line for line:
  * files land in array order, each one passing the very checks
@@ -101,15 +104,17 @@ export const WRITE_FILE_SCRIPT = [
  *
  * After the loop a final pass re-checks every manifest path is now a
  * regular file: the count-and-path audit the batch channel owes the
- * caller before it may claim success.
+ * caller before it may claim success — a manifest line whose member never
+ * unpacked cannot slip through as a silent zero exit.
  */
 export const WRITE_BATCH_SCRIPT = [
   'w=$(mktemp -d) || exit 1',
   "trap 'rm -rf -- \"$w\"' EXIT",
   'mkdir -- "$w/p" || exit 1',
   // --no-same-owner/--no-same-permissions: the archive's uid/gid/mode are
-  // packaging dust — extracted files get the running user's and the umask,
-  // exactly what `cat >` would have produced.
+  // packaging dust — extracted staging files get the running user's and
+  // the umask, and the real mode semantics stay with the target, decided
+  // by the `cat >` below exactly as the per-file channel decides them.
   'tar -x -f - --no-same-owner --no-same-permissions -C "$w/p" || exit 1',
   'm="$w/p/_m"',
   '[ -f "$m" ] || exit 1',
@@ -117,7 +122,7 @@ export const WRITE_BATCH_SCRIPT = [
   "while IFS= read -r -d '' p; do",
   '  src="$w/p/$n"',
   // Member names are indices, so a repeated path unpacks twice — the
-  // second line simply moves the later member over the target again,
+  // second line simply copies the later member over the target again,
   // and the last content wins, exactly what per-file writes would leave.
   '  if [ -e "$src" ]; then',
   `    [ ! -e "$p" ] || [ -f "$p" ] || { printf '%s\\n' "$n"; exit ${NOT_A_FILE_EXIT}; }`,
@@ -125,7 +130,10 @@ export const WRITE_BATCH_SCRIPT = [
   `    [ -w "$d" ] || { printf '%s\\n' "$n"; exit ${PERMISSION_DENIED_EXIT}; }`,
   `    [ ! -e "$p" ] || [ -w "$p" ] || { printf '%s\\n' "$n"; exit ${PERMISSION_DENIED_EXIT}; }`,
   '    mkdir -p -- "$(dirname -- "$p")" || { printf \'%s\\n\' "$n"; exit 1; }',
-  '    mv -T -f -- "$src" "$p" || { printf \'%s\\n\' "$n"; exit 1; }',
+  // The landing itself is WRITE_FILE_SCRIPT's landing, byte for byte:
+  // `cat >` writes through a symlink and keeps an overwritten file's
+  // mode, where a rename would swap the link and re-stamp the mode.
+  '    cat > "$p" < "$src" || { printf \'%s\\n\' "$n"; exit 1; }',
   '  fi',
   '  n=$((n+1))',
   'done < "$m"',
