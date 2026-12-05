@@ -20,11 +20,11 @@ stages:
 validate:
   stage: validate
   image: node:24-bookworm
-  # 首跑诊断（2026-11-28）：夜窗 mirror 全链超时回退 Docker Hub 直连被黑洞，拉镜像挂死
-  # 90min+；已手动补拉镜像落 r730a02 宿主本地（8 runner 共享同 daemon，pull policy
-  # if-not-present 直接复用）。收敛 r730a02 标签保证确定性（该宿主 daemon 挂
-  # daocloud/1ms/1panel 三源 mirror）。
-  tags: [r730a02]
+  # 2026-12-05：a02 runner 池已随 CI 农场迁移（12-04 owner 令）整体退役（宿主容器
+  # 已删），收敛 r730a02 标签的镜像确定性权宜随之失效——回归设计态通用 farm tag
+  # （与 keke-science 主配置同口径）。注意：node:24-bookworm 在 farm 宿主 daemon
+  # 首拉若遇 mirror 黑洞（2026-11-28 a02 夜窗教训），需在 farm 宿主预拉镜像兜底。
+  tags: [docker, linux, amd64]
   cache:
     key:
       files:
