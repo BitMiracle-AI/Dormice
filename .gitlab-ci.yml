@@ -20,11 +20,13 @@ stages:
 validate:
   stage: validate
   image: node:24-bookworm
-  # 首跑诊断（2026-11-28）：夜窗 mirror 全链超时回退 Docker Hub 直连被黑洞，拉镜像挂死
-  # 90min+；已手动补拉镜像落 r730a02 宿主本地（8 runner 共享同 daemon，pull policy
-  # if-not-present 直接复用）。收敛 r730a02 标签保证确定性（该宿主 daemon 挂
-  # daocloud/1ms/1panel 三源 mirror）。
-  tags: [r730a02]
+  # 2026-12-05：a02 runner 池已随 CI 农场迁移（12-04 owner 令）整体退役（宿主容器
+  # 已删），收敛 r730a02 标签的权宜随之失效。通用 farm tag 不够——e2e 的 vitest
+  # globalSetup 起真实 daemon（setup/daemon.ts bootDaemon）需要 docker 执行面：
+  # cw runner 容器无 docker.sock 挂载，e2e daemon 10s 起不来（job 177189 实败）；
+  # a03 复役 runner 带 /var/run/docker.sock 挂载（自 a02 同构配置继承）。故钉
+  # a03 = 通用 tag AND 主机 pin 四元组，与 oma 仓 12-04 迁移例外钉法同构。
+  tags: [docker, linux, amd64, r730a03]
   cache:
     key:
       files:

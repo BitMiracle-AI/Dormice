@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /Users/wuzhiguo/.claude/skills/agent-team-orchestrator/scripts/agent-hooks/hook.py session-start --config /Users/wuzhiguo/projects/dormice-worktrees/team-foundation/.claude/agent-hooks.json --name dormice-supervisor --pinned --host gitlab.fanmikeji.cn --project wuzhiguo/Dormice",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /Users/wuzhiguo/.claude/skills/agent-team-orchestrator/scripts/agent-hooks/hook.py stop --config /Users/wuzhiguo/projects/dormice-worktrees/team-foundation/.claude/agent-hooks.json --name dormice-supervisor --pinned --host gitlab.fanmikeji.cn --project wuzhiguo/Dormice --report-only",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
