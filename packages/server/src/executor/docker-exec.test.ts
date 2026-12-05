@@ -1,8 +1,9 @@
-import { PassThrough } from 'node:stream';
+import { Duplex, PassThrough } from 'node:stream';
 import { EXEC_END_GRACE_SECONDS } from '@dormice/shared';
 import type Docker from 'dockerode';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EXEC_END_SILENCE_SECONDS, VERB_DEADLINE_SECONDS } from './deadline';
+import { NotAFileError, PermissionDeniedError } from './executor';
 import { DockerExecutor, rootfsBytesOf } from './docker';
 import { FILE_OP_TIMEOUT_SECONDS } from './docker-scripts';
 import { END_PROBE_MS } from './docker-streams';
@@ -545,5 +546,105 @@ describe('DockerExecutor writeFiles (#18, #22)', () => {
 
     expect(logged).toHaveLength(1);
     expect(logged[0]).toMatch(/^writeFiles box: 0\/2 files, 0 bytes in \d+ms$/);
+  });
+
+  /**
+   * A stub whose attach stream keeps its two directions apart, as the
+   * real hijacked socket does: what the daemon pipes in is collected as
+   * stdin, and the batch script's stdout protocol line is the test's to
+   * send — on the plain PassThrough the daemon's own demux would eat the
+   * frames as garbage behind the tar bytes.
+   */
+  function writeStub() {
+    const stdin: Buffer[] = [];
+    const stub = stubDocker(async (exec) => {
+      exec.stream = new Duplex({
+        read() {},
+        write(chunk: Buffer, _encoding, callback) {
+          stdin.push(chunk);
+          callback();
+        },
+      }) as unknown as PassThrough;
+      return exec.stream;
+    });
+    return { ...stub, stdin: () => Buffer.concat(stdin) };
+  }
+
+  const threeFiles = [
+    { path: '/home/user/ok.txt', content: Buffer.from('y') },
+    { path: 'bad.txt', content: Buffer.from('nn') },
+    { path: '/home/user/never.txt', content: Buffer.from('zzz') },
+  ];
+
+  /** A batch whose script stops at index `index` with `exitCode`; no index line when undefined. */
+  async function failedBatch(index: number | undefined, exitCode: number) {
+    const logged: string[] = [];
+    const { docker, execs } = writeStub();
+    const outcome = executor(docker, (msg) => logged.push(msg))
+      .writeFiles('box', threeFiles)
+      .then(
+        () => null,
+        (error: Error) => error,
+      );
+    const exec = await started(execs, 0);
+    if (index !== undefined) {
+      exec.stream.push(stdoutFrame(`${index}\n`));
+    }
+    exec.info = { ...exec.info, Running: false, ExitCode: exitCode };
+    exec.stream.push(null);
+    return { error: await outcome, logged, execs };
+  }
+
+  it('a fail-fast batch names the file it stopped at and reports what it wrote before the throw', async () => {
+    const { error, logged, execs } = await failedBatch(1, 1);
+    expect(error?.message).toBe(
+      'writing /home/user/bad.txt in box failed (exit 1)',
+    );
+    expect(execs).toHaveLength(1);
+    expect(logged).toHaveLength(1);
+    // Only what got written counts: the thrown file is not in the sum.
+    expect(logged[0]).toMatch(/^writeFiles box: 1\/3 files, 1 bytes in \d+ms$/);
+  });
+
+  it('a batch stopping at a non-regular file is a NotAFileError for that path', async () => {
+    const { error, logged } = await failedBatch(1, 45);
+    expect(error).toBeInstanceOf(NotAFileError);
+    expect(error?.message).toBe('not a regular file: /home/user/bad.txt');
+    expect(logged[0]).toMatch(/^writeFiles box: 1\/3 files, 1 bytes in \d+ms$/);
+  });
+
+  it('a batch stopping at an unwritable path is a PermissionDeniedError for that path', async () => {
+    const { error, logged } = await failedBatch(2, 49);
+    expect(error).toBeInstanceOf(PermissionDeniedError);
+    expect(error?.message).toBe(
+      'cannot write /home/user/never.txt: the sandbox user lacks write permission there — use a workspace-relative path (lands under /home/user) or another user-writable absolute path',
+    );
+    expect(logged[0]).toMatch(/^writeFiles box: 2\/3 files, 3 bytes in \d+ms$/);
+  });
+
+  it('a batch that could not be staged blames no file and counts nothing', async () => {
+    // A staging wreck (mktemp, unpack) exits without an index line — the
+    // daemon must not guess a path from the prose on stderr.
+    const { error, logged } = await failedBatch(undefined, 1);
+    expect(error?.message).toBe('writing 3 files in box failed (exit 1)');
+    expect(logged[0]).toMatch(/^writeFiles box: 0\/3 files, 0 bytes in \d+ms$/);
+  });
+
+  it('the batch tar itself rides the exec stdin: manifest records in array order, paths resolved', async () => {
+    const { stdin, execs, docker } = writeStub();
+    const writing = executor(docker).writeFiles('box', [
+      { path: '/home/user/a.txt', content: Buffer.from('a') },
+      { path: 'sub/b.txt', content: Buffer.from('bb') },
+    ]);
+    const exec = await started(execs, 0);
+    // end() would close only the duplex's write side; the daemon's reader
+    // waits for the read side, so the end is pushed by hand.
+    exec.info = { ...exec.info, Running: false, ExitCode: 0 };
+    exec.stream.push(null);
+    await expect(writing).resolves.toBeUndefined();
+    const text = stdin().toString('latin1');
+    expect(text).toContain('ustar');
+    expect(text).toContain('/home/user/a.txt\0');
+    expect(text).toContain('/home/user/sub/b.txt\0');
   });
 });
