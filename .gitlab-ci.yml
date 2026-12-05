@@ -21,10 +21,12 @@ validate:
   stage: validate
   image: node:24-bookworm
   # 2026-12-05：a02 runner 池已随 CI 农场迁移（12-04 owner 令）整体退役（宿主容器
-  # 已删），收敛 r730a02 标签的镜像确定性权宜随之失效——回归设计态通用 farm tag
-  # （与 keke-science 主配置同口径）。注意：node:24-bookworm 在 farm 宿主 daemon
-  # 首拉若遇 mirror 黑洞（2026-11-28 a02 夜窗教训），需在 farm 宿主预拉镜像兜底。
-  tags: [docker, linux, amd64]
+  # 已删），收敛 r730a02 标签的权宜随之失效。通用 farm tag 不够——e2e 的 vitest
+  # globalSetup 起真实 daemon（setup/daemon.ts bootDaemon）需要 docker 执行面：
+  # cw runner 容器无 docker.sock 挂载，e2e daemon 10s 起不来（job 177189 实败）；
+  # a03 复役 runner 带 /var/run/docker.sock 挂载（自 a02 同构配置继承）。故钉
+  # a03 = 通用 tag AND 主机 pin 四元组，与 oma 仓 12-04 迁移例外钉法同构。
+  tags: [docker, linux, amd64, r730a03]
   cache:
     key:
       files:
