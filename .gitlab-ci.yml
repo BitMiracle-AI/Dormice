@@ -67,7 +67,10 @@ validate:
 deploy-r730a02:
   stage: deploy
   image: node:24-bookworm
-  tags: [r730a02]
+  # 2026-12-05：runner 执行面迁至 a03 farm（12-04 CI 迁移收尾，a02 runner 池已退役）；
+  # 部署目标机不变（ssh wuzhiguo@100.64.0.45，tailscale 网内 a03→a02 可达），钉
+  # a03 与 validate 同款四元组。job 名与环境名保留 r730a02 字样指部署目标机语义。
+  tags: [docker, linux, amd64, r730a03]
   needs: [validate]
   environment:
     name: production-r730a02
@@ -99,7 +102,9 @@ deploy-r730a02:
 .feishu_notify: &feishu_notify
   stage: notify
   image: zot.tun.fanmikeji.cn/ci/docker-tools:24-bash
-  tags: [r730a02]
+  # 与 deploy 锁步迁至 a03 farm（12-04 收尾）；zot 镜像在 a03 daemon 首拉若失败，
+  # allow_failure 兜底不连累 pipeline（通知卡缺失可见后补）。
+  tags: [docker, linux, amd64, r730a03]
   needs: [deploy-r730a02]
   interruptible: false
   allow_failure: true
