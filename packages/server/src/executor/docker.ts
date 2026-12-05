@@ -61,7 +61,12 @@ import {
   TOO_LARGE_EXIT,
   WATCH_BACKSTOP_SECONDS,
   WATCH_SCRIPT,
+  WRITE_BATCH_SCRIPT,
   WRITE_FILE_SCRIPT,
+  buildWriteBatchTar,
+  cannotWriteMessage,
+  writeBatchError,
+  writtenBeforeFailure,
 } from './docker-scripts';
 import {
   CallbackSink,
@@ -239,14 +244,8 @@ export function rootfsBytesOf(annotation: string | undefined): number | null {
  */
 export { namesRegistry };
 
-/**
- * Messages for the structured permission refusal (exit PERMISSION_DENIED_EXIT).
- * The hint is the point: a model told "Permission denied" retries the same
- * root-level path forever — told where it can write, it recovers in one step.
- */
-function cannotWriteMessage(path: string): string {
-  return `cannot write ${path}: the sandbox user lacks write permission there — use a workspace-relative path (lands under /home/user) or another user-writable absolute path`;
-}
+// cannotWriteMessage moved next to the scripts and their parsers it
+// belongs with (docker-scripts.ts) — the batch error parser composes it.
 
 function cannotReadMessage(path: string): string {
   return `cannot read ${path}: the sandbox user lacks read permission there — read a file the sandbox user can access`;
@@ -2139,47 +2138,46 @@ export class DockerExecutor implements Executor {
   ): Promise<void> {
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
-    // Dormice#18: per-file and batch timing. The prepare segment of a cold
-    // start lands here and had no internal decomposition — one line per
-    // file, one summary for the batch, so a slow write can be told apart
-    // from many writes.
+    // Dormice#18: batch timing — the prepare segment of a cold start lands
+    // here and one line per batch tells a slow write from many writes.
+    // Dormice#22: the batch used to be N per-file execs, each paying the
+    // ~2.5s gVisor exec tax (10 files = 25.5s of pure tax, Case#26); it is
+    // one exec now, the whole batch crossing as a single tar stream
+    // (buildWriteBatchTar <-> WRITE_BATCH_SCRIPT, one wire format) — the
+    // per-file log lines went with the per-file execs, the summary line
+    // keeps carrying totalFiles/totalBytes/totalMs.
     const batchStarted = Date.now();
     let written = 0;
-    let totalBytes = 0;
+    // The script walks the manifest in array order and stops at the
+    // first refusal — so the index it reports is exactly the count of
+    // files already written, and those stay written: the batch saves
+    // round-trips, it is not a transaction, as the protocol documents.
+    const paths = files.map((file) => resolveSandboxPath(file.path));
     try {
-      // In array order, failing fast — the batch saves round-trips, it is not
-      // a transaction; earlier files stay written, as the protocol documents.
-      for (const file of files) {
-        const path = resolveSandboxPath(file.path);
-        const fileStarted = Date.now();
-        const run = await this.runInContainer(container, sandboxId, {
-          cmd: ['bash', '-c', WRITE_FILE_SCRIPT, 'bash', path],
-          timeoutSeconds: FILE_OP_TIMEOUT_SECONDS,
-          outputCap: EXEC_OUTPUT_LIMIT_BYTES,
-          stdin: file.content,
-          user,
-        });
-        if (run.exitCode === NOT_A_FILE_EXIT) {
-          throw new NotAFileError(`not a regular file: ${path}`);
-        }
-        if (run.exitCode === PERMISSION_DENIED_EXIT) {
-          throw new PermissionDeniedError(cannotWriteMessage(path));
-        }
-        if (run.exitCode !== 0) {
-          throw new Error(
-            `writing ${path} in ${sandboxId} failed (exit ${run.exitCode}): ${run.stderr.text().trim()}`,
-          );
-        }
-        written += 1;
-        totalBytes += file.content.length;
-        this.log(
-          `writeFiles ${sandboxId}: wrote ${path} (${file.content.length} bytes) in ${Date.now() - fileStarted}ms`,
+      const run = await this.runInContainer(container, sandboxId, {
+        cmd: ['bash', '-c', WRITE_BATCH_SCRIPT],
+        timeoutSeconds: FILE_OP_TIMEOUT_SECONDS,
+        outputCap: EXEC_OUTPUT_LIMIT_BYTES,
+        stdin: buildWriteBatchTar(files, paths),
+        user,
+      });
+      if (run.exitCode !== 0) {
+        written = writtenBeforeFailure(run.stdout, files.length);
+        throw writeBatchError(
+          run.exitCode,
+          run.stdout,
+          run.stderr.text().trim(),
+          paths,
+          sandboxId,
         );
       }
+      written = files.length;
     } finally {
       // Even a fail-fast batch reports what it got done before the throw.
       this.log(
-        `writeFiles ${sandboxId}: ${written}/${files.length} files, ${totalBytes} bytes in ${Date.now() - batchStarted}ms`,
+        `writeFiles ${sandboxId}: ${written}/${files.length} files, ${files
+          .slice(0, written)
+          .reduce((sum, file) => sum + file.content.length, 0)} bytes in ${Date.now() - batchStarted}ms`,
       );
     }
   }

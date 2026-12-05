@@ -1,4 +1,22 @@
-import type { SandboxEntry, WatchEvent } from './executor';
+import { Readable } from 'node:stream';
+import { resolveSandboxPath } from '@dormice/shared';
+import { CappedBuffer } from './docker-streams';
+import { NotAFileError, PermissionDeniedError } from './executor';
+import type {
+  FileToWrite,
+  SandboxEntry,
+  WatchEvent,
+} from './executor';
+
+/**
+ * Messages for the structured permission refusal (exit PERMISSION_DENIED_EXIT).
+ * The hint is the point: a model told "Permission denied" retries the same
+ * root-level path forever — told where it can write, it recovers in one step.
+ * The batch channel's error parser (below) composes with them.
+ */
+export function cannotWriteMessage(path: string): string {
+  return `cannot write ${path}: the sandbox user lacks write permission there — use a workspace-relative path (lands under /home/user) or another user-writable absolute path`;
+}
 
 /**
  * Every script the DockerExecutor runs inside a sandbox, with the parsers
@@ -49,6 +67,174 @@ export const WRITE_FILE_SCRIPT = [
   `[ ! -e "$1" ] || [ -w "$1" ] || exit ${PERMISSION_DENIED_EXIT}`,
   'mkdir -p -- "$(dirname -- "$1")" && exec cat > "$1"',
 ].join('\n');
+
+/**
+ * The batch write's wire format, both ends in this file: buildWriteBatchTar
+ * (the daemon side) produces the tar this script consumes. One exec carries
+ * the whole batch — the per-file shape (WRITE_FILE_SCRIPT per file) costs
+ * one gVisor exec each (~2.5s under runsc), which turned a 10-file skill
+ * upload into 25s of pure exec tax (Dormice#22, Case#26).
+ *
+ * The tar arrives on stdin and is unpacked straight into a private tmp
+ * directory — no tar file on disk, the pipe never becomes a heap-sized
+ * buffer on either side. Member zero is `_m`, the manifest: one NUL-
+ * terminated record per file, in array order, record body the absolute
+ * target path. Members 1..N are named by their index ("0", "1", ...) —
+ * names are indices precisely so no path ever becomes a member name,
+ * which caps the ustar name field's 99-byte ceiling out of the protocol
+ * (paths live in the manifest, size-unbounded). The script walks the
+ * manifest in order and copies member n into manifest line n's path with
+ * `cat >` — the very writer the per-file channel uses — so a symlinked
+ * target is written through (not replaced) and an overwritten file keeps
+ * its own mode (not the staging umask); a repeated path just copies
+ * again, last content winning.
+ *
+ * Error semantics are the per-file channel's, preserved line for line:
+ * files land in array order, each one passing the very checks
+ * WRITE_FILE_SCRIPT makes before the first byte of the next is touched —
+ * a failure stops the loop with the same private exit code, and the files
+ * before it stay written (the batch is a round-trip saver, not a
+ * transaction — the protocol documents it). The failing index goes to
+ * stdout as one bare number, the last line there: the daemon reads it to
+ * name the offending path and to count what got written (the index is
+ * exactly the count of files before it). stdout carries the protocol and
+ * nothing else, so the daemon never has to grep it out of stderr noise —
+ * bash and tar complaints keep flowing to stderr, where the daemon only
+ * reads them as prose for the error message.
+ *
+ * After the loop a final pass re-checks every manifest path is now a
+ * regular file: the count-and-path audit the batch channel owes the
+ * caller before it may claim success — a manifest line whose member never
+ * unpacked cannot slip through as a silent zero exit.
+ */
+export const WRITE_BATCH_SCRIPT = [
+  'w=$(mktemp -d) || exit 1',
+  "trap 'rm -rf -- \"$w\"' EXIT",
+  'mkdir -- "$w/p" || exit 1',
+  // --no-same-owner/--no-same-permissions: the archive's uid/gid/mode are
+  // packaging dust — extracted staging files get the running user's and
+  // the umask, and the real mode semantics stay with the target, decided
+  // by the `cat >` below exactly as the per-file channel decides them.
+  'tar -x -f - --no-same-owner --no-same-permissions -C "$w/p" || exit 1',
+  'm="$w/p/_m"',
+  '[ -f "$m" ] || exit 1',
+  'n=0',
+  "while IFS= read -r -d '' p; do",
+  '  src="$w/p/$n"',
+  // Member names are indices, so a repeated path unpacks twice — the
+  // second line simply copies the later member over the target again,
+  // and the last content wins, exactly what per-file writes would leave.
+  '  if [ -e "$src" ]; then',
+  `    [ ! -e "$p" ] || [ -f "$p" ] || { printf '%s\\n' "$n"; exit ${NOT_A_FILE_EXIT}; }`,
+  '    d="$p"; while [ ! -d "$d" ]; do d="$(dirname -- "$d")"; done',
+  `    [ -w "$d" ] || { printf '%s\\n' "$n"; exit ${PERMISSION_DENIED_EXIT}; }`,
+  `    [ ! -e "$p" ] || [ -w "$p" ] || { printf '%s\\n' "$n"; exit ${PERMISSION_DENIED_EXIT}; }`,
+  '    mkdir -p -- "$(dirname -- "$p")" || { printf \'%s\\n\' "$n"; exit 1; }',
+  // The landing itself is WRITE_FILE_SCRIPT's landing, byte for byte:
+  // `cat >` writes through a symlink and keeps an overwritten file's
+  // mode, where a rename would swap the link and re-stamp the mode.
+  '    cat > "$p" < "$src" || { printf \'%s\\n\' "$n"; exit 1; }',
+  '  fi',
+  '  n=$((n+1))',
+  'done < "$m"',
+  'v=0',
+  "while IFS= read -r -d '' p; do",
+  '  [ -f "$p" ] || { printf \'%s\\n\' "$v"; exit 1; }',
+  '  v=$((v+1))',
+  'done < "$m"',
+  '[ "$v" -eq "$n" ] || exit 1',
+  'exit 0',
+].join('\n');
+
+/**
+ * The ustar writer behind WRITE_BATCH_SCRIPT. Streams — the whole batch
+ * never exists as one buffer: each chunk is yielded across the exec's
+ * stdin pipe as it is produced, the file contents themselves ride as the
+ * caller's own Buffer references (zero copies — the daemon's peak heap
+ * gain is one 512-byte header and the manifest, not the batch). The
+ * consumer end is the in-container tar, so the format is plain ustar:
+ * the header fields GNU tar must accept, nothing else.
+ *
+ * resolvedPaths must be resolveSandboxPath's output for files[i] — the
+ * manifest and the member indices are correct only under that contract
+ * (absolute, no `..`, no NUL; a NUL is impossible by schema, and it would
+ * truncate the manifest record the same way it truncates any path).
+ */
+export function buildWriteBatchTar(
+  files: FileToWrite[],
+  resolvedPaths: string[],
+): Readable {
+  // Records are NUL-terminated, one per file, in array order — read(1)
+  // with -d '' consumes them verbatim, newline-in-path included.
+  const manifest = Buffer.from(
+    resolvedPaths.map((path) => `${path}\0`).join(''),
+    'utf8',
+  );
+  const mtime = Math.floor(Date.now() / 1000);
+  function* chunks(): Generator<Buffer> {
+    yield ustarHeader('_m', manifest.length, mtime);
+    yield manifest;
+    yield pad512(manifest.length);
+    for (const [index, file] of files.entries()) {
+      yield ustarHeader(String(index), file.content.length, mtime);
+      yield file.content;
+      yield pad512(file.content.length);
+    }
+    yield BATCH_TAR_EOF;
+  }
+  const source = chunks();
+  return new Readable({
+    read(this: Readable) {
+      // One chunk per push until the pipe pushes back — the contents are
+      // references into files[], so an eager push would only queue
+      // pointers, but the pacing stays the pipe's.
+      let more = true;
+      while (more) {
+        const step = source.next();
+        if (step.done) {
+          this.push(null);
+          more = false;
+        } else {
+          more = this.push(step.value);
+        }
+      }
+    },
+  });
+}
+
+/** The two zero blocks every tar stream ends with. */
+const BATCH_TAR_EOF = Buffer.alloc(1024);
+
+/** 512-alignment padding for a payload of n bytes. */
+function pad512(n: number): Buffer {
+  return Buffer.alloc((512 - (n % 512)) % 512);
+}
+
+/**
+ * One POSIX ustar header: index-sized name (the manifest trick above
+ * keeps every name short), mode/uid/gid that --no-same-* throws away,
+ * the payload size, and the checksum the consumer validates. The size
+ * field holds 11 octal digits — 8 GiB, an order past the 16 MiB per-file
+ * schema cap.
+ */
+function ustarHeader(name: string, size: number, mtime: number): Buffer {
+  const header = Buffer.alloc(512);
+  header.write(name, 0, 100, 'utf8');
+  header.write('0000666\0', 100, 'utf8');
+  header.write('0000000\0', 108, 'utf8');
+  header.write('0000000\0', 116, 'utf8');
+  header.write(`${size.toString(8).padStart(11, '0')}\0`, 124, 'utf8');
+  header.write(`${mtime.toString(8).padStart(11, '0')}\0`, 136, 'utf8');
+  // The checksum field reads as spaces while the checksum is computed.
+  header.write('        ', 148, 8, 'utf8');
+  header.write('0', 156, 'utf8');
+  header.write('ustar\0', 257, 'utf8');
+  header.write('00', 263, 'utf8');
+  let sum = 0;
+  for (const byte of header) sum += byte;
+  header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 'utf8');
+  return header;
+}
 
 /** $1 = absolute path, $2 = size limit in bytes. Size gate before content: an over-limit file is refused, never truncated. */
 export const READ_FILE_SCRIPT = [
@@ -270,4 +456,64 @@ export function entryFromStatLine(
     owner,
     group,
   };
+}
+
+/**
+ * The batch write's one stdout protocol line: on failure WRITE_BATCH_SCRIPT
+ * prints the failing manifest index there before it exits — the last
+ * non-empty stdout line, a bare number. Anything else (or a line out of
+ * range) reads as "no index", which maps to the batch-level error form.
+ */
+export function failingIndex(stdout: CappedBuffer): number | undefined {
+  const lines = stdout
+    .text()
+    .split('\n')
+    .filter((line) => line.trim() !== '');
+  const last = lines.at(-1)?.trim();
+  const index =
+    last !== undefined && /^\d+$/.test(last) ? Number(last) : undefined;
+  return index;
+}
+
+/**
+ * How many files the fail-fast batch got written before the throw: the
+ * failing index, when the script could name one — everything before it
+ * moved into place. Without a nameable index nothing is claimed.
+ */
+export function writtenBeforeFailure(
+  stdout: CappedBuffer,
+  batchLength: number,
+): number {
+  const index = failingIndex(stdout);
+  return index !== undefined && index < batchLength ? index : 0;
+}
+
+/**
+ * The typed error a failed batch write throws — the per-file channel's
+ * vocabulary, kept intact: the private exit codes map 1:1 (NOT_A_FILE_EXIT
+ * -> NotAFile, PERMISSION_DENIED_EXIT -> PermissionDenied), and the message
+ * names the offending path the way the per-file exec would have. A refusal
+ * whose index the script did not report (a mangled stream, a broken
+ * manifest) degrades to the batch-level form rather than guessing a path.
+ */
+export function writeBatchError(
+  exitCode: number,
+  stdout: CappedBuffer,
+  stderrText: string,
+  paths: string[],
+  sandboxId: string,
+): Error {
+  const index = failingIndex(stdout);
+  const path =
+    index !== undefined && index < paths.length ? paths[index] : undefined;
+  if (exitCode === NOT_A_FILE_EXIT && path !== undefined) {
+    return new NotAFileError(`not a regular file: ${path}`);
+  }
+  if (exitCode === PERMISSION_DENIED_EXIT && path !== undefined) {
+    return new PermissionDeniedError(cannotWriteMessage(path));
+  }
+  const target = path ?? `${paths.length} files`;
+  return new Error(
+    `writing ${target} in ${sandboxId} failed (exit ${exitCode})${stderrText ? `: ${stderrText}` : ''}`,
+  );
 }
