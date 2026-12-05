@@ -473,49 +473,77 @@ describe('rootfsBytesOf', () => {
   });
 });
 
-describe('DockerExecutor writeFiles (#18)', () => {
-  it('logs one line per file and a batch summary with counts, bytes and ms', async () => {
+describe('DockerExecutor writeFiles (#18, #22)', () => {
+  /**
+   * #22: the batch crosses as one tar stream into ONE exec (N per-file
+   * execs each paid the ~2.5s gVisor exec tax). What the stub can watch is
+   * the exec shape and the summary line; the tar payload and the stdout
+   * index protocol are pinned byte-level in docker-scripts.test.ts, and
+   * the typed refusals under a real engine are the contract's (docker.
+   * contract.test.ts runs the real script inside a real container — the
+   * stub's single PassThrough cannot carry a stdin payload AND frames
+   * without the daemon's own demux eating the frames).
+   */
+  it('one exec carries the batch; the summary line keeps counts, bytes and ms', async () => {
     const logged: string[] = [];
     const { docker, execs } = stubDocker();
     const writing = executor(docker, (msg) => logged.push(msg)).writeFiles(
       'box',
       [
         { path: '/home/user/a.txt', content: Buffer.from('aaa') },
-        { path: '/home/user/b.txt', content: Buffer.from('bb') },
+        { path: 'b.txt', content: Buffer.from('bb') },
       ],
     );
     end(await started(execs, 0), 0);
-    end(await started(execs, 1), 0);
     await expect(writing).resolves.toBeUndefined();
 
-    expect(logged).toHaveLength(3);
-    expect(logged[0]).toMatch(/^writeFiles box: wrote \/home\/user\/a\.txt \(3 bytes\) in \d+ms$/);
-    expect(logged[1]).toMatch(/^writeFiles box: wrote \/home\/user\/b\.txt \(2 bytes\) in \d+ms$/);
-    expect(logged[2]).toMatch(/^writeFiles box: 2\/2 files, 5 bytes in \d+ms$/);
+    // The whole batch was one exec, not one per file.
+    expect(execs).toHaveLength(1);
+    expect(execs[0]!.cmd.slice(0, 5)).toEqual([
+      'timeout',
+      '--signal=KILL',
+      String(FILE_OP_TIMEOUT_SECONDS),
+      'bash',
+      '-c',
+    ]);
+
+    // #18's per-file lines went with the per-file execs; the summary keeps
+    // carrying what happened.
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toMatch(/^writeFiles box: 2\/2 files, 5 bytes in \d+ms$/);
   });
 
-  it('a fail-fast batch still reports what it wrote before the throw', async () => {
+  it('a single-file batch is the same one exec, same summary shape', async () => {
+    const logged: string[] = [];
+    const { docker, execs } = stubDocker();
+    const writing = executor(docker, (msg) => logged.push(msg)).writeFiles(
+      'box',
+      [{ path: 'only.txt', content: Buffer.from('x') }],
+    );
+    end(await started(execs, 0), 0);
+    await expect(writing).resolves.toBeUndefined();
+
+    expect(execs).toHaveLength(1);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toMatch(/^writeFiles box: 1\/1 files, 1 bytes in \d+ms$/);
+  });
+
+  it('a failure with no index on the wire degrades to the batch-level error, and the summary counts nothing', async () => {
     const logged: string[] = [];
     const { docker, execs } = stubDocker();
     const writing = executor(docker, (msg) => logged.push(msg)).writeFiles(
       'box',
       [
-        { path: '/home/user/ok.txt', content: Buffer.from('y') },
-        { path: '/home/user/bad.txt', content: Buffer.from('n') },
+        { path: '/home/user/a.txt', content: Buffer.from('a') },
+        { path: '/home/user/b.txt', content: Buffer.from('b') },
       ],
     );
-    end(await started(execs, 0), 0);
-    // The writeFiles exec carries its payload on stdin — the stub's stream
-    // is already EOF by the time the exec starts, so only the exit code is
-    // ours to set; the message's stderr tail stays stub-empty.
-    end(await started(execs, 1), 1);
+    end(await started(execs, 0), 1);
     await expect(writing).rejects.toThrow(
-      'writing /home/user/bad.txt in box failed (exit 1)',
+      'writing 2 files in box failed (exit 1)',
     );
 
-    expect(logged).toHaveLength(2);
-    expect(logged[0]).toMatch(/^writeFiles box: wrote \/home\/user\/ok\.txt \(1 bytes\) in \d+ms$/);
-    // Only what got written counts: the thrown file is not in the sum.
-    expect(logged[1]).toMatch(/^writeFiles box: 1\/2 files, 1 bytes in \d+ms$/);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toMatch(/^writeFiles box: 0\/2 files, 0 bytes in \d+ms$/);
   });
 });
