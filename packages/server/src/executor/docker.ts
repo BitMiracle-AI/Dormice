@@ -26,6 +26,7 @@ import {
 } from '@dormice/shared';
 import Docker from 'dockerode';
 import { execa } from 'execa';
+import { classifyLifecycleError, lifecycleMetrics } from '../lifecycle-metrics';
 import {
   deadline,
   EXEC_END_SILENCE_SECONDS,
@@ -592,12 +593,18 @@ export class DockerExecutor implements Executor {
       try {
         await this.prefillHomeFromImage(sandboxId, image, opts?.diskGb, label);
         prefillMs = Date.now() - prefillStarted;
+        // Dormice#25: the prefill the create line reports, summed.
+        lifecycleMetrics().observe('prewarm_materialize', prefillMs);
       } catch (err) {
         // Prefill is an acceleration, never a gate: rebuild the empty disk
         // and let the birth proceed — the first install just runs cold.
         // A failure here is a provisioning problem on our side (the image
         // reached ensureImage fine), so the birth itself stays alive.
         prefillMs = Date.now() - prefillStarted;
+        lifecycleMetrics().error(
+          'prewarm_materialize',
+          classifyLifecycleError(err),
+        );
         this.log(
           `prefill failed for ${label} after ${prefillMs}ms, falling back to a cold first install: ${
             err instanceof Error ? err.message : String(err)

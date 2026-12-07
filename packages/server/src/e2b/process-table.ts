@@ -4,6 +4,7 @@ import type {
   Executor,
   PtySize,
 } from '../executor/executor';
+import { classifyLifecycleError, lifecycleMetrics } from '../lifecycle-metrics';
 
 /**
  * The daemon-side process table behind the E2B process surface. E2B's
@@ -110,12 +111,21 @@ export class ProcessTable {
         Promise.all(
           [...subscribers].map((s) => s.onOutput(channel, chunk)),
         ).then(() => {});
-    const handle = await args.executor.execStream(args.sandboxId, {
-      ...args.options,
-      // A PTY is one merged byte stream; a plain command keeps its two.
-      onStdout: broadcast(args.options.pty ? 'pty' : 'stdout'),
-      onStderr: broadcast('stderr'),
-    });
+    // Dormice#25: the exec stage spans start to exit, same as the native
+    // execCommand — a start that throws or a wait that rejects is its error.
+    const execStarted = Date.now();
+    let handle: ExecStreamHandle;
+    try {
+      handle = await args.executor.execStream(args.sandboxId, {
+        ...args.options,
+        // A PTY is one merged byte stream; a plain command keeps its two.
+        onStdout: broadcast(args.options.pty ? 'pty' : 'stdout'),
+        onStderr: broadcast('stderr'),
+      });
+    } catch (error) {
+      lifecycleMetrics().error('exec', classifyLifecycleError(error));
+      throw error;
+    }
     const record: InternalRecord = {
       pid,
       sandboxId: args.sandboxId,
@@ -127,12 +137,17 @@ export class ProcessTable {
     };
     this.records.set(pid, record);
     handle.wait().then(
-      ({ exitCode }) => this.finalize(record, { kind: 'exit', exitCode }),
-      (error) =>
-        this.finalize(record, {
+      ({ exitCode }) => {
+        lifecycleMetrics().observe('exec', Date.now() - execStarted);
+        return this.finalize(record, { kind: 'exit', exitCode });
+      },
+      (error) => {
+        lifecycleMetrics().error('exec', classifyLifecycleError(error));
+        return this.finalize(record, {
           kind: 'error',
           message: error instanceof Error ? error.message : String(error),
-        }),
+        });
+      },
     );
     return record;
   }
