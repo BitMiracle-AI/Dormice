@@ -1,6 +1,9 @@
-import type {
-  GetFleetMetricsResponse,
-  HostMetricsResponse,
+import {
+  type GetFleetMetricsResponse,
+  type HostMetricsResponse,
+  LIFECYCLE_ERROR_TYPES,
+  LIFECYCLE_STAGES,
+  type LifecycleMetrics,
 } from '@dormice/shared';
 
 /**
@@ -90,9 +93,14 @@ function sample(
 }
 
 /** HELP and TYPE once per family, immediately before its samples. */
-function family(out: string[], name: string, help: string): void {
+function family(
+  out: string[],
+  name: string,
+  help: string,
+  type: 'gauge' | 'counter' | 'histogram' = 'gauge',
+): void {
   out.push(`# HELP ${name} ${escapeHelpText(help)}`);
-  out.push(`# TYPE ${name} gauge`);
+  out.push(`# TYPE ${name} ${type}`);
 }
 
 /** The exporter's own health: what answered and what did not. */
@@ -371,6 +379,194 @@ function renderHost(out: string[], node: NodeOutcome): void {
 }
 
 /**
+ * The transition edges a lifecycle can take (the daemon ledger's
+ * ALLOWED_TRANSITIONS, plus a birth from none, a death to stopped and a
+ * release to destroyed). Rendered at 0 until they happen, so a counter's
+ * first increment is a visible step from 0 and not a series born at 1
+ * that rate() cannot see. An edge outside this list is still rendered
+ * once the daemon reports it.
+ */
+const SEEDED_TRANSITIONS: ReadonlyArray<readonly [string, string]> = [
+  ['none', 'active'],
+  ['active', 'frozen'],
+  ['active', 'stopped'],
+  ['frozen', 'active'],
+  ['frozen', 'stopped'],
+  ['stopped', 'active'],
+  ['stopped', 'archived'],
+  ['archived', 'restoring'],
+  ['restoring', 'active'],
+  ['restoring', 'archived'],
+  ['active', 'destroyed'],
+  ['frozen', 'destroyed'],
+  ['stopped', 'destroyed'],
+  ['archived', 'destroyed'],
+];
+
+/** The nodes whose reading carried the lifecycle face (Dormice#25), with it. */
+function lifecycleNodes(
+  nodes: NodeOutcome[],
+): Array<{ nodeId: string; lifecycle: LifecycleMetrics }> {
+  const reported: Array<{ nodeId: string; lifecycle: LifecycleMetrics }> = [];
+  for (const node of nodes) {
+    const lifecycle = node.metrics?.lifecycle;
+    if (lifecycle !== undefined) {
+      reported.push({ nodeId: node.nodeId, lifecycle });
+    }
+  }
+  return reported;
+}
+
+/** Bucket bound as the `le` label spells it. */
+function leLabel(bound: number): string {
+  return String(bound);
+}
+
+/**
+ * Dormice#25: the lifecycle event face, every family declared once and
+ * its samples grouped across nodes. Only nodes whose daemon reported the
+ * face appear — an older daemon is absent, never a row of zeros. All
+ * counts are cumulative since the node daemon started: a daemon restart
+ * is a counter reset, which rate()/increase() read as such.
+ */
+function renderLifecycle(out: string[], nodes: NodeOutcome[]): void {
+  const reported = lifecycleNodes(nodes);
+  if (reported.length === 0) return;
+
+  family(
+    out,
+    'dormice_lifecycle_duration_seconds',
+    'How long each lifecycle stage took, seconds. stage=acquire (acquireMs of the daemon acquired line, queue wait included) | prewarm_acquire (acquires served by an existing sandbox, created=false) | prewarm_materialize (HOME prefill at birth) | wake (cold wake from frozen or stopped) | freeze | stop | destroy | exec (one command, start to exit). Source: getHostMetrics.lifecycle.',
+    'histogram',
+  );
+  for (const { nodeId, lifecycle } of reported) {
+    for (const histogram of lifecycle.durations) {
+      const labels = { node: nodeId, stage: histogram.stage };
+      histogram.le.forEach((bound, index) => {
+        sample(
+          out,
+          'dormice_lifecycle_duration_seconds_bucket',
+          { ...labels, le: leLabel(bound) },
+          histogram.counts[index] ?? Number.NaN,
+        );
+      });
+      sample(
+        out,
+        'dormice_lifecycle_duration_seconds_bucket',
+        { ...labels, le: '+Inf' },
+        histogram.count,
+      );
+      sample(
+        out,
+        'dormice_lifecycle_duration_seconds_sum',
+        labels,
+        histogram.sumSeconds,
+      );
+      sample(
+        out,
+        'dormice_lifecycle_duration_seconds_count',
+        labels,
+        histogram.count,
+      );
+    }
+  }
+
+  family(
+    out,
+    'dormice_lifecycle_errors_total',
+    'Lifecycle stage failures by stage and type: timeout (a bounded wait ran out) | image_pull (registry would not serve the template) | disk_full | failed (everything else). Every stage x type is written, 0 until it happens. A failed HOME prefill (stage=prewarm_materialize) falls back to a cold install and does not fail the birth. Source: getHostMetrics.lifecycle.',
+    'counter',
+  );
+  for (const { nodeId, lifecycle } of reported) {
+    for (const stage of LIFECYCLE_STAGES) {
+      for (const type of LIFECYCLE_ERROR_TYPES) {
+        const reportedCount =
+          lifecycle.errors.find((e) => e.stage === stage && e.type === type)
+            ?.count ?? 0;
+        sample(
+          out,
+          'dormice_lifecycle_errors_total',
+          { node: nodeId, stage, type },
+          reportedCount,
+        );
+      }
+    }
+  }
+
+  family(
+    out,
+    'dormice_lifecycle_transitions_total',
+    'Sandbox state changes by edge, from -> to: the ledger states plus none (a birth) and destroyed (a release); a shell death the daemon observed counts as -> stopped. Source: getHostMetrics.lifecycle.',
+    'counter',
+  );
+  for (const { nodeId, lifecycle } of reported) {
+    const edges = new Map<
+      string,
+      { from: string; to: string; count: number }
+    >();
+    for (const [from, to] of SEEDED_TRANSITIONS) {
+      edges.set(`${from}>${to}`, { from, to, count: 0 });
+    }
+    for (const edge of lifecycle.transitions) {
+      edges.set(`${edge.from}>${edge.to}`, { ...edge });
+    }
+    for (const edge of edges.values()) {
+      sample(
+        out,
+        'dormice_lifecycle_transitions_total',
+        { node: nodeId, from: edge.from, to: edge.to },
+        edge.count,
+      );
+    }
+  }
+
+  family(
+    out,
+    'dormice_lifecycle_since_timestamp_seconds',
+    'When the node daemon began counting the lifecycle families above, epoch seconds (its start): a jump marks a counter reset. Source: getHostMetrics.lifecycle.since.',
+  );
+  for (const { nodeId, lifecycle } of reported) {
+    sample(
+      out,
+      'dormice_lifecycle_since_timestamp_seconds',
+      { node: nodeId },
+      Date.parse(lifecycle.since) / 1000,
+    );
+  }
+
+  family(
+    out,
+    'dormice_prewarm_cooling_window_seconds',
+    "The node's default cooling window: idle seconds until a sandbox moves one rung colder, rung=freeze (active -> frozen) | stop (frozen -> stopped) | archive (stopped -> archived). A rung set to never is absent, not 0. Source: getHostMetrics.lifecycle.coolingWindow.",
+  );
+  for (const { nodeId, lifecycle } of reported) {
+    const window = lifecycle.coolingWindow;
+    sample(
+      out,
+      'dormice_prewarm_cooling_window_seconds',
+      { node: nodeId, rung: 'freeze' },
+      window.freezeAfterSeconds,
+    );
+    if (window.stopAfterSeconds !== null) {
+      sample(
+        out,
+        'dormice_prewarm_cooling_window_seconds',
+        { node: nodeId, rung: 'stop' },
+        window.stopAfterSeconds,
+      );
+    }
+    if (window.archiveAfterSeconds !== null) {
+      sample(
+        out,
+        'dormice_prewarm_cooling_window_seconds',
+        { node: nodeId, rung: 'archive' },
+        window.archiveAfterSeconds,
+      );
+    }
+  }
+}
+
+/**
  * The whole scrape as Prometheus exposition text (text format 0.0.4 —
  * what vmagent scrapes): each family once with its HELP and TYPE, then
  * its samples. A failed ask contributes no samples for its slice, only
@@ -386,5 +582,6 @@ export function renderExposition(snapshot: Snapshot): string {
   for (const node of snapshot.nodes) {
     renderHost(out, node);
   }
+  renderLifecycle(out, snapshot.nodes);
   return `${out.join('\n')}\n`;
 }
