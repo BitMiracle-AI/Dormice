@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { lifecycleMetricsSchema } from './lifecycle-metrics';
 
 /**
  * The machine's own readings — the `host` half of getHostMetrics and of a
@@ -111,6 +112,13 @@ export const hostMetricsResponseSchema = z.object({
     byState: sandboxStateCountsSchema,
   }),
   sandboxDisks: sandboxDisksSchema,
+  /**
+   * The node's lifecycle event face (Dormice#25, lifecycle-metrics.ts):
+   * stage durations, stage errors and state transitions, cumulative since
+   * the daemon started. Optional — a daemon older than the field answers
+   * without it, and a reader treats absence as "not reported", never zero.
+   */
+  lifecycle: lifecycleMetricsSchema.optional(),
 });
 
 export type HostMetricsResponse = z.infer<typeof hostMetricsResponseSchema>;

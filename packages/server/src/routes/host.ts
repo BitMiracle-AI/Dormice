@@ -12,9 +12,11 @@ import {
   queryHostCpuPeak,
   queryHostSamples,
 } from '../db/metrics';
+import { readRuntimeSettings } from '../db/settings';
 import type { Executor } from '../executor/executor';
 import { resolveBucketSeconds, resolveWindow } from '../history';
 import { CpuSampler, readHostReading } from '../host-metrics';
+import { lifecycleMetrics } from '../lifecycle-metrics';
 
 export interface HostRoutesOptions {
   config: Config;
@@ -58,6 +60,13 @@ export const hostRoutes: FastifyPluginAsyncZod<HostRoutesOptions> = async (
           byState,
         },
         sandboxDisks: await executor.diskUsage(),
+        // Dormice#25: the event face rides the same reading, so the
+        // exporter's existing per-node ask carries it (no new verb, port
+        // or scrape target). The cooling window is the default policy in
+        // force for new sandboxes.
+        lifecycle: lifecycleMetrics().snapshot(
+          readRuntimeSettings(db).defaultPolicy,
+        ),
       };
     },
   );

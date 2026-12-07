@@ -79,6 +79,11 @@ import { resolveBucketSeconds, resolveWindow } from '../history';
 import { httpError } from '../http-error';
 import type { KeyedQueue } from '../keyed-queue';
 import { destroySandbox, rebuildSandbox, wakeSandbox } from '../lifecycle';
+import {
+  classifyLifecycleError,
+  lifecycleMetrics,
+  meterStage,
+} from '../lifecycle-metrics';
 import { ArchiveDisabledError, resolvePolicy } from '../policy';
 import { resolveSpec } from '../spec';
 
@@ -390,6 +395,9 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
             request.id,
           );
         } catch (error) {
+          // Dormice#25: classified before the HTTP mapping below turns an
+          // ImagePullError into a plain 502.
+          lifecycleMetrics().error('acquire', classifyLifecycleError(error));
           // A template whose registry will not serve it fails the create,
           // not the caller: 502, upstream, naming the source. The wake
           // path lands in the same catch — a cold sandbox of a stale
@@ -414,6 +422,7 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       // as a dropped line). `created` tells new from reused; queueMs and
       // acquireMs say where the time went at this layer — the executor's
       // create-phase lines (same reqId) decompose the rest.
+      const acquireMs = Date.now() - enqueuedAt;
       request.log.info(
         {
           sandbox: outcome.row.name,
@@ -422,10 +431,16 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
           created: outcome.created,
           prefilled: outcome.prefilled,
           queueMs,
-          acquireMs: Date.now() - enqueuedAt,
+          acquireMs,
         },
         'sandbox acquired',
       );
+      // Dormice#25: the same acquireMs, summed — `acquire` for every ready
+      // answer, `prewarm_acquire` for the reused ones (created: false).
+      lifecycleMetrics().observe('acquire', acquireMs);
+      if (!outcome.created) {
+        lifecycleMetrics().observe('prewarm_acquire', acquireMs);
+      }
       return {
         status: 'ready' as const,
         created: outcome.created,
@@ -635,12 +650,14 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
         row.freezeAfterSeconds,
       );
       try {
-        return await executor.exec(row.id, {
-          command,
-          timeoutSeconds,
-          cwd,
-          env,
-        });
+        return await meterStage('exec', () =>
+          executor.exec(row.id, {
+            command,
+            timeoutSeconds,
+            cwd,
+            env,
+          }),
+        );
       } finally {
         stopHeartbeat();
         try {
