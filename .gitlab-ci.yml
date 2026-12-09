@@ -1,0 +1,175 @@
+# Dormice CI —— 验证与部署（设计、变量清单与迁移记录见 deploy/CI.md）
+#
+# 形态：实例共享 docker runner。validate 跑任意 docker/linux/amd64 runner；
+# deploy 固定 r730a02 标签 runner（部署机本体）。
+# env 配置一律收 GitLab CI variables（file 型、protected），部署时渲染写入目标机；
+# 宿主机手改 /etc/dormice/* 会被下次部署覆盖——改 env 请走 CI variables。
+# 「合并 ≠ 上线」纪律由 deploy 的手动闸门保留；要转全自动，删掉 when: manual 一行。
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+stages:
+  - validate
+  - deploy
+  - notify
+
+# ---------- validate：全量门禁（typecheck + build + test） ----------
+validate:
+  stage: validate
+  image: node:24-bookworm
+  # 2026-12-05：a02 runner 池已随 CI 农场迁移（12-04 owner 令）整体退役（宿主容器
+  # 已删），收敛 r730a02 标签的权宜随之失效。通用 farm tag 不够——e2e 的 vitest
+  # globalSetup 起真实 daemon（setup/daemon.ts bootDaemon）需要 docker 执行面：
+  # cw runner 容器无 docker.sock 挂载，e2e daemon 10s 起不来（job 177189 实败）；
+  # a03 复役 runner 带 /var/run/docker.sock 挂载（自 a02 同构配置继承）。故钉
+  # a03 = 通用 tag AND 主机 pin 四元组，与 oma 仓 12-04 迁移例外钉法同构。
+  tags: [docker, linux, amd64, r730a03]
+  cache:
+    key:
+      files:
+        - pnpm-lock.yaml
+    paths:
+      - .pnpm-store/
+    # 勿加 cache:expire_in——本实例 GitLab 19.5.5 不认该键（cache:expire_in 为新版
+    # 特性），非法键会让 workflow:rules 评估失败，pipeline 全部零 job 瞬时 failed
+    # （2026-11-28 实证）。a02 磁盘保护依赖实例默认 cache 清理 + 宿主管家线周期巡检。
+  before_script:
+    - corepack enable
+    - corepack prepare pnpm@10.30.2 --activate
+    - pnpm config set store-dir .pnpm-store/
+  script:
+    - pnpm install --frozen-lockfile
+    # typecheck 依赖 @dormice/shared 的 dist 类型产物（exports 指向 dist/index.d.ts），
+    # 必须先 build 再 typecheck，否则 server 侧全量 TS2307 级联失败
+    - pnpm -r build
+    - pnpm -r typecheck
+    - pnpm -r test
+
+# ---------- deploy：目标机窗同构部署（手动闸门） ----------
+# 唯一部署目标：r730a02 = gateway + node。
+# cw 已于 2026-11-28 退役（owner 指令摘除 deploy-cw；gateway NODE_EXCLUDE=cw 在案，
+# 其历史 env/known_hosts/authorized_keys 残留无害保留）。
+# 部署动作与人工窗（2026-11-19 r730a02 部署窗）同构：fetch→checkout→install→build→
+# env 原子替换→gateway 先于 node 重启→存活检查。脚本：deploy/ci/deploy-target.sh。
+
+.ssh_setup: &ssh_setup
+  before_script:
+    # 密钥/钉扎走 base64 单行传输（B64 变量 = 原文 base64 -w0），job 内解码落盘——
+    # 规避 file 变量渲染畸变 × libcrypto 严格解析的首点实证失败（job 153297
+    # "error in libcrypto"；同内容本机 ssh-keygen/ssh-add 均 OK）。agent/ssh-add 删除：
+    # scp/ssh 一律 -i，agent 纯冗余。
+    - echo "$DORMICE_DEPLOY_SSH_KEY_B64" | base64 -d > /tmp/deploy_key && chmod 600 /tmp/deploy_key
+    - echo "$DORMICE_DEPLOY_KNOWN_HOSTS_B64" | base64 -d > /tmp/known_hosts && chmod 644 /tmp/known_hosts
+
+deploy-r730a02:
+  stage: deploy
+  image: node:24-bookworm
+  # 2026-12-05：runner 执行面迁至 a03 farm（12-04 CI 迁移收尾，a02 runner 池已退役）；
+  # 部署目标机不变（ssh wuzhiguo@100.64.0.45，tailscale 网内 a03→a02 可达），钉
+  # a03 与 validate 同款四元组。job 名与环境名保留 r730a02 字样指部署目标机语义。
+  tags: [docker, linux, amd64, r730a03]
+  needs: [validate]
+  environment:
+    name: production-r730a02
+  <<: *ssh_setup
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+  script:
+    # 统一走 wuzhiguo + NOPASSWD sudo（cw sshd 禁 root 登录，sshd 策略不动）
+    - mkdir -p /tmp/ci-env
+    - cp "$R730A02_NODE_ENV" /tmp/ci-env/node.env
+    - cp "$R730A02_GATEWAY_ENV" /tmp/ci-env/gateway.env
+    # scp -r 传整个目录：目标机自建 /tmp/ci-env/（此前平铺 /tmp/ 与脚本读
+    # /tmp/ci-env/ 错位 → env 静默跳过，oma 验证线 #217 验证窗实证，!29 修复）
+    - scp -r -i /tmp/deploy_key -o UserKnownHostsFile=/tmp/known_hosts -o StrictHostKeyChecking=yes
+      /tmp/ci-env deploy/ci/deploy-target.sh wuzhiguo@100.64.0.45:/tmp/
+    - ssh -i /tmp/deploy_key -o UserKnownHostsFile=/tmp/known_hosts -o StrictHostKeyChecking=yes
+      wuzhiguo@100.64.0.45 "sudo bash /tmp/deploy-target.sh $CI_COMMIT_SHA gateway,node"
+  after_script:
+    - rm -f /tmp/deploy_key /tmp/known_hosts
+
+# ---------- notify：飞书部署终态卡片（keke-science 线 .feishu_notify 同构，owner 2026-11-28 指令） ----------
+# 独立 notify job 成对（on_success/on_failure），needs 指向 deploy，rules 与 deploy 严格锁步——
+# needs 的 job 不创建时悬空会打死整条 pipeline 创建（keke 线实证头号坑）。manual 闸未点击
+# → deploy 不跑 → 两卡都不发；点击后 success/failed 各发对应卡。allow_failure：通知永不
+# 连累 pipeline。镜像与 keke 线同款（jq 构建卡片 JSON，宿主 daemon 已缓存）；
+# FEISHU_WEBHOOK 为 CI variables protected+masked——deploy/notify 仅在默认分支跑，可见性成立。
+
+.feishu_notify: &feishu_notify
+  stage: notify
+  image: zot.tun.fanmikeji.cn/ci/docker-tools:24-bash
+  # 与 deploy 锁步迁至 a03 farm（12-04 收尾）；zot 镜像在 a03 daemon 首拉若失败，
+  # allow_failure 兜底不连累 pipeline（通知卡缺失可见后补）。
+  tags: [docker, linux, amd64, r730a03]
+  needs: [deploy-r730a02]
+  interruptible: false
+  allow_failure: true
+  before_script:
+    - '[ -n "$FEISHU_WEBHOOK" ] || { echo "feishu: FEISHU_WEBHOOK 未配置，跳过通知"; exit 0; }'
+  script:
+    - |
+      SHORT_SHA=$(echo "$CI_COMMIT_SHA" | cut -c1-8)
+      COMMIT_TITLE=$(echo "$CI_COMMIT_MESSAGE" | head -1)
+      PAYLOAD=$(jq -n \
+        --arg header "$NOTIFY_TITLE" \
+        --arg template "$NOTIFY_TEMPLATE" \
+        --arg repo "$CI_PROJECT_PATH" \
+        --arg branch "${CI_COMMIT_BRANCH:-main}" \
+        --arg short_sha "$SHORT_SHA" \
+        --arg commit_url "${CI_PROJECT_URL}/-/commit/${CI_COMMIT_SHA}" \
+        --arg title "$COMMIT_TITLE" \
+        --arg msg "$NOTIFY_MSG" \
+        --arg btn_url "${CI_JOB_URL}" \
+        --arg actor "${GITLAB_USER_NAME:-自动}" \
+        --arg source "${CI_PIPELINE_SOURCE}（manual 闸）" \
+        '{
+          msg_type: "interactive",
+          card: {
+            config: { wide_screen_mode: true },
+            header: { title: { tag: "plain_text", content: $header }, template: $template },
+            elements: [
+              { tag: "div", fields: [
+                { is_short: true, text: { tag: "lark_md", content: ("**仓库：**\n" + $repo) } },
+                { is_short: true, text: { tag: "lark_md", content: ("**分支：**\n" + $branch) } }
+              ] },
+              { tag: "div", fields: [
+                { is_short: true, text: { tag: "lark_md", content: ("**Commit：**\n[" + $short_sha + "](" + $commit_url + ")") } },
+                { is_short: true, text: { tag: "lark_md", content: ("**标题：**\n" + $title) } }
+              ] },
+              { tag: "div", fields: [
+                { is_short: true, text: { tag: "lark_md", content: ("**操作人：**\n" + $actor) } },
+                { is_short: true, text: { tag: "lark_md", content: ("**触发：**\n" + $source) } }
+              ] },
+              { tag: "div", text: { tag: "lark_md", content: $msg } },
+              { tag: "action", actions: [
+                { tag: "button", text: { tag: "plain_text", content: "查看部署日志" }, url: $btn_url, type: "primary" }
+              ] }
+            ]
+          }
+        }')
+      curl -sS --connect-timeout 5 --max-time 10 --fail-with-body \
+        -X POST "$FEISHU_WEBHOOK" -H "Content-Type: application/json" -d "$PAYLOAD"
+
+notify-deploy-success:
+  <<: *feishu_notify
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: on_success
+  variables:
+    NOTIFY_TITLE: "🚀 r730a02 部署成功"
+    NOTIFY_TEMPLATE: "green"
+    NOTIFY_MSG: "deploy-target.sh 存活检查通过（gateway 先于 node 重启，20s 无 crash 循环）。**回滚** = 对 job 日志中 PREV_SHA 重跑 deploy job。"
+
+notify-deploy-failure:
+  <<: *feishu_notify
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: on_failure
+  variables:
+    NOTIFY_TITLE: "❌ r730a02 部署失败"
+    NOTIFY_TEMPLATE: "red"
+    NOTIFY_MSG: "部署脚本失败或存活检查未过。env 已原子替换（备份 env.bak-* 在目标机），回滚步骤见 deploy/CI.md。"

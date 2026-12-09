@@ -79,6 +79,12 @@ import { resolveBucketSeconds, resolveWindow } from '../history';
 import { httpError } from '../http-error';
 import type { KeyedQueue } from '../keyed-queue';
 import { destroySandbox, rebuildSandbox, wakeSandbox } from '../lifecycle';
+import {
+  classifyLifecycleError,
+  lifecycleMetrics,
+  meterStage,
+} from '../lifecycle-metrics';
+import { logSandboxOperations } from '../operation-log';
 import { ArchiveDisabledError, resolvePolicy } from '../policy';
 import { resolveSpec } from '../spec';
 
@@ -173,6 +179,8 @@ function serializeMetadata(
 export const sandboxRoutes: FastifyPluginAsyncZod<
   SandboxRoutesOptions
 > = async (app, { config, db, executor, locks, watchers, archiver }) => {
+  logSandboxOperations(app, config.DORMICE_API_TOKEN);
+
   // Who answers for every row of this ledger: this node, at its own
   // loopback address (a caller through the gateway keeps using the
   // gateway's address; the field's honest limits are in shared sandbox.ts).
@@ -199,6 +207,7 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     template: string | null,
     metadata: string | null,
     spec: SandboxSpecOverride | undefined,
+    reqId: string,
   ): Promise<AcquireOutcome> {
     const existing = findByName(db, name);
     if (existing?.state === 'archived' || existing?.state === 'restoring') {
@@ -269,6 +278,10 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       image: resolveImage(db, template),
       prefillHome,
       ...spec,
+      // The phases inside the executor log against the ledger name and
+      // this request, not the bare id — a 30s birth must be readable as
+      // pull vs prefill vs launch from the journal alone (Dormice#4).
+      origin: { name, reqId },
     });
     return {
       status: 'ready',
@@ -366,7 +379,15 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
         });
       }
 
+      // Queue wait vs slot work split at the task's own first line: the
+      // wait is contention on the name's slot (a retry held behind a slow
+      // birth reads as wait, not work), the rest is provisioning. Both
+      // numbers ride the acquired line — Dormice#4's phases decompose the
+      // work; this decomposes the wait from it.
+      const enqueuedAt = Date.now();
+      let queueMs = 0;
       const outcome = await locks.run(name, async () => {
+        queueMs = Date.now() - enqueuedAt;
         try {
           return await findOrCreate(
             name,
@@ -374,8 +395,12 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
             template ?? null,
             serializeMetadata(metadata),
             spec,
+            request.id,
           );
         } catch (error) {
+          // Dormice#25: classified before the HTTP mapping below turns an
+          // ImagePullError into a plain 502.
+          lifecycleMetrics().error('acquire', classifyLifecycleError(error));
           // A template whose registry will not serve it fails the create,
           // not the caller: 502, upstream, naming the source. The wake
           // path lands in the same catch — a cold sandbox of a stale
@@ -397,17 +422,27 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       }
       // One success line per acquire, so a journal can be reconciled against
       // creations (without it a created sandbox leaves no trace and reads
-      // as a dropped line). `created` tells new from reused.
+      // as a dropped line). `created` tells new from reused; queueMs and
+      // acquireMs say where the time went at this layer — the executor's
+      // create-phase lines (same reqId) decompose the rest.
+      const acquireMs = Date.now() - enqueuedAt;
       request.log.info(
         {
-          sandbox: outcome.row.name,
           id: outcome.row.id,
           template: outcome.row.template,
           created: outcome.created,
           prefilled: outcome.prefilled,
+          queueMs,
+          acquireMs,
         },
         'sandbox acquired',
       );
+      // Dormice#25: the same acquireMs, summed — `acquire` for every ready
+      // answer, `prewarm_acquire` for the reused ones (created: false).
+      lifecycleMetrics().observe('acquire', acquireMs);
+      if (!outcome.created) {
+        lifecycleMetrics().observe('prewarm_acquire', acquireMs);
+      }
       return {
         status: 'ready' as const,
         created: outcome.created,
@@ -617,12 +652,14 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
         row.freezeAfterSeconds,
       );
       try {
-        return await executor.exec(row.id, {
-          command,
-          timeoutSeconds,
-          cwd,
-          env,
-        });
+        return await meterStage('exec', () =>
+          executor.exec(row.id, {
+            command,
+            timeoutSeconds,
+            cwd,
+            env,
+          }),
+        );
       } finally {
         stopHeartbeat();
         try {

@@ -30,6 +30,7 @@ import { KeyedQueue } from './keyed-queue';
 import { setLifecycleLogger } from './lifecycle';
 import { sampleOnce } from './metrics-sampler';
 import { applyConfig } from './node-config';
+import { operationLogger } from './operation-log';
 import { sweepPidsLimit } from './pids-sweep';
 import { reconcile } from './reconciler';
 import { closeWithGrace, trackConnections } from './shutdown';
@@ -92,7 +93,10 @@ if (config.DORMICE_DB_PATH !== ':memory:') {
 const db = openDb(config.DORMICE_DB_PATH);
 migrateDb(db, fileURLToPath(new URL('../drizzle', import.meta.url)));
 
-function buildExecutor(cfg: Config, log: (msg: string) => void): Executor {
+function buildExecutor(
+  cfg: Config,
+  log: (msg: string, fields?: object) => void,
+): Executor {
   // Live from the ledger: a console edit reaches the next birth directly.
   // Both executors get the same view — the fake on constants would diverge
   // from the wake convergence the moment the defaults move (executor.ts's
@@ -129,6 +133,7 @@ function buildExecutor(cfg: Config, log: (msg: string) => void): Executor {
     dataDir: cfg.DORMICE_DATA_DIR,
     containerRuntime: cfg.DORMICE_DOCKER_RUNTIME,
     prefillBudgetSeconds: cfg.DORMICE_HOME_PREFILL_BUDGET_SECONDS,
+    homeOverlay: cfg.DORMICE_HOME_OVERLAY,
     resources,
     pidsLimit,
     reclaimTimeoutSeconds: cfg.DORMICE_RECLAIM_TIMEOUT_SECONDS,
@@ -136,7 +141,11 @@ function buildExecutor(cfg: Config, log: (msg: string) => void): Executor {
   });
 }
 
-const executor = buildExecutor(config, (msg) => log.info(msg));
+const executor = buildExecutor(config, (msg, fields) => {
+  const logger = operationLogger.getStore() ?? log;
+  if (fields === undefined) logger.info(msg);
+  else logger.info(fields, msg);
+});
 
 // The boot sequence's dead-man switch (see watchdog.ts for the 2026-08-13
 // incident that earned it), started here, before the boot's own awaits:
@@ -166,7 +175,8 @@ const beat = () => bootWatchdog.beat();
 
 // One queue for the whole daemon: HTTP verbs and the heartbeat's actors
 // must share the same per-sandbox slots or the serialization means nothing.
-const locks = new KeyedQueue();
+// #18: the queue logs its wait/hold split through the daemon logger.
+const locks = new KeyedQueue({ log });
 const watchers = new WatcherTable();
 
 // One Archiver for the daemon's whole life — its restore tracker is daemon

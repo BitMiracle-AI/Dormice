@@ -179,6 +179,33 @@ export function fileTests(ctx: ContractContext) {
     );
 
     it(
+      'writeFiles fails fast in array order: the files before the refusal stay written, the ones after never land',
+      async () => {
+        // The batch is a round-trip saver, not a transaction — the one
+        // guarantee (Dormice#22 kept it through the single-exec tar
+        // channel) is that earlier files are already on the disk when the
+        // error surfaces, in array order.
+        const id = await ctx.fresh();
+        const error = await ctx.executor
+          .writeFiles(id, [
+            { path: 'before.txt', content: Buffer.from('landed') },
+            { path: '/home/user', content: Buffer.from('x') },
+            { path: 'after.txt', content: Buffer.from('never') },
+          ])
+          .catch((e) => e);
+        expect(error).toBeInstanceOf(NotAFileError);
+        expect(error.message).toBe('not a regular file: /home/user');
+        expect(
+          (await ctx.executor.readFile(id, '/home/user/before.txt')).toString(),
+        ).toBe('landed');
+        await expect(
+          ctx.executor.readFile(id, '/home/user/after.txt'),
+        ).rejects.toThrow(FileNotFoundError);
+      },
+      timeoutMs,
+    );
+
+    it(
       'readFile refuses an over-limit file with its actual size, never truncates',
       async () => {
         const id = await ctx.fresh();

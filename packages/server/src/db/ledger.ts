@@ -5,6 +5,7 @@ import {
   type SandboxState,
 } from '@dormice/shared';
 import { count, eq } from 'drizzle-orm';
+import { lifecycleMetrics } from '../lifecycle-metrics';
 import type { Db } from './db';
 import { type SandboxRow, sandboxes } from './schema';
 
@@ -88,6 +89,8 @@ export function createSandbox(db: Db, input: CreateSandboxInput): SandboxRow {
     pausedByUser: false,
   };
   db.insert(sandboxes).values(row).run();
+  // Dormice#25: a birth is the none -> active edge of the flow panel.
+  lifecycleMetrics().transition('none', 'active');
   return row;
 }
 
@@ -337,5 +340,8 @@ export function transition(db: Db, id: string, to: SandboxState): SandboxRow {
     throw new Error(`illegal transition ${row.state} -> ${to} (sandbox ${id})`);
   }
   db.update(sandboxes).set({ state: to }).where(eq(sandboxes.id, id)).run();
+  // Dormice#25: every planned move passes here (lifecycle verbs, the
+  // archiver), so the transition counter is counted at the one arbiter.
+  lifecycleMetrics().transition(row.state, to);
   return { ...row, state: to };
 }

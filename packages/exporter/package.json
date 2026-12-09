@@ -1,0 +1,25 @@
+{
+  "name": "@dormice/exporter",
+  "version": "0.0.0",
+  "description": "Dormice metrics exporter: renders the gateway's JSON observation verbs as Prometheus exposition text for the shared obs stack",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "dormice-metrics-exporter": "./dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup src/main.ts --format esm --clean",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@dormice/shared": "workspace:^"
+  }
+}

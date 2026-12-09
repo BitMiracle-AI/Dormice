@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -7,9 +7,11 @@ import {
   DEFAULT_LIFECYCLE_POLICY,
   FILE_SIZE_LIMIT_BYTES,
   hostMetricsResponseSchema,
+  OPERATION_CALLER_HEADER,
+  OPERATION_CALLER_HMAC_CONTEXT,
   ROOTFS_LIMIT_GB,
 } from '@dormice/shared';
-import { pino } from 'pino';
+import { type Logger, pino } from 'pino';
 import { describe, expect, it } from 'vitest';
 import { buildApp } from './app';
 import { Archiver } from './archive/archiver';
@@ -21,6 +23,7 @@ import { createSandbox, findById, transition } from './db/ledger';
 import { ImagePullError } from './executor/executor';
 import { FakeExecutor } from './executor/fake';
 import { KeyedQueue } from './keyed-queue';
+import { operationLogger } from './operation-log';
 import { ARCHIVE_DEFAULT_SECONDS } from './policy';
 import { reconcile } from './reconciler';
 import { scanOnce } from './scanner';
@@ -38,6 +41,7 @@ function testApp(
   executor: FakeExecutor = new FakeExecutor(),
   configured: TestConfig = {},
   env: Record<string, string> = {},
+  logger: false | Logger = false,
 ) {
   const db = openDb(':memory:');
   migrateDb(db, MIGRATIONS);
@@ -55,7 +59,7 @@ function testApp(
   // node's own identity (its data dir, its base image), nothing else.
   configureNode(db, configured);
   const locks = new KeyedQueue();
-  const app = buildApp({ config, db, executor, locks, logger: false });
+  const app = buildApp({ config, db, executor, locks, logger });
   return { app, db, executor, locks };
 }
 
@@ -105,6 +109,114 @@ describe('auth', () => {
       { authorization: 'Bearer wrong-token-wrong-token-wrong-token' },
     );
     expect(res.statusCode).toBe(401);
+  });
+});
+
+describe('sandbox operation journal', () => {
+  it('attributes native operations, including errors and executor log lines', async () => {
+    const lines: Array<Record<string, unknown>> = [];
+    const logger = pino(
+      {},
+      { write: (line: string) => lines.push(JSON.parse(line)) },
+    );
+    class LoggedExecutor extends FakeExecutor {
+      override writeFiles(...args: Parameters<FakeExecutor['writeFiles']>) {
+        operationLogger.getStore()?.info('test executor writeFiles');
+        return super.writeFiles(...args);
+      }
+    }
+    const { app } = testApp(new LoggedExecutor(), {}, {}, logger);
+    const caller = 'api_key:54c6f187-3be0-48bd-97d1-f59b33e92fbf';
+    const signature = createHmac('sha256', TOKEN)
+      .update(OPERATION_CALLER_HMAC_CONTEXT + caller)
+      .digest('hex');
+    const headers = {
+      ...authed,
+      [OPERATION_CALLER_HEADER]: `${caller}.${signature}`,
+    };
+    const sandbox = 'alice';
+    const run = (url: string, payload: Record<string, unknown>) =>
+      app.inject({
+        method: 'POST',
+        url,
+        headers,
+        payload: { name: sandbox, ...payload },
+      });
+
+    expect((await run('/acquireSandbox', {})).statusCode).toBe(200);
+    const file = { path: 'result.txt', contentBase64: 'aGk=' };
+    expect((await run('/writeFiles', { files: [file] })).statusCode).toBe(200);
+    expect((await run('/readFile', { path: file.path })).statusCode).toBe(200);
+    expect((await run('/readFile', { path: 'absent.txt' })).statusCode).toBe(
+      404,
+    );
+    expect(
+      (await run('/execCommand', { command: 'echo private-command' }))
+        .statusCode,
+    ).toBe(200);
+    expect(
+      (await rpc(app, '/readFile', { name: sandbox, path: file.path }))
+        .statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await acquire(
+          app,
+          { name: sandbox },
+          {
+            ...authed,
+            [OPERATION_CALLER_HEADER]: `console_session.${signature}`,
+          },
+        )
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await acquire(
+          app,
+          { name: 'rejected' },
+          {
+            [OPERATION_CALLER_HEADER]: caller,
+          },
+        )
+      ).statusCode,
+    ).toBe(401);
+
+    expect(
+      lines.filter(({ msg }) => msg === 'sandbox.operation'),
+    ).toMatchObject([
+      { sandbox, caller, operation: 'acquire', statusCode: 200 },
+      { sandbox, caller, operation: 'writeFiles', statusCode: 200 },
+      { sandbox, caller, operation: 'readFile', statusCode: 200 },
+      { sandbox, caller, operation: 'readFile', statusCode: 404 },
+      { sandbox, caller, operation: 'execCommand', statusCode: 200 },
+      {
+        sandbox,
+        caller: 'fleet_token',
+        operation: 'readFile',
+        statusCode: 200,
+      },
+      { sandbox, caller: 'fleet_token', operation: 'acquire', statusCode: 200 },
+    ]);
+    expect(lines).toContainEqual(
+      expect.objectContaining({
+        msg: 'sandbox acquired',
+        sandbox,
+        caller,
+      }),
+    );
+    expect(lines).toContainEqual(
+      expect.objectContaining({
+        msg: 'test executor writeFiles',
+        sandbox,
+        caller,
+        operation: 'writeFiles',
+      }),
+    );
+    expect(JSON.stringify(lines)).not.toMatch(
+      /private-command|aGk=|test-token/,
+    );
+    await app.close();
   });
 });
 

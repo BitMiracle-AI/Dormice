@@ -8,6 +8,7 @@ import {
   open,
   readdir,
   readFile,
+  rename,
   rm,
   stat,
   statfs,
@@ -25,6 +26,7 @@ import {
 } from '@dormice/shared';
 import Docker from 'dockerode';
 import { execa } from 'execa';
+import { classifyLifecycleError, lifecycleMetrics } from '../lifecycle-metrics';
 import {
   deadline,
   EXEC_END_SILENCE_SECONDS,
@@ -60,7 +62,12 @@ import {
   TOO_LARGE_EXIT,
   WATCH_BACKSTOP_SECONDS,
   WATCH_SCRIPT,
+  WRITE_BATCH_SCRIPT,
   WRITE_FILE_SCRIPT,
+  buildWriteBatchTar,
+  cannotWriteMessage,
+  writeBatchError,
+  writtenBeforeFailure,
 } from './docker-scripts';
 import {
   CallbackSink,
@@ -167,7 +174,20 @@ export interface DockerExecutorOptions {
    * feeds it.
    */
   prefillBudgetSeconds?: number;
-  log?: (msg: string) => void;
+  /**
+   * Birth home prefill as an overlay copy-on-write mount instead of a true
+   * copy (fork#211 方案②, OMA issue #217): the template's /home/user is
+   * extracted once per image digest into a node-shared read-only snapshot
+   * (dataDir/home-templates), and each sandbox's HOME is an overlay with
+   * that snapshot as lowerdir and the sandbox's own ext4 disk as
+   * upper/work — the ≈517MB-per-sandbox static copy disappears, the disk
+   * only ever holds the session's delta. Default off: the mount is a host
+   * overlayfs bound into a runsc container, which a gVisor host must
+   * validate first (the a02 window); a birth where it fails falls back to
+   * the true copy below, never to a broken home.
+   */
+  homeOverlay?: boolean;
+  log?: (msg: string, fields?: object) => void;
 }
 
 export function containerName(sandboxId: string): string {
@@ -225,14 +245,8 @@ export function rootfsBytesOf(annotation: string | undefined): number | null {
  */
 export { namesRegistry };
 
-/**
- * Messages for the structured permission refusal (exit PERMISSION_DENIED_EXIT).
- * The hint is the point: a model told "Permission denied" retries the same
- * root-level path forever — told where it can write, it recovers in one step.
- */
-function cannotWriteMessage(path: string): string {
-  return `cannot write ${path}: the sandbox user lacks write permission there — use a workspace-relative path (lands under /home/user) or another user-writable absolute path`;
-}
+// cannotWriteMessage moved next to the scripts and their parsers it
+// belongs with (docker-scripts.ts) — the batch error parser composes it.
 
 function cannotReadMessage(path: string): string {
   return `cannot read ${path}: the sandbox user lacks read permission there — read a file the sandbox user can access`;
@@ -268,6 +282,8 @@ type ContainerHostConfig = Docker.HostConfig & {
 interface Inspected {
   id: string;
   status: string;
+  runtime?: string | undefined;
+  binds?: string[] | null | undefined;
   nanoCpus: number;
   pidsLimit: number;
   exitCode: number;
@@ -352,6 +368,38 @@ const PERSISTED_MOUNTS = [
 ] as const;
 
 /**
+ * fork#211 方案② (OMA issue #217): overlay copy-on-write home prefill.
+ * When a birth opts in (homeOverlay), the template's /home/user is
+ * extracted once per image digest into a node-shared read-only snapshot
+ * and the sandbox's HOME is an overlay mount: lowerdir = the snapshot,
+ * upper/work = two directories on the sandbox's own ext4 disk. The
+ * container binds the overlay mount where it used to bind the disk root,
+ * so HOME still reads and writes like a plain tree — reads fall through
+ * to the snapshot, writes copy up into the disk, and the per-sandbox
+ * static copy (≈517MB measured) never happens.
+ *
+ * The overlay mount lives in kernel memory: a host reboot (or daemon
+ * start on a foreign disk) drops it while the disk survives, so every
+ * wake re-attaches it from the marker before any container binds it.
+ */
+const HOME_OVERLAY_VERSION = 1;
+/** Marker on the ext4 disk root naming the lower layer a disk's HOME overlays. */
+const HOME_OVERLAY_MARKER = 'home-overlay.json';
+/** Overlay mountpoint per sandbox: dataDir/home/<id>, bound to /home/user. */
+const HOME_OVERLAY_MOUNT_ROOT = 'home';
+/** Node-shared read-only template homes: dataDir/home-templates/<digest>/home. */
+const HOME_TEMPLATE_ROOT = 'home-templates';
+
+/** What the marker on an overlay-backed disk records: how to rebuild the lower layer. */
+interface HomeOverlayMarker {
+  version: typeof HOME_OVERLAY_VERSION;
+  /** Image reference the birth ran with — the snapshot rebuild's donor. */
+  image: string;
+  /** Digest (sha256 hex) the snapshot was extracted from — the cache key. */
+  digest: string;
+}
+
+/**
  * The real executor: Docker + gVisor for isolation, one loopback-mounted
  * sparse image per sandbox for disk quota. Linux-only and needs root (mount,
  * cgroup writes); everything else in the daemon keeps running against
@@ -361,7 +409,7 @@ const PERSISTED_MOUNTS = [
 export class DockerExecutor implements Executor {
   private readonly docker: Docker;
   private readonly opts: DockerExecutorOptions;
-  private readonly log: (msg: string) => void;
+  private readonly log: NonNullable<DockerExecutorOptions['log']>;
   private readonly cgroupRoot: string;
 
   constructor(
@@ -517,6 +565,13 @@ export class DockerExecutor implements Executor {
   }
 
   async create(sandboxId: string, opts?: CreateOptions): Promise<void> {
+    // The log label leads with the ledger name and the request id when the
+    // caller carries one (acquire's birth — Dormice#4), so a journal reads
+    // every phase line back to the request; a bare create stays on the id.
+    const label = opts?.origin
+      ? `${opts.origin.name} [req ${opts.origin.reqId}]`
+      : sandboxId;
+    const started = Date.now();
     if ((await this.inspect(sandboxId)) !== null) {
       throw new Error(`container ${sandboxId} already exists`);
     }
@@ -525,28 +580,48 @@ export class DockerExecutor implements Executor {
     // container nor a row is what the runtime reconciler removes as an
     // orphan on its second pass — under a birth still waiting on its
     // pull. A pull that fails then leaves nothing behind either.
-    await this.ensureImage(opts?.image ?? this.opts.baseImage());
+    const image = opts?.image ?? this.opts.baseImage();
+    const imageStarted = Date.now();
+    const imageState = await this.ensureImage(image);
+    const imageMs = Date.now() - imageStarted;
+    this.log(`create ${label}: image ready in ${imageMs}ms (${imageState})`);
+    const diskStarted = Date.now();
     await this.provisionDisk(sandboxId, opts?.diskGb);
+    const diskMs = Date.now() - diskStarted;
+    let prefillMs: number | null = null;
     if (opts?.prefillHome) {
+      const prefillStarted = Date.now();
       try {
-        await this.prefillHomeFromImage(
-          sandboxId,
-          opts?.image ?? this.opts.baseImage(),
-        );
+        await this.prefillHomeFromImage(sandboxId, image, opts?.diskGb, label);
+        prefillMs = Date.now() - prefillStarted;
+        // Dormice#25: the prefill the create line reports, summed.
+        lifecycleMetrics().observe('prewarm_materialize', prefillMs);
       } catch (err) {
         // Prefill is an acceleration, never a gate: rebuild the empty disk
         // and let the birth proceed — the first install just runs cold.
         // A failure here is a provisioning problem on our side (the image
         // reached ensureImage fine), so the birth itself stays alive.
+        prefillMs = Date.now() - prefillStarted;
+        lifecycleMetrics().error(
+          'prewarm_materialize',
+          classifyLifecycleError(err),
+        );
         this.log(
-          `prefill failed for ${sandboxId}, falling back to a cold first install: ${
+          `prefill failed for ${label} after ${prefillMs}ms, falling back to a cold first install: ${
             err instanceof Error ? err.message : String(err)
           }`,
         );
         await this.provisionDisk(sandboxId, opts?.diskGb);
       }
     }
+    const launchStarted = Date.now();
     await this.launchContainer(sandboxId, opts);
+    const launchMs = Date.now() - launchStarted;
+    this.log(
+      `create ${label}: ready in ${Date.now() - started}ms — image ${imageMs}ms (${imageState}), disk ${diskMs}ms, prefill ${
+        prefillMs === null ? 'skipped' : `${prefillMs}ms`
+      }, launch ${launchMs}ms`,
+    );
   }
 
   async freeze(sandboxId: string): Promise<void> {
@@ -567,6 +642,7 @@ export class DockerExecutor implements Executor {
       VERB_DEADLINE_SECONDS,
       `unpause of ${sandboxId}`,
     );
+    this.logSessionMounts(sandboxId, found, 'unpause');
     // After, not before: runsc refuses resource updates on a paused
     // container ("cannot set resources … in state paused", measured
     // 2026-09-08), and accepts them on a running one.
@@ -616,7 +692,8 @@ export class DockerExecutor implements Executor {
         throw new Error(`disk ${sandboxId} is absent, cannot start`);
       }
       await this.ensureMounted(sandboxId);
-      await this.launchContainer(sandboxId, opts);
+      await this.ensureHomeOverlayForStart(sandboxId);
+      await this.launchContainer(sandboxId, opts, 'start');
       return;
     }
     const actual = containerStateFromDocker(found.status);
@@ -626,6 +703,10 @@ export class DockerExecutor implements Executor {
     // Loop mounts live in kernel memory and are gone after a host reboot,
     // while the image file and the stopped container survive on disk.
     await this.ensureMounted(sandboxId);
+    // The home overlay rides the same kernel-memory mount family: a
+    // surviving container still binds its mountpoint, so the merged view
+    // must exist again before the start, not after.
+    await this.ensureHomeOverlayForStart(sandboxId);
     // Before start: on an exited container the update rewrites HostConfig
     // and the new cap is what the container starts under.
     await this.convergeAtWake(found, sandboxId, 'before start');
@@ -634,6 +715,7 @@ export class DockerExecutor implements Executor {
       VERB_DEADLINE_SECONDS,
       `start of ${sandboxId}`,
     );
+    this.logSessionMounts(sandboxId, found, 'start');
     // A fresh cgroup every start: the knob does not survive the exit.
     await this.setOomGroup(found.id, sandboxId);
   }
@@ -874,8 +956,16 @@ export class DockerExecutor implements Executor {
       throw new Error(`disk ${sandboxId} is absent, cannot export`);
     }
     // A host reboot drops loop mounts while the image file survives; the
-    // tree has to be mounted to be read.
+    // tree has to be mounted to be read. Same for the home overlay: the
+    // export must be the merged view the container actually saw — a raw
+    // tar of an overlay disk's root would archive layer directories and
+    // miss the template home the sandbox showed.
     await this.ensureMounted(sandboxId);
+    let homeRoot = this.mountDir(sandboxId);
+    if ((await this.readHomeOverlayMarker(sandboxId)) !== null) {
+      await this.ensureHomeOverlayForStart(sandboxId);
+      homeRoot = this.overlayMountDir(sandboxId);
+    }
     // The mounted tree, not the raw image: the container is dead, so the
     // tree is quiescent, and importDisk provisioning a fresh disk is what
     // lets the restored sandbox follow the current size configuration.
@@ -887,7 +977,7 @@ export class DockerExecutor implements Executor {
       '-cf',
       destPath,
       '-C',
-      this.mountDir(sandboxId),
+      homeRoot,
       '.',
     ]);
   }
@@ -940,8 +1030,21 @@ export class DockerExecutor implements Executor {
    * the recorded owners — uid-1000 files stay uid 1000, the same contract
    * importDisk relies on. Any failure tears the half-filled disk down, so
    * a birth retries on a clean slate instead of booting a partial HOME.
+   *
+   * fork#211 方案② (OMA issue #217): with homeOverlay the same seed mounts
+   * the template home as a read-only overlay lower layer instead of
+   * extracting it into the disk — the static per-sandbox copy disappears
+   * and the disk only holds the session's writes. The snapshot build and
+   * the mount are accelerations like the copy itself: any failure falls
+   * back to the true copy (and only a copy failure to the cold install),
+   * never to a birth without its template home.
    */
-  async prefillHomeFromImage(sandboxId: string, image: string): Promise<void> {
+  async prefillHomeFromImage(
+    sandboxId: string,
+    image: string,
+    diskGb?: number,
+    label: string = sandboxId,
+  ): Promise<void> {
     const mnt = this.mountDir(sandboxId);
     const entries = await readdir(mnt);
     // PERSIST_DIR is ours (launchContainer creates it): its presence must
@@ -950,18 +1053,40 @@ export class DockerExecutor implements Executor {
     if (
       !entries.every((name) => name === 'lost+found' || name === PERSIST_DIR)
     ) {
-      this.log(`prefill skipped for ${sandboxId}: disk is not empty`);
+      this.log(`prefill skipped for ${label}: disk is not empty`);
       return;
     }
     const started = Date.now();
-    // The three waits share one deadline: whatever a stage leaves of the
+    // The start marker, not just the end: a prefill can hold the birth for
+    // the whole budget (minutes), and a journal watching it live needs the
+    // point the wait began, not only when it ended. It rides ahead of the
+    // overlay branch — the marker and the clock cover the overlay flavor
+    // and the true copy alike (Dormice#4).
+    this.log(`prefill started for ${label} from ${image}`);
+    // The waits share one deadline: whatever a stage leaves of the
     // budget is all the next one gets, so the worst case is the budget
     // itself, never the sum of three caps. An exhausted budget rejects at
     // once (a non-positive timer fires immediately) and the birth falls
     // back to a cold install below.
-    const budgetMs =
-      (this.opts.prefillBudgetSeconds ?? DEFAULT_PREFILL_BUDGET_SECONDS) * 1000;
-    const deadline = Date.now() + budgetMs;
+    const deadline = this.prefillDeadline();
+    if (this.opts.homeOverlay === true) {
+      try {
+        await this.prefillHomeOverlay(sandboxId, image, deadline, label);
+        return;
+      } catch (err) {
+        // The overlay is an acceleration like the copy: rebuild the empty
+        // disk and take the true copy instead — an overlay-less host (the
+        // kernel or runsc refusing the mount) keeps births working, at the
+        // old per-sandbox cost, until the host is fixed.
+        this.log(
+          `overlay home prefill failed for ${label} after ${Date.now() - started}ms, falling back to a true copy: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        await this.teardownDisk(sandboxId).catch(() => {});
+        await this.provisionDisk(sandboxId, diskGb);
+      }
+    }
     // The donor is created, never started: it exists only so the archive
     // API can read its rootfs, and carries a label so a crashed birth's
     // leftovers stay identifiable. The create call itself is raced — a
@@ -998,7 +1123,7 @@ export class DockerExecutor implements Executor {
         killSignal: 'SIGKILL',
       });
       this.log(
-        `prefilled ${sandboxId} /home/user from ${image} in ${Math.round((Date.now() - started) / 1000)}s`,
+        `prefilled ${label} /home/user from ${image} in ${Date.now() - started}ms`,
       );
     } catch (err) {
       // A failed or timed-out prefill can leave half a HOME on the disk:
@@ -1012,6 +1137,297 @@ export class DockerExecutor implements Executor {
         .remove({ force: true })
         .catch(() => {});
     }
+  }
+
+  /**
+   * The overlay flavor of the seed: mount the template home read-only as
+   * the sandbox's HOME lower layer, leave the disk holding only the
+   * upper/work pair, and record the rebuild recipe on the disk. Ordered so
+   * the marker lands last — a disk wearing a marker always has a mounted
+   * overlay to show for it, whatever failed above.
+   */
+  private async prefillHomeOverlay(
+    sandboxId: string,
+    image: string,
+    deadline: number,
+    label: string = sandboxId,
+  ): Promise<void> {
+    // The digest is the share key: two sandboxes may overlay the same
+    // snapshot only when the bytes under them are provably identical. An
+    // image Docker cannot resolve to an identity is refused, not guessed.
+    const digest = await this.resolveImageDigest(image);
+    if (digest === null) {
+      throw new Error(`image ${image} has no resolvable digest`);
+    }
+    const started = Date.now();
+    const lower = await this.ensureHomeTemplateSnapshot(
+      image,
+      digest,
+      deadline,
+    );
+    await this.attachHomeOverlay(sandboxId, lower);
+    await writeFile(
+      this.homeOverlayMarkerPath(sandboxId),
+      JSON.stringify({
+        version: HOME_OVERLAY_VERSION,
+        image,
+        digest,
+      } satisfies HomeOverlayMarker),
+    );
+    this.log(
+      `overlay-prefilled ${label} /home/user from ${image} (${digest.slice(0, 12)}) in ${Date.now() - started}ms — copy-on-write, no per-sandbox copy`,
+    );
+  }
+
+  /** The one deadline every home-prefill wait hangs off (prefillHomeFromImage). */
+  private prefillDeadline(): number {
+    return (
+      Date.now() +
+      (this.opts.prefillBudgetSeconds ?? DEFAULT_PREFILL_BUDGET_SECONDS) * 1000
+    );
+  }
+
+  /**
+   * The image's content identity: the sha256 hex Docker addresses the
+   * image's config by (inspect's Id). Tags move under template rebuilds —
+   * keying snapshots on a name would feed a new template's home to
+   * sandboxes born for the old one — while the Id moves with the bytes.
+   */
+  private async resolveImageDigest(image: string): Promise<string | null> {
+    try {
+      const info = await this.docker.getImage(image).inspect();
+      const id = typeof info.Id === 'string' ? info.Id : '';
+      const hex = id.replace(/^sha256:/, '');
+      return /^[0-9a-f]{64}$/.test(hex) ? hex : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private homeOverlayMarkerPath(sandboxId: string): string {
+    return path.join(this.mountDir(sandboxId), HOME_OVERLAY_MARKER);
+  }
+
+  private overlayMountDir(sandboxId: string): string {
+    return path.join(this.opts.dataDir, HOME_OVERLAY_MOUNT_ROOT, sandboxId);
+  }
+
+  private overlayUpperDir(sandboxId: string): string {
+    return path.join(this.mountDir(sandboxId), 'upper');
+  }
+
+  private overlayWorkDir(sandboxId: string): string {
+    return path.join(this.mountDir(sandboxId), 'work');
+  }
+
+  private homeTemplateDir(digest: string): string {
+    return path.join(this.opts.dataDir, HOME_TEMPLATE_ROOT, digest);
+  }
+
+  /**
+   * The marker a disk carries when its HOME is an overlay, or null. A
+   * marker the disk cannot produce a well-formed version of reads as
+   * absent — a legacy disk must never be mistaken for an overlay one.
+   */
+  private async readHomeOverlayMarker(
+    sandboxId: string,
+  ): Promise<HomeOverlayMarker | null> {
+    try {
+      const raw = await readFile(this.homeOverlayMarkerPath(sandboxId), 'utf8');
+      const parsed = JSON.parse(raw) as Partial<HomeOverlayMarker>;
+      if (
+        parsed.version === HOME_OVERLAY_VERSION &&
+        typeof parsed.image === 'string' &&
+        parsed.image.length > 0 &&
+        typeof parsed.digest === 'string' &&
+        /^[0-9a-f]{64}$/.test(parsed.digest)
+      ) {
+        return {
+          version: HOME_OVERLAY_VERSION,
+          image: parsed.image,
+          digest: parsed.digest,
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The node-shared, read-only extraction of one image's /home/user, keyed
+   * by its digest — the overlay lower layer every same-digest sandbox
+   * shares. Built once (donor + tar, same waits and budget as the copy
+   * prefill), published by a single rename so a concurrent birth either
+   * sees the finished tree or loses the rename and uses the winner's.
+   * There is no automatic reclaim: snapshots accumulate one per template
+   * version (meta.json records what each is); node maintenance removes a
+   * retired template's directory while no disk overlays it.
+   */
+  private async ensureHomeTemplateSnapshot(
+    image: string,
+    digest: string,
+    deadline: number,
+  ): Promise<string> {
+    const dir = this.homeTemplateDir(digest);
+    const home = path.join(dir, 'home');
+    try {
+      if ((await stat(home)).isDirectory()) return home;
+    } catch {
+      // Not built yet — extract it below.
+    }
+    const started = Date.now();
+    const tmp = path.join(
+      this.opts.dataDir,
+      HOME_TEMPLATE_ROOT,
+      `.tmp-${digest.slice(0, 12)}-${randomUUID()}`,
+    );
+    const tmpHome = path.join(tmp, 'home');
+    await mkdir(tmpHome, { recursive: true });
+    // Donor creation sits inside the try: a refused create must still clean
+    // the half-built temp tree below (review of MR !16 — the pre-fix shape
+    // leaked it on exactly that path).
+    let donor: Docker.Container | undefined;
+    try {
+      donor = await withTimeout(
+        this.docker.createContainer({
+          Image: image,
+          Labels: { 'dormice.template-donor': digest.slice(0, 24) },
+        }),
+        `template snapshot donor create for ${image}`,
+        deadline - Date.now(),
+      );
+      const archive = await withTimeout(
+        donor.getArchive({ path: '/home/user' }),
+        `template snapshot archive read for ${image}`,
+        deadline - Date.now(),
+      );
+      await execa('tar', ['-xpf', '-', '--strip-components=1', '-C', tmpHome], {
+        input: Readable.from(archive),
+        timeout: Math.max(1, deadline - Date.now()),
+        killSignal: 'SIGKILL',
+      });
+      await writeFile(
+        path.join(tmp, 'meta.json'),
+        JSON.stringify({
+          version: 1,
+          image,
+          digest,
+          createdAt: new Date().toISOString(),
+        }),
+      );
+      try {
+        await rename(tmp, dir);
+      } catch (err) {
+        // Lost the publish race — the winner's tree is the snapshot.
+        if (
+          (err as NodeJS.ErrnoException).code === 'ENOTEMPTY' ||
+          (err as NodeJS.ErrnoException).code === 'EEXIST'
+        ) {
+          await rm(tmp, { recursive: true, force: true });
+        } else {
+          throw err;
+        }
+      }
+    } catch (err) {
+      // A build that never published leaves its half-extracted tree in the
+      // way of nothing, but on the host's disk: remove it. The fallback to
+      // the true copy then proceeds from a clean dataDir.
+      await rm(tmp, { recursive: true, force: true }).catch(() => {});
+      throw err;
+    } finally {
+      if (donor) {
+        await this.docker
+          .getContainer(donor.id)
+          .remove({ force: true })
+          .catch(() => {});
+      }
+    }
+    this.log(
+      `template home snapshot ${digest.slice(0, 12)} ready for ${image} in ${Math.round((Date.now() - started) / 1000)}s`,
+    );
+    return home;
+  }
+
+  /**
+   * Mounts the sandbox's HOME overlay at its mountpoint: lower = the
+   * shared template snapshot, upper/work = the sandbox's own disk, so
+   * every copy-up and every byte of session delta lands in the sparse
+   * image the disk quota already counts. Idempotent at the caller's
+   * mountpoint check; the mount itself is the host's one overlayfs
+   * competence question (runsc binds the merged tree as a plain
+   * directory, which is exactly what the a02 validation watches).
+   */
+  private async attachHomeOverlay(
+    sandboxId: string,
+    lowerdir: string,
+  ): Promise<void> {
+    const upper = this.overlayUpperDir(sandboxId);
+    const work = this.overlayWorkDir(sandboxId);
+    const overlayMnt = this.overlayMountDir(sandboxId);
+    await mkdir(upper, { recursive: true });
+    await mkdir(work, { recursive: true });
+    await mkdir(overlayMnt, { recursive: true });
+    // The merged /home/user presents the upper root as its own: the
+    // sandbox user must own it, same contract as a plain disk's root
+    // (provisionDisk). The workdir stays root-owned — the kernel's alone.
+    await chown(upper, 1000, 1000);
+    await execa('mount', [
+      '-t',
+      'overlay',
+      'overlay',
+      '-o',
+      `lowerdir=${lowerdir},upperdir=${upper},workdir=${work}`,
+      overlayMnt,
+    ]);
+  }
+
+  private async isMounted(dir: string): Promise<boolean> {
+    return (
+      (await execa('mountpoint', ['-q', dir], { reject: false })).exitCode === 0
+    );
+  }
+
+  /**
+   * Re-establishes an overlay-backed disk's HOME mount after a host reboot
+   * or on a disk that arrived mounted-less (loop mounts live in kernel
+   * memory; the marker and the ext4 disk survive). A snapshot that went
+   * missing is rebuilt from the recorded image; an image that went missing
+   * too is a hard stop — binding the raw disk root would show the sandbox
+   * its own layer directories as HOME, which no fallback may do quietly.
+   */
+  private async ensureHomeOverlayForStart(sandboxId: string): Promise<void> {
+    const marker = await this.readHomeOverlayMarker(sandboxId);
+    if (marker === null) return;
+    if (await this.isMounted(this.overlayMountDir(sandboxId))) return;
+    if (!(await this.imagePresent(marker.image))) {
+      throw new Error(
+        `home overlay for ${sandboxId} cannot be rebuilt: template snapshot ${marker.digest.slice(0, 12)} is gone and image ${marker.image} is absent on this host — pull the image, or remove the disk`,
+      );
+    }
+    const lower = await this.ensureHomeTemplateSnapshot(
+      marker.image,
+      marker.digest,
+      this.prefillDeadline(),
+    );
+    await this.attachHomeOverlay(sandboxId, lower);
+    this.log(
+      `re-attached home overlay for ${sandboxId} (${marker.digest.slice(0, 12)})`,
+    );
+  }
+
+  /**
+   * What /home/user binds for this sandbox: the overlay mountpoint when
+   * the disk was born copy-on-write (re-attached first), the disk root for
+   * every legacy shape. The raw ext4 root of an overlay disk — upper/work
+   * and the marker — is daemon-internal and must never reach a container.
+   */
+  private async activeHomeMount(sandboxId: string): Promise<string> {
+    if ((await this.readHomeOverlayMarker(sandboxId)) === null) {
+      return this.mountDir(sandboxId);
+    }
+    await this.ensureHomeOverlayForStart(sandboxId);
+    return this.overlayMountDir(sandboxId);
   }
 
   async growDisk(sandboxId: string, diskGb: number): Promise<void> {
@@ -1733,28 +2149,47 @@ export class DockerExecutor implements Executor {
   ): Promise<void> {
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
-    // In array order, failing fast — the batch saves round-trips, it is not
-    // a transaction; earlier files stay written, as the protocol documents.
-    for (const file of files) {
-      const path = resolveSandboxPath(file.path);
+    // Dormice#18: batch timing — the prepare segment of a cold start lands
+    // here and one line per batch tells a slow write from many writes.
+    // Dormice#22: the batch used to be N per-file execs, each paying the
+    // ~2.5s gVisor exec tax (10 files = 25.5s of pure tax, Case#26); it is
+    // one exec now, the whole batch crossing as a single tar stream
+    // (buildWriteBatchTar <-> WRITE_BATCH_SCRIPT, one wire format) — the
+    // per-file log lines went with the per-file execs, the summary line
+    // keeps carrying totalFiles/totalBytes/totalMs.
+    const batchStarted = Date.now();
+    let written = 0;
+    // The script walks the manifest in array order and stops at the
+    // first refusal — so the index it reports is exactly the count of
+    // files already written, and those stay written: the batch saves
+    // round-trips, it is not a transaction, as the protocol documents.
+    const paths = files.map((file) => resolveSandboxPath(file.path));
+    try {
       const run = await this.runInContainer(container, sandboxId, {
-        cmd: ['bash', '-c', WRITE_FILE_SCRIPT, 'bash', path],
+        cmd: ['bash', '-c', WRITE_BATCH_SCRIPT],
         timeoutSeconds: FILE_OP_TIMEOUT_SECONDS,
         outputCap: EXEC_OUTPUT_LIMIT_BYTES,
-        stdin: file.content,
+        stdin: buildWriteBatchTar(files, paths),
         user,
       });
-      if (run.exitCode === NOT_A_FILE_EXIT) {
-        throw new NotAFileError(`not a regular file: ${path}`);
-      }
-      if (run.exitCode === PERMISSION_DENIED_EXIT) {
-        throw new PermissionDeniedError(cannotWriteMessage(path));
-      }
       if (run.exitCode !== 0) {
-        throw new Error(
-          `writing ${path} in ${sandboxId} failed (exit ${run.exitCode}): ${run.stderr.text().trim()}`,
+        written = writtenBeforeFailure(run.stdout, files.length);
+        throw writeBatchError(
+          run.exitCode,
+          run.stdout,
+          run.stderr.text().trim(),
+          paths,
+          sandboxId,
         );
       }
+      written = files.length;
+    } finally {
+      // Even a fail-fast batch reports what it got done before the throw.
+      this.log(
+        `writeFiles ${sandboxId}: ${written}/${files.length} files, ${files
+          .slice(0, written)
+          .reduce((sum, file) => sum + file.content.length, 0)} bytes in ${Date.now() - batchStarted}ms`,
+      );
     }
   }
 
@@ -2320,9 +2755,19 @@ export class DockerExecutor implements Executor {
    * chowned — that mount is skipped with a warning, never a failed birth.
    * Directories made here are chowned to uid 1000 like the disk root;
    * existing ones are left as the sandbox owns them.
+   *
+   * On an overlay-backed disk the persist directories live in the overlay
+   * upper layer (the mountpoint is what the container sees as /home/user,
+   * and the merged view shows upper's entries): same contract — hidden
+   * directory of HOME, backed by the sandbox's own disk, following it
+   * through export, import and destroy.
    */
   private async persistentBinds(sandboxId: string): Promise<string[]> {
-    const root = path.join(this.mountDir(sandboxId), PERSIST_DIR);
+    const homeRoot =
+      (await this.readHomeOverlayMarker(sandboxId)) === null
+        ? this.mountDir(sandboxId)
+        : this.overlayUpperDir(sandboxId);
+    const root = path.join(homeRoot, PERSIST_DIR);
     const binds: string[] = [];
     try {
       if (!(await this.ensureOwnDir(root))) {
@@ -2388,6 +2833,7 @@ export class DockerExecutor implements Executor {
   private async launchContainer(
     sandboxId: string,
     opts?: ShellOptions,
+    trigger: 'create' | 'start' = 'create',
   ): Promise<void> {
     const image = opts?.image ?? this.opts.baseImage();
     // The image first, so a host that lacks it pulls it here rather than
@@ -2428,7 +2874,7 @@ export class DockerExecutor implements Executor {
         [OVERLAY_ANNOTATION]: `root:self,size=${ROOTFS_LIMIT_GB}g`,
       },
       Binds: [
-        `${this.mountDir(sandboxId)}:/home/user`,
+        `${await this.activeHomeMount(sandboxId)}:/home/user`,
         ...(await this.persistentBinds(sandboxId)),
       ],
       // Life and death belong to the daemon's state machine; Docker
@@ -2469,7 +2915,37 @@ export class DockerExecutor implements Executor {
       VERB_DEADLINE_SECONDS,
       `start of ${sandboxId}`,
     );
+    this.logSessionMounts(
+      sandboxId,
+      { id: container.id, runtime: hostConfig.Runtime, binds: hostConfig.Binds },
+      trigger,
+    );
     await this.setOomGroup(container.id, sandboxId);
+  }
+
+  private logSessionMounts(
+    sandboxId: string,
+    shell: Pick<Inspected, 'id' | 'runtime' | 'binds'>,
+    trigger: 'create' | 'start' | 'unpause',
+  ): void {
+    if (shell.runtime !== 'runsc') return;
+    // runsc exposes Docker bind mounts as gofer filesystems named 9p.
+    // Docker supplies the backing directory at launch and in its existing
+    // inspect reply at wake. Unpause resumes the same mount namespace.
+    for (const bind of shell.binds ?? []) {
+      const [backingDir, mountPath] = bind.split(':');
+      if (!backingDir || !mountPath?.startsWith('/mnt/session/')) continue;
+      this.log(trigger === 'start' ? 'sandbox.remount' : 'sandbox.mount', {
+        sandboxId,
+        containerId: shell.id,
+        trigger,
+        mountState: trigger === 'unpause' ? 'retained' : 'mounted',
+        filesystem: '9p',
+        mountPath,
+        backingDir,
+        source: 'docker_bind',
+      });
+    }
   }
 
   /**
@@ -2554,8 +3030,22 @@ export class DockerExecutor implements Executor {
   private async teardownDisk(sandboxId: string): Promise<void> {
     const img = this.imagePath(sandboxId);
     const mnt = this.mountDir(sandboxId);
+    const overlayMnt = this.overlayMountDir(sandboxId);
     assertInside(this.opts.dataDir, img);
     assertInside(this.opts.dataDir, mnt);
+    assertInside(this.opts.dataDir, overlayMnt);
+    // The home overlay first: its upper/work live on the ext4 disk, so an
+    // overlay still mounted would make the ext4 umount below read as busy.
+    // Both umounts may fail because nothing is mounted (post-reboot
+    // shape); that is fine — the goal is only that rm below removes plain
+    // dirs, and the increment layer goes with the image it lives on.
+    await execa('umount', [overlayMnt], { reject: false });
+    const overlayMounted = await execa('mountpoint', ['-q', overlayMnt], {
+      reject: false,
+    });
+    if (overlayMounted.exitCode === 0) {
+      throw new Error(`disk busy: ${overlayMnt} still mounted`);
+    }
     // Unmount may fail because nothing is mounted (e.g. after a reboot);
     // that is fine — the goal is only that rm below removes a plain dir.
     await execa('umount', [mnt], { reject: false });
@@ -2580,6 +3070,9 @@ export class DockerExecutor implements Executor {
     }
     await rm(img, { force: true });
     await rm(mnt, { recursive: true, force: true });
+    // The mountpoint dir itself: kernel memory held the mount, this dir is
+    // the plain leftover (session delta died with the img above).
+    await rm(overlayMnt, { recursive: true, force: true });
   }
 
   /**
@@ -2598,6 +3091,8 @@ export class DockerExecutor implements Executor {
       return {
         id: info.Id,
         status: info.State.Status,
+        runtime: info.HostConfig?.Runtime,
+        binds: info.HostConfig?.Binds,
         nanoCpus: info.HostConfig?.NanoCpus ?? 0,
         pidsLimit: info.HostConfig?.PidsLimit ?? 0,
         exitCode: info.State.ExitCode,

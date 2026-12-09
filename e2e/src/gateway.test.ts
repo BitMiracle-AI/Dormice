@@ -437,12 +437,6 @@ describe.skipIf(skip)('the gateway in front of two daemons', () => {
   });
 
   it('the active gate (2 per node here) refuses with a 503 naming every node, and reopens when a sandbox is destroyed', async () => {
-    const baseline = new Map(
-      (await listNodes()).map((n) => [
-        n.id,
-        n.reading?.sandboxes.byState.active ?? 0,
-      ]),
-    );
     const names: string[] = [];
     try {
       const refusal = await until(async () => {
@@ -473,34 +467,57 @@ describe.skipIf(skip)('the gateway in front of two daemons', () => {
       names.push('gw-fill-late');
       expect(reopened.status).toBe('ready');
     } finally {
-      for (const name of names) await viaGateway().destroySandbox(name);
+      // In parallel: under CI load each destroy can take ~10s, and the fill
+      // loop may leave nine of them — sequential destroys alone could eat
+      // the whole test budget before the convergence wait even starts.
+      await Promise.all(names.map((name) => viaGateway().destroySandbox(name)));
       // Leave the fleet as found: the gate reads the nodes' readings, which
       // catch up with the destroys at their next check-in — the next test
-      // must not inherit a closed gate.
-      await until(async () =>
-        (await listNodes()).every(
-          (n) =>
-            n.reading?.sandboxes.byState.active === baseline.get(n.id) &&
-            n.placedSinceCheckIn === 0,
-        )
-          ? true
-          : undefined,
+      // must not inherit a closed gate. "Caught up" is judged against each
+      // node's own ledger, asked now, never against a reading remembered
+      // from before the test: that one may still count a sandbox an earlier
+      // test has just destroyed, a number no later reading returns to (#19).
+      await until(
+        async () => {
+          const listed = await listNodes();
+          const caughtUp = await Promise.all(
+            listed.map(async (n) => {
+              const { sandboxes } = await direct(n.id).listSandboxes();
+              const active = sandboxes.filter((s) => s.state === 'active');
+              return (
+                n.reading?.sandboxes.byState.active === active.length &&
+                n.placedSinceCheckIn === 0
+              );
+            }),
+          );
+          return caughtUp.every(Boolean) ? true : undefined;
+        },
+        // CI runners schedule the nodes' 1s check-ins loosely, and under
+        // load the readings land slower still.
+        60_000,
       );
     }
-  });
+  }, 180_000);
 
   it('getFleetMetrics sums both nodes from their check-ins without asking them; getFleetStateHistory grows a point per sampler tick with a peak', async () => {
-    const metrics = await viaGateway().getFleetMetrics();
-    expect(metrics.nodes).toEqual({ total: 2, reachable: 2, reported: 2 });
+    // The gateway answers from its nodes' last check-in readings and never
+    // asks them (design record #24): the aggregate legitimately lags a live
+    // direct read by up to one check-in period — right after the preceding
+    // test's destroys, the nodes' own counts have moved while the gateway's
+    // cache has not. Converge instead of racing the tick (issue 8).
     const own = await Promise.all(
       nodes().map((n) => direct(n.id).getHostMetrics()),
     );
-    expect(metrics.sandboxes.total).toBe(
-      own.reduce((sum, m) => sum + m.sandboxes.total, 0),
-    );
-    expect(metrics.sandboxDisks.count).toBe(
-      own.reduce((sum, m) => sum + m.sandboxDisks.count, 0),
-    );
+    const liveSandboxes = own.reduce((sum, m) => sum + m.sandboxes.total, 0);
+    const liveDisks = own.reduce((sum, m) => sum + m.sandboxDisks.count, 0);
+    const metrics = await until(async () => {
+      const cached = await viaGateway().getFleetMetrics();
+      return cached.sandboxes.total === liveSandboxes &&
+        cached.sandboxDisks.count === liveDisks
+        ? cached
+        : undefined;
+    }, 3_000);
+    expect(metrics.nodes).toEqual({ total: 2, reachable: 2, reported: 2 });
     // The gateway samples every second in the exam: a couple of ticks
     // bring points and a peak.
     // Over the last ten seconds, not the default day: what is asserted of

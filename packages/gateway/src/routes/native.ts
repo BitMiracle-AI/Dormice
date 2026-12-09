@@ -5,6 +5,7 @@ import {
 } from '@dormice/shared';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import { operationCaller } from '../auth';
 import { relay } from '../errors';
 import type { Finder } from '../find';
 import type { Fleet, NodeState } from '../fleet';
@@ -311,6 +312,7 @@ export const nativeRoutes: FastifyPluginAsyncZod<NativeRoutesOptions> = async (
       const status = await forwardStream(request.raw, reply.raw, {
         target: { endpoint: node.endpoint, token },
         credential: 'bearer',
+        caller: operationCaller(request),
         body,
       });
       if (status === 404) {

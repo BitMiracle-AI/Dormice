@@ -5,7 +5,7 @@
 #   - apt 层1 小件：XFCE 组件清单 + x11vnc + dbus-x11 + jre + CJK/emoji 字体
 #   - apt 层2 QGIS 独立层（最重件 ~1.5GB，断电只重跑这层）
 #   - vendored Fiji / IGV（COPY 进上下文，build 不出网）
-#   - pip venv JupyterLab（/opt/jlab，tuna 源）
+#   - pip venv JupyterLab（/opt/jlab，pip 多源回退）
 #   - 手写 .desktop 三件（官方同款命名 clawsgo-jupyterlab.desktop）
 #   - XFCE 系统级配置 → /etc/xdg/xfce4/xfconf/（双 panel + 壁纸；镜像铁律不碰 /home/user）
 # 铁律同 fleet base：install into image paths only；uid1000 user 为运行时身份。
@@ -14,9 +14,11 @@ FROM dormice-base:20261028
 
 USER root
 
+# 多源回退脚本（issue#5：apt/pip 去单点源；sh 调用无需 exec 位，策略见脚本头注释）
+COPY apt-install.sh pip-install.sh /usr/local/bin/
+
 # 层1：XFCE 组件清单（非元包——不拖 screenshooter/power-manager 等可选件）
-RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+RUN sh /usr/local/bin/apt-install.sh \
       xfwm4 xfce4-panel xfdesktop4 xfce4-session xfce4-settings xfce4-notifyd \
       thunar xfce4-terminal xfce4-appfinder \
       x11vnc xterm dbus-x11 \
@@ -25,13 +27,13 @@ RUN apt-get update \
       adwaita-icon-theme
 
 # 层2：QGIS（最重件独立层）
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+RUN sh /usr/local/bin/apt-install.sh \
       qgis octave gimp inkscape openscad \
       avogadro saods9
 
 # 层2b：官方 .desktop 清单对应的 apt 科研应用（cw apt-cache 批量验证可得性后入选；
 # texmacs/gdl/qucs-s/cellprofiler/cytoscape/viewmol noble 无 apt 包或 USTC 源缺，归 Tier 3）
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+RUN sh /usr/local/bin/apt-install.sh \
       python3-pymol fastqc audacity xcrysden xmedcon sigviewer gabedit gdis fityk \
       chemtool cloudcompare vlc maxima wxmaxima gnuplot paraview meshlab librecad \
       rasmol garlic \
@@ -49,14 +51,12 @@ RUN unzip -q /tmp/igv.zip -d /opt \
  && mv /opt/IGV_* /opt/igv \
  && rm /tmp/igv.zip
 
-# JupyterLab：isolated venv，TUNA pypi
+# JupyterLab：isolated venv（pip 多源回退）
 RUN python3 -m venv /opt/jlab \
- && /opt/jlab/bin/pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple jupyterlab
+ && PIP_BIN=/opt/jlab/bin/pip sh /usr/local/bin/pip-install.sh install jupyterlab
 
 # R（apt noble 4.3.x；官方 4.6.1 的 CRAN 仓库接入复杂，版本差异记录 docs/15）
-# 注意：层2b 已 rm lists，这里必须重新 update（否则无安装候选）
-RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends r-base-core \
+RUN sh /usr/local/bin/apt-install.sh r-base-core \
  && rm -rf /var/lib/apt/lists/*
 
 # Julia 1.12.7（官方精确版本，vendored tar）
@@ -70,8 +70,7 @@ RUN mkdir -p /opt/julia \
 # 构建；官方 build 侧有完整编译链+本地 wheel 缓存（freeze 中 @ file:///var/cache/
 # clawsgo-dl/），此处补齐等价物。实测沉淀：gfortran(apexpy)/GSL(agama,Corrfunc)/
 # cmake(BoltzTraP2)；fftw/suitesparse/nlopt 为同类高频依赖预置，减少试错轮次
-RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+RUN sh /usr/local/bin/apt-install.sh \
       gfortran libopenblas-dev liblapack-dev libgsl-dev cmake pkg-config patchelf \
       libfftw3-dev libsuitesparse-dev libnlopt-dev \
       libgdal-dev libgeos-dev libproj-dev \
@@ -79,29 +78,28 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # pip 科研栈全量重放：官方 freeze 2459 包（11 条 file:// 本地 wheel 行剔除）。
-# 5 层拆分——RUN 无层内续传，断电只重跑当前层；tuna 源。
+# 5 层拆分——RUN 无层内续传，断电只重跑当前层；pip 多源回退（aliyun→ustc→tuna→官方）。
 COPY requirements/part1.txt /tmp/rq1.txt
-RUN pip install --no-cache-dir --ignore-installed -r /tmp/rq1.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+RUN sh /usr/local/bin/pip-install.sh install --ignore-installed -r /tmp/rq1.txt
 COPY requirements/part2.txt /tmp/rq2.txt
 # rq1 传依赖(cdlib→pulp)装的是 pulp 最新版(API 断代),rq2 的 GridCalEngine 在
 # egg_info 阶段 import pulp 即炸(LpStatusOptimal 缺失实证);此层先钉回官方 freeze
 # 版本,再进 rq2。PuLP 本体钉版在 rq2 line 11
-RUN pip install --no-cache-dir --ignore-installed PuLP==3.3.2 -i https://pypi.tuna.tsinghua.edu.cn/simple
-RUN pip install --no-cache-dir --ignore-installed -r /tmp/rq2.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+RUN sh /usr/local/bin/pip-install.sh install --ignore-installed PuLP==3.3.2
+RUN sh /usr/local/bin/pip-install.sh install --ignore-installed -r /tmp/rq2.txt
 # espei 移出 rq2 单独 no-deps 装：官方 freeze 物理矛盾（emcee==3.1.6 vs espei 需 emcee<3），
 # 官方多批次安装掩盖；espei 的运行依赖 pycalphad 在 rq4 有覆盖
-RUN pip install --no-cache-dir --ignore-installed --no-deps espei==0.9.1 -i https://pypi.tuna.tsinghua.edu.cn/simple
+RUN sh /usr/local/bin/pip-install.sh install --ignore-installed --no-deps espei==0.9.1
 # odc-stac 同 espei 模式：硬依赖 pystac-ext-* 22 个包为官方私有 wheel（公网 PyPI
 # 不存在，剔除实证 No matching distribution），--no-deps 保核心 pystac 可用
-RUN pip install --no-cache-dir --ignore-installed --no-deps odc-stac==0.5.3 -i https://pypi.tuna.tsinghua.edu.cn/simple
+RUN sh /usr/local/bin/pip-install.sh install --ignore-installed --no-deps odc-stac==0.5.3
 # rq3 前补图形栈 dev 库：pangocairo/cairo 类 sdist 走 pkg-config 探测（缺失实证）；
 # 插 rq2 之后保 rq1/rq2 缓存。libgirepository1.0-dev 为 PyGObject 类包常伴依赖
-RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+RUN sh /usr/local/bin/apt-install.sh \
       libpango1.0-dev libcairo2-dev libgirepository1.0-dev \
  && rm -rf /var/lib/apt/lists/*
 COPY requirements/part3.txt /tmp/rq3.txt
-RUN pip install --no-cache-dir --ignore-installed --use-deprecated=legacy-resolver -r /tmp/rq3.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+RUN sh /usr/local/bin/pip-install.sh install --ignore-installed --use-deprecated=legacy-resolver -r /tmp/rq3.txt
 COPY requirements/part4.txt /tmp/rq4.txt
 # 本地预 build wheel（agama 模板复用）：prysm 的 setup.py 在脏 metadata 环境下
 # egg_info 全站扫描即炸（见下），wheel 装法无 metadata 生成阶段，直接绕过
@@ -111,14 +109,33 @@ COPY wheels/ /tmp/agwheel/
 # （TypeError: expected string or bytes-like object 实证，任何 setup.py 包触发）
 RUN for d in /usr/local/lib/python3.12/dist-packages/*.dist-info; do \
       [ -f "$d/METADATA" ] && grep -q "^Name:" "$d/METADATA" || rm -rf "$d"; done; true
-RUN SETUPTOOLS_SCM_PRETEND_VERSION=0.21.1 pip install --no-cache-dir --ignore-installed --use-deprecated=legacy-resolver -r /tmp/rq4.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+RUN SETUPTOOLS_SCM_PRETEND_VERSION=0.21.1 sh /usr/local/bin/pip-install.sh install --ignore-installed --use-deprecated=legacy-resolver -r /tmp/rq4.txt
+# torch +cpu 三件为 aliyun pytorch-wheels 直连 URL（PyPI 无 +cpu 轮子，索引回退帮不到它），
+# 同属固定 URL 单点：先逐源抓取（aliyun → download.pytorch.org 官方）并 sha256 校验落盘
+# /tmp/pywheels/，rq5 内改指 file://；两源字节同源，哈希兜底防投毒
+RUN mkdir -p /tmp/pywheels \
+ && for spec in \
+      "torch-2.13.0+cpu-cp312-cp312-manylinux_2_28_x86_64.whl 4ca4a9394b0c771238a4f73590fdbbc4debad85ed0fa63d026ae1b085da7d6e2" \
+      "torchaudio-2.11.0+cpu-cp312-cp312-manylinux_2_28_x86_64.whl 2354248848d06a9ae1e7a12165f800f0dda7df60ecac9fca892322b722b922c0" \
+      "torchvision-0.28.0+cpu-cp312-cp312-manylinux_2_28_x86_64.whl b545d46f4d2f9d30381281cf22874bfe1d32a8a7b0ee8396fccde89f30c6a9d9" \
+    ; do \
+      set -- $spec; whl="$1"; sum="$2"; ok=""; \
+      for base in https://mirrors.aliyun.com/pytorch-wheels/cpu https://download.pytorch.org/whl/cpu; do \
+        echo "[pywheels] $whl ← $base"; \
+        if curl -fsSL --connect-timeout 10 --max-time 3600 -o "/tmp/pywheels/$whl" "$base/$whl" \
+           && echo "$sum  /tmp/pywheels/$whl" | sha256sum -c - >/dev/null 2>&1; then \
+          ok=1; break; \
+        fi; \
+        rm -f "/tmp/pywheels/$whl"; \
+      done; \
+      [ -n "$ok" ] || { echo "[pywheels] $whl 全源失败" >&2; exit 1; }; \
+    done
 COPY requirements/part5.txt /tmp/rq5.txt
 # rq5 前补 GTK3 dev 栈：wxPython 的 wxWidgets configure 探测 GTK+>=3.0（缺失实证
 # "checking for GTK+ - version >= 3.0.0... no"）；插 rq4 之后保 rq1-4 缓存
-RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libgtk-3-dev \
+RUN sh /usr/local/bin/apt-install.sh libgtk-3-dev \
  && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir --ignore-installed --use-deprecated=legacy-resolver -r /tmp/rq5.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+RUN sh /usr/local/bin/pip-install.sh install --ignore-installed --use-deprecated=legacy-resolver -r /tmp/rq5.txt
 
 # dock 官方九件套（对齐官方 dock：Finder/Chrome/终端/TextEdit/Pages/Numbers/
 # Keynote/Acrobat/Calculator——macOS 原型命名，Exec 映射真实 Linux 应用；
@@ -127,8 +144,7 @@ RUN pip install --no-cache-dir --ignore-installed --use-deprecated=legacy-resolv
 # LibreOffice 三件 = Pages/Numbers/Keynote 的内脏；
 # mousepad/galculator/evince 为 TextEdit/Calculator/Acrobat 内脏
 COPY google-chrome-stable.deb /tmp/chrome.deb
-RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+RUN sh /usr/local/bin/apt-install.sh \
       /tmp/chrome.deb \
       libreoffice-writer libreoffice-calc libreoffice-impress \
       libreoffice-style-sukapura \
@@ -163,10 +179,15 @@ RUN mkdir -p /tmp/thb /usr/share/themes /usr/share/icons \
 # 层尾：TeX 中文出版链（clawsgo#69，2026-11-06）。置尾保前方 QGIS/Fiji/IGV/jlab/themes
 # 全层缓存；--no-install-recommends 控体积（~600MB-1GB）。tectonic 不进镜像（离线
 # texlive 确定性优先）；xelatex 走 ctexart 中文样张验收。
-RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+RUN sh /usr/local/bin/apt-install.sh \
       texlive-xetex texlive-lang-chinese latexmk \
  && rm -rf /var/lib/apt/lists/*
+
+# keke-design 设计规范参考库(keke#617)。keke-design-subset/ 由预取步骤按 VENDOR.md
+# 「keke-design-subset」节产出(固定提交号 + MANIFEST.sha256 核对),**不入 git**。
+# 只读参考库放 /opt/keke-design 系统路径;不要放进 /home/user——运行时 bind mount 会
+# 盖掉构建产物(2026-11-02 四轮沙箱实证,见本文件上方既有注释)。
+COPY keke-design-subset/ /opt/keke-design/
 
 USER user
 WORKDIR /home/user

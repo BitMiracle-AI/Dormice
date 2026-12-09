@@ -16,6 +16,14 @@ import {
 } from './settings';
 import { templateSchema } from './templates';
 
+/** Gateway assertion for daemon logs, sent under the fleet credential. */
+export const OPERATION_CALLER_HEADER = 'x-dormice-operation-caller';
+export const OPERATION_CALLER_HMAC_CONTEXT = 'dormice:operation-caller:';
+export type OperationCaller =
+  | `api_key:${string}`
+  | 'fleet_token'
+  | 'console_session';
+
 /**
  * The gateway's wire: the verbs between a node and the gateway that fronts
  * it, and the gateway's own observation verbs. A fleet is N daemons that

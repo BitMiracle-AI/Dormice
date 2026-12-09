@@ -49,3 +49,11 @@ coverage/
 e2e/python/__pycache__/
 e2e/python/.pytest_cache/
 e2e/python/.venv/
+
+# 团队共享版代理说明书（agent-team-orchestrator 建队，2026-11-28 起有意跟踪；根级 AGENTS.md 仍为本地私有）
+!.claude/AGENTS.md
+
+# supervisor 运维留痕真身在 selfhosting-anything 仓；本机 hooks 配置含绝对路径
+# ——两者曾因 cwd 漂移误入库（2026-12-05 清理，真身各归其位）
+/ops-audit.md
+/.claude/settings.json

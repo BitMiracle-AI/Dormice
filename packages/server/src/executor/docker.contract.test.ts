@@ -11,7 +11,10 @@ import { describeExecutorContract } from './contract';
 import { EXEC_END_SILENCE_SECONDS } from './deadline';
 import { containerName, DockerExecutor } from './docker';
 import { END_PROBE_MS } from './docker-streams';
-import { PermissionDeniedError } from './executor';
+import {
+  FileNotFoundError,
+  PermissionDeniedError,
+} from './executor';
 
 /**
  * The exam's second image name: the base image tagged under an alias.
@@ -377,6 +380,45 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
       }
     }, 120_000);
 
+    it('writeFiles keeps the per-file refusal in a mixed batch: earlier files stay written (#22 batch channel)', async () => {
+      const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-perm-'));
+      const executor = new DockerExecutor({
+        baseImage: () => image,
+        registry: { address: () => null, username: 'dormice', password: 'x' },
+        dataDir,
+        resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+        pidsLimit: () => 256,
+        reclaimTimeoutSeconds: 45,
+      });
+      const id = randomUUID();
+      try {
+        await executor.create(id);
+        // One tar, one exec — and the mid-batch root-level path still
+        // refuses with the per-file message, the file before it on the
+        // disk, the file after it nowhere.
+        const error = await executor
+          .writeFiles(id, [
+            { path: 'good.txt', content: Buffer.from('landed') },
+            { path: '/svg/diagram.svg', content: Buffer.from('<svg/>') },
+            { path: 'skipped.txt', content: Buffer.from('never') },
+          ])
+          .catch((e) => e);
+        expect(error).toBeInstanceOf(PermissionDeniedError);
+        expect(error.message).toBe(
+          'cannot write /svg/diagram.svg: the sandbox user lacks write permission there — use a workspace-relative path (lands under /home/user) or another user-writable absolute path',
+        );
+        expect(
+          (await executor.readFile(id, '/home/user/good.txt')).toString(),
+        ).toBe('landed');
+        await expect(
+          executor.readFile(id, '/home/user/skipped.txt'),
+        ).rejects.toThrow(FileNotFoundError);
+      } finally {
+        await executor.destroy(id).catch(() => {});
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    }, 120_000);
+
     it('readFile of an unreadable file throws PermissionDeniedError; a writable one still reads', async () => {
       const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-perm-'));
       const executor = new DockerExecutor({
@@ -471,6 +513,47 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
           await execa('losetup', ['-a'], { reject: false })
         ).stdout;
         expect(allLoops).not.toContain(id);
+      } finally {
+        await executor.destroy(id).catch(() => {});
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    }, 120_000);
+  });
+
+  /**
+   * Docker-only: the create-phase timing lines (Dormice#4). The fake has
+   * no phases to time — the lines name pull/disk/prefill/launch, all
+   * docker mechanics — so the journal contract is asserted only where the
+   * phases physically exist.
+   */
+  describe('DockerExecutor: create logs its phases with the caller name and request id', () => {
+    it('one birth reads as image, disk, prefill and launch, each in ms', async () => {
+      const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-contract-'));
+      const logs: string[] = [];
+      const executor = new DockerExecutor({
+        baseImage: () => image,
+        registry: { address: () => null, username: 'dormice', password: 'x' },
+        dataDir,
+        resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+        pidsLimit: () => 256,
+        reclaimTimeoutSeconds: 45,
+        log: (msg) => logs.push(msg),
+      });
+      const id = randomUUID();
+      try {
+        await executor.create(id, {
+          origin: { name: 'phase-log', reqId: 'req-42' },
+        });
+        const journal = logs.join('\n');
+        expect(journal).toMatch(
+          /create phase-log \[req req-42\]: image ready in \d+ms \((present|pulled)\)/,
+        );
+        expect(journal).toMatch(
+          /create phase-log \[req req-42\]: ready in \d+ms — image \d+ms \((present|pulled)\), disk \d+ms, prefill skipped, launch \d+ms/,
+        );
+        // The bare id never fronts an origin-carrying birth's lines — the
+        // name + request id pair is the journal's join key.
+        expect(journal).not.toContain(`create ${id}:`);
       } finally {
         await executor.destroy(id).catch(() => {});
         await rm(dataDir, { recursive: true, force: true });

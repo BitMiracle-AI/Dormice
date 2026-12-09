@@ -264,21 +264,21 @@ tomli_w==1.2.0
 tomlkit==0.15.1
 toolz==1.1.0
 toposort==1.5
-torch @ https://mirrors.aliyun.com/pytorch-wheels/cpu/torch-2.13.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=4ca4a9394b0c771238a4f73590fdbbc4debad85ed0fa63d026ae1b085da7d6e2
+torch @ file:///tmp/pywheels/torch-2.13.0+cpu-cp312-cp312-manylinux_2_28_x86_64.whl
 torch-complex==0.4.4
 torch-einops-utils==0.1.31
 torch-ema==0.3
 torch-geometric==2.8.0.post1
 torch-ppr==0.0.8
 torch_max_mem==0.1.6
-torchaudio @ https://mirrors.aliyun.com/pytorch-wheels/cpu/torchaudio-2.11.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=2354248848d06a9ae1e7a12165f800f0dda7df60ecac9fca892322b722b922c0
+torchaudio @ file:///tmp/pywheels/torchaudio-2.11.0+cpu-cp312-cp312-manylinux_2_28_x86_64.whl
 torchdata==0.7.1
 torchgeo==0.10.1
 torchinfo==1.8.0
 torchio==1.2.1
 torchmetrics==1.9.0
 torchtuples==0.2.2
-torchvision @ https://mirrors.aliyun.com/pytorch-wheels/cpu/torchvision-0.28.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=b545d46f4d2f9d30381281cf22874bfe1d32a8a7b0ee8396fccde89f30c6a9d9
+torchvision @ file:///tmp/pywheels/torchvision-0.28.0+cpu-cp312-cp312-manylinux_2_28_x86_64.whl
 torchxrayvision==1.5.4
 tornado==6.5.10
 TotalSegmentator==2.18.0

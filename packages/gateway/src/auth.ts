@@ -6,7 +6,16 @@ import {
   scrypt,
   timingSafeEqual,
 } from 'node:crypto';
+import type { OperationCaller } from '@dormice/shared';
 import type { FastifyRequest, onRequestAsyncHookHandler } from 'fastify';
+
+const operationCallers = new WeakMap<FastifyRequest, OperationCaller>();
+
+export function operationCaller(
+  request: FastifyRequest,
+): OperationCaller | undefined {
+  return operationCallers.get(request);
+}
 
 // Hand-rolled instead of util.promisify: promisify picks the overload
 // without the options argument, and the cost parameters live there.
@@ -231,6 +240,72 @@ export function requireAdminAuth(
         message:
           'API keys cannot manage API keys, settings, templates, domains or nodes — use DORMICE_API_TOKEN or the console',
       });
+      return;
+    }
+    await reply.code(401).send({ message: 'missing or invalid API token' });
+  };
+}
+
+/**
+ * The scope gate (issue 10): the second hook of the sandbox gate, after
+ * requireApiAuth has opened the door. Where the door asks "is this
+ * credential live", this one asks the narrower question a scoped key must
+ * answer on EVERY route it takes — a whitelist means the routes outside
+ * the list are closed, not merely that the listed route is guarded:
+ *
+ *   - the env fleet token: the bootstrap credential, never scoped;
+ *   - a console session: an administrator's door, never scoped;
+ *   - an API key with no scope list (null): full power — every key minted
+ *     before scoping existed must keep working untouched;
+ *   - an API key with a scope list: the route it is taking must map to one
+ *     of its scopes; any route outside the map (and any route mapping to a
+ *     scope it lacks) earns an honest 403 naming the key. So a
+ *     ["sandbox:recycle"] recycler credential can destroy and nothing
+ *     else — a leaked one cannot acquire, write files or read observations;
+ *     it holds no powers its operator never minted.
+ *
+ * `routeScopeOf` is the caller's verb→scope map (the one knowledge that
+ * changes as scopes multiply); a route it answers null for is one no
+ * scoped key may take. `bareOf` must read the same credential face
+ * requireApiAuth read — the native Bearer header. A 401 out of this hook
+ * can only mean the request raced a revocation between the two hooks; it
+ * answers with the same sentence as the door.
+ */
+export function requireScopesGate(
+  bareOf: (request: FastifyRequest) => string | null,
+  isFleetToken: (bare: string) => boolean,
+  credentialsOf: (
+    bare: string,
+  ) => { id: string; name: string; scopes: string[] | null } | null,
+  getSessionSecret: () => string | null,
+  routeScopeOf: (pathname: string) => string | null,
+): onRequestAsyncHookHandler {
+  return async (request, reply) => {
+    const bare = bareOf(request);
+    if (bare !== null) {
+      if (isFleetToken(bare)) {
+        operationCallers.set(request, 'fleet_token');
+        return;
+      }
+      const key = credentialsOf(bare);
+      if (key !== null) {
+        const scopes = key.scopes;
+        const needed =
+          scopes === null
+            ? null
+            : routeScopeOf(new URL(request.url, 'http://x').pathname);
+        if (scopes === null || (needed !== null && scopes.includes(needed))) {
+          operationCallers.set(request, `api_key:${key.id}`);
+          return;
+        }
+        await reply.code(403).send({
+          message: `API key "${key.name}" is scoped to [${scopes.join(', ')}] and this route is outside its scope — ask the operator for a key with the scopes this route needs`,
+        });
+        return;
+      }
+    }
+    if (sessionCookieValid(request, getSessionSecret)) {
+      operationCallers.set(request, 'console_session');
       return;
     }
     await reply.code(401).send({ message: 'missing or invalid API token' });
