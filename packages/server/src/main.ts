@@ -93,7 +93,10 @@ if (config.DORMICE_DB_PATH !== ':memory:') {
 const db = openDb(config.DORMICE_DB_PATH);
 migrateDb(db, fileURLToPath(new URL('../drizzle', import.meta.url)));
 
-function buildExecutor(cfg: Config, log: (msg: string) => void): Executor {
+function buildExecutor(
+  cfg: Config,
+  log: (msg: string, fields?: object) => void,
+): Executor {
   // Live from the ledger: a console edit reaches the next birth directly.
   // Both executors get the same view — the fake on constants would diverge
   // from the wake convergence the moment the defaults move (executor.ts's
@@ -138,9 +141,11 @@ function buildExecutor(cfg: Config, log: (msg: string) => void): Executor {
   });
 }
 
-const executor = buildExecutor(config, (msg) =>
-  (operationLogger.getStore() ?? log).info(msg),
-);
+const executor = buildExecutor(config, (msg, fields) => {
+  const logger = operationLogger.getStore() ?? log;
+  if (fields === undefined) logger.info(msg);
+  else logger.info(fields, msg);
+});
 
 // The boot sequence's dead-man switch (see watchdog.ts for the 2026-08-13
 // incident that earned it), started here, before the boot's own awaits:

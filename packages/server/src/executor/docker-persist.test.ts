@@ -1,11 +1,19 @@
 import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DEFAULT_LIFECYCLE_POLICY } from '@dormice/shared';
 import type Docker from 'dockerode';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { migrateDb, openDb } from '../db/db';
+import { createSandbox } from '../db/ledger';
+import { resolveBaseImage } from '../db/templates';
+import { freezeSandbox, setLifecycleLogger, wakeSandbox } from '../lifecycle';
+import { configureNode } from '../testing';
 import { DockerExecutor } from './docker';
 
 const chownCalls: string[] = [];
+vi.mock('execa', () => ({ execa: async () => ({ exitCode: 0 }) }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:fs/promises')>();
   return {
@@ -28,6 +36,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 const roots: string[] = [];
 afterEach(async () => {
+  setLifecycleLogger(undefined);
   chownCalls.length = 0;
   await Promise.all(
     roots.splice(0).map((r) => rm(r, { recursive: true, force: true })),
@@ -114,6 +123,146 @@ describe('persistentBinds (fork#174)', () => {
     expect(await binds()).toEqual([]);
     expect(chownCalls).toEqual([]);
     expect(logs.join('\n')).toMatch(/not a directory/);
+  });
+});
+
+describe('session mount journal', () => {
+  it('records the runsc bind on birth, unpause and replacement on wake', async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-mount-log-'));
+    roots.push(dataDir);
+    const db = openDb(':memory:');
+    migrateDb(db, fileURLToPath(new URL('../../drizzle', import.meta.url)));
+    configureNode(db, { memoryGb: 1 });
+    const lines: Array<{ msg?: string | undefined; fields: object }> = [];
+    setLifecycleLogger({
+      info: (fields, msg) => lines.push({ msg, fields }),
+    });
+    let status = 'absent';
+    let containerId = '';
+    let config: Docker.ContainerCreateOptions;
+    const container = {
+      inspect: async () => {
+        if (status === 'absent')
+          throw Object.assign(new Error('missing'), { statusCode: 404 });
+        return {
+          Id: containerId,
+          Config: { Image: config.Image },
+          State: { Status: status },
+          HostConfig: config.HostConfig,
+        };
+      },
+      pause: async () => {
+        status = 'paused';
+      },
+      unpause: async () => {
+        status = 'running';
+      },
+      kill: async () => {
+        status = 'exited';
+      },
+      wait: async () => ({}),
+      remove: async () => {
+        status = 'absent';
+      },
+    };
+    const docker = {
+      getContainer: () => container,
+      getImage: () => ({ inspect: async () => ({}) }),
+      createContainer: async (options: Docker.ContainerCreateOptions) => {
+        config = options;
+        containerId = 'shell-' + options.Image;
+        return {
+          id: containerId,
+          start: async () => {
+            status = 'running';
+          },
+        };
+      },
+    } as unknown as Docker;
+    const executor = new DockerExecutor(
+      {
+        baseImage: () => resolveBaseImage(db, 'original'),
+        registry: { address: () => null, username: 'dormice', password: 'x' },
+        dataDir,
+        resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+        pidsLimit: () => 4096,
+        reclaimTimeoutSeconds: 1,
+        log: (msg, fields) => {
+          if (fields !== undefined) lines.push({ msg, fields });
+        },
+      },
+      docker,
+      dataDir,
+    );
+    const id = 'sb1';
+    try {
+      await executor.create(id);
+      createSandbox(db, {
+        id,
+        name: 'userbox',
+        nodeId: 'node-test',
+        policy: DEFAULT_LIFECYCLE_POLICY,
+      });
+      const first = await freezeSandbox(db, executor, id, 'idle_reclaim');
+      expect((await wakeSandbox(db, executor, first)).state).toBe('active');
+
+      const second = await freezeSandbox(db, executor, id, 'idle_reclaim');
+      configureNode(db, { baseImage: 'replacement' });
+      expect((await wakeSandbox(db, executor, second)).state).toBe('active');
+
+      const mount = {
+        sandboxId: id,
+        filesystem: '9p',
+        mountPath: '/mnt/session/outputs',
+        backingDir: path.join(
+          dataDir,
+          'mnt',
+          id,
+          '.dormice',
+          'session-outputs',
+        ),
+        source: 'docker_bind',
+      };
+      const transition = (from: string, to: string, trigger: string) => ({
+        msg: 'sandbox.transition',
+        fields: { sandboxId: id, from, to, trigger },
+      });
+      expect(lines.filter(({ msg }) => msg !== 'sandbox.wake')).toEqual([
+        {
+          msg: 'sandbox.mount',
+          fields: {
+            ...mount,
+            containerId: 'shell-original',
+            trigger: 'create',
+            mountState: 'mounted',
+          },
+        },
+        transition('active', 'frozen', 'idle_reclaim'),
+        {
+          msg: 'sandbox.mount',
+          fields: {
+            ...mount,
+            containerId: 'shell-original',
+            trigger: 'unpause',
+            mountState: 'retained',
+          },
+        },
+        transition('frozen', 'active', 'api_request'),
+        transition('active', 'frozen', 'idle_reclaim'),
+        {
+          msg: 'sandbox.remount',
+          fields: {
+            ...mount,
+            containerId: 'shell-replacement',
+            trigger: 'start',
+            mountState: 'mounted',
+          },
+        },
+        transition('stopped', 'active', 'api_request'),
+      ]);
+    } finally {
+      db.$client.close();
+    }
   });
 });
 
