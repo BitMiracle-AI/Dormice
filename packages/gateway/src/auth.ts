@@ -6,7 +6,16 @@ import {
   scrypt,
   timingSafeEqual,
 } from 'node:crypto';
+import type { OperationCaller } from '@dormice/shared';
 import type { FastifyRequest, onRequestAsyncHookHandler } from 'fastify';
+
+const operationCallers = new WeakMap<FastifyRequest, OperationCaller>();
+
+export function operationCaller(
+  request: FastifyRequest,
+): OperationCaller | undefined {
+  return operationCallers.get(request);
+}
 
 // Hand-rolled instead of util.promisify: promisify picks the overload
 // without the options argument, and the cost parameters live there.
@@ -274,20 +283,31 @@ export function requireScopesGate(
   return async (request, reply) => {
     const bare = bareOf(request);
     if (bare !== null) {
-      if (isFleetToken(bare)) return;
+      if (isFleetToken(bare)) {
+        operationCallers.set(request, 'fleet_token');
+        return;
+      }
       const key = credentialsOf(bare);
       if (key !== null) {
         const scopes = key.scopes;
-        if (scopes === null) return;
-        const needed = routeScopeOf(new URL(request.url, 'http://x').pathname);
-        if (needed !== null && scopes.includes(needed)) return;
+        const needed =
+          scopes === null
+            ? null
+            : routeScopeOf(new URL(request.url, 'http://x').pathname);
+        if (scopes === null || (needed !== null && scopes.includes(needed))) {
+          operationCallers.set(request, `api_key:${key.id}`);
+          return;
+        }
         await reply.code(403).send({
           message: `API key "${key.name}" is scoped to [${scopes.join(', ')}] and this route is outside its scope — ask the operator for a key with the scopes this route needs`,
         });
         return;
       }
     }
-    if (sessionCookieValid(request, getSessionSecret)) return;
+    if (sessionCookieValid(request, getSessionSecret)) {
+      operationCallers.set(request, 'console_session');
+      return;
+    }
     await reply.code(401).send({ message: 'missing or invalid API token' });
   };
 }

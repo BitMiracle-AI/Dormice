@@ -30,6 +30,7 @@ import { KeyedQueue } from './keyed-queue';
 import { setLifecycleLogger } from './lifecycle';
 import { sampleOnce } from './metrics-sampler';
 import { applyConfig } from './node-config';
+import { operationLogger } from './operation-log';
 import { sweepPidsLimit } from './pids-sweep';
 import { reconcile } from './reconciler';
 import { closeWithGrace, trackConnections } from './shutdown';
@@ -137,7 +138,9 @@ function buildExecutor(cfg: Config, log: (msg: string) => void): Executor {
   });
 }
 
-const executor = buildExecutor(config, (msg) => log.info(msg));
+const executor = buildExecutor(config, (msg) =>
+  (operationLogger.getStore() ?? log).info(msg),
+);
 
 // The boot sequence's dead-man switch (see watchdog.ts for the 2026-08-13
 // incident that earned it), started here, before the boot's own awaits:
