@@ -288,9 +288,10 @@ export class Archiver {
    * The restore task. Runs WITHOUT the key lock through the slow middle —
    * the restoring state is the guard (acquire polls answer progress,
    * destroy answers 409, the scanner and reconciler skip) — and takes the
-   * slot only for the finish. On failure the half-built disk is removed and
-   * the row reverts to archived: the S3 object is untouched, so the next
-   * acquire is a clean retry.
+   * slot only for the finish. On failure everything local goes — the
+   * half-built disk, and the shell of a start that failed — and the row
+   * reverts to archived: the S3 object is untouched, so the next acquire
+   * is a clean retry.
    */
   private async runRestore(
     row: SandboxRow,
@@ -351,12 +352,19 @@ export class Archiver {
       this.log(
         `restore of ${sandboxId} failed: ${err instanceof Error ? err.message : String(err)}`,
       );
-      await this.executor.removeDisk(sandboxId).catch(() => {});
       await this.locks.run(name, async () => {
         const fresh = findById(this.db, sandboxId);
-        if (fresh?.state === 'restoring') {
-          transition(this.db, sandboxId, 'archived');
-        }
+        if (fresh?.state !== 'restoring') return;
+        // Archived means no local copy, and until the ledger says active
+        // everything local is this task's: the half-built disk, and the
+        // shell a start leaves when dockerd creates the container and then
+        // fails to start it. destroy, not removeDisk, as in archive() —
+        // a shell kept here is the one the next attempt would start, and
+        // what a daemon stopped during that attempt leaves beside half a
+        // disk. Best effort: nothing local is the usual case and destroy's
+        // one complaint, and what does stay is the reconciler's sweep.
+        await this.executor.destroy(sandboxId).catch(() => {});
+        transition(this.db, sandboxId, 'archived');
       });
       throw err;
     } finally {
