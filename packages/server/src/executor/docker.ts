@@ -187,7 +187,7 @@ export interface DockerExecutorOptions {
    * the true copy below, never to a broken home.
    */
   homeOverlay?: boolean;
-  log?: (msg: string) => void;
+  log?: (msg: string, fields?: object) => void;
 }
 
 export function containerName(sandboxId: string): string {
@@ -282,6 +282,8 @@ type ContainerHostConfig = Docker.HostConfig & {
 interface Inspected {
   id: string;
   status: string;
+  runtime?: string | undefined;
+  binds?: string[] | null | undefined;
   nanoCpus: number;
   pidsLimit: number;
   exitCode: number;
@@ -407,7 +409,7 @@ interface HomeOverlayMarker {
 export class DockerExecutor implements Executor {
   private readonly docker: Docker;
   private readonly opts: DockerExecutorOptions;
-  private readonly log: (msg: string) => void;
+  private readonly log: NonNullable<DockerExecutorOptions['log']>;
   private readonly cgroupRoot: string;
 
   constructor(
@@ -640,6 +642,7 @@ export class DockerExecutor implements Executor {
       VERB_DEADLINE_SECONDS,
       `unpause of ${sandboxId}`,
     );
+    this.logSessionMounts(sandboxId, found, 'unpause');
     // After, not before: runsc refuses resource updates on a paused
     // container ("cannot set resources … in state paused", measured
     // 2026-09-08), and accepts them on a running one.
@@ -690,7 +693,7 @@ export class DockerExecutor implements Executor {
       }
       await this.ensureMounted(sandboxId);
       await this.ensureHomeOverlayForStart(sandboxId);
-      await this.launchContainer(sandboxId, opts);
+      await this.launchContainer(sandboxId, opts, 'start');
       return;
     }
     const actual = containerStateFromDocker(found.status);
@@ -712,6 +715,7 @@ export class DockerExecutor implements Executor {
       VERB_DEADLINE_SECONDS,
       `start of ${sandboxId}`,
     );
+    this.logSessionMounts(sandboxId, found, 'start');
     // A fresh cgroup every start: the knob does not survive the exit.
     await this.setOomGroup(found.id, sandboxId);
   }
@@ -2829,6 +2833,7 @@ export class DockerExecutor implements Executor {
   private async launchContainer(
     sandboxId: string,
     opts?: ShellOptions,
+    trigger: 'create' | 'start' = 'create',
   ): Promise<void> {
     const image = opts?.image ?? this.opts.baseImage();
     // The image first, so a host that lacks it pulls it here rather than
@@ -2910,7 +2915,37 @@ export class DockerExecutor implements Executor {
       VERB_DEADLINE_SECONDS,
       `start of ${sandboxId}`,
     );
+    this.logSessionMounts(
+      sandboxId,
+      { id: container.id, runtime: hostConfig.Runtime, binds: hostConfig.Binds },
+      trigger,
+    );
     await this.setOomGroup(container.id, sandboxId);
+  }
+
+  private logSessionMounts(
+    sandboxId: string,
+    shell: Pick<Inspected, 'id' | 'runtime' | 'binds'>,
+    trigger: 'create' | 'start' | 'unpause',
+  ): void {
+    if (shell.runtime !== 'runsc') return;
+    // runsc exposes Docker bind mounts as gofer filesystems named 9p.
+    // Docker supplies the backing directory at launch and in its existing
+    // inspect reply at wake. Unpause resumes the same mount namespace.
+    for (const bind of shell.binds ?? []) {
+      const [backingDir, mountPath] = bind.split(':');
+      if (!backingDir || !mountPath?.startsWith('/mnt/session/')) continue;
+      this.log(trigger === 'start' ? 'sandbox.remount' : 'sandbox.mount', {
+        sandboxId,
+        containerId: shell.id,
+        trigger,
+        mountState: trigger === 'unpause' ? 'retained' : 'mounted',
+        filesystem: '9p',
+        mountPath,
+        backingDir,
+        source: 'docker_bind',
+      });
+    }
   }
 
   /**
@@ -3056,6 +3091,8 @@ export class DockerExecutor implements Executor {
       return {
         id: info.Id,
         status: info.State.Status,
+        runtime: info.HostConfig?.Runtime,
+        binds: info.HostConfig?.Binds,
         nanoCpus: info.HostConfig?.NanoCpus ?? 0,
         pidsLimit: info.HostConfig?.PidsLimit ?? 0,
         exitCode: info.State.ExitCode,

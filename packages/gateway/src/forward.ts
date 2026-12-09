@@ -1,7 +1,13 @@
+import { createHmac } from 'node:crypto';
 import type http from 'node:http';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import {
+  type OperationCaller,
+  OPERATION_CALLER_HEADER,
+  OPERATION_CALLER_HMAC_CONTEXT,
+} from '@dormice/shared';
 import { Agent } from 'undici';
 import { causeOf } from './ask';
 
@@ -43,14 +49,14 @@ export interface ForwardTarget {
  * X-API-KEY with `e2b_<token>` (E2B control plane), `none` touches no
  * credential header at all — envd traffic carries its own (an access
  * token minted by the node itself) and the gateway has nothing to add.
- * No header names the real caller: the gateway is the fleet's one door
- * and the node trusts it whole (design record #3).
  */
 export type Credential = 'bearer' | 'x-api-key' | 'none';
 
 export interface ForwardOptions {
   target: ForwardTarget;
   credential: Credential;
+  /** Authenticated identity for the daemon journal, asserted by this gateway. */
+  caller?: OperationCaller | undefined;
   /** The request body when Fastify already consumed the stream; omit to stream req itself. */
   body?: Buffer | undefined;
   /**
@@ -113,6 +119,8 @@ function outboundHeaders(
   const headers: Record<string, string | string[]> = {};
   for (const [name, value] of Object.entries(req.headers)) {
     if (value === undefined || HOP_BY_HOP.has(name)) continue;
+    if (name === OPERATION_CALLER_HEADER && options.credential === 'bearer')
+      continue;
     // A buffered body is re-framed by undici; the client's length may
     // describe a chunked encoding that no longer exists.
     if (name === 'content-length' && options.body !== undefined) continue;
@@ -122,6 +130,13 @@ function outboundHeaders(
   switch (options.credential) {
     case 'bearer':
       headers.authorization = `Bearer ${options.target.token}`;
+      if (options.caller !== undefined) {
+        const signature = createHmac('sha256', options.target.token)
+          .update(OPERATION_CALLER_HMAC_CONTEXT)
+          .update(options.caller)
+          .digest('hex');
+        headers[OPERATION_CALLER_HEADER] = `${options.caller}.${signature}`;
+      }
       break;
     case 'x-api-key':
       headers['x-api-key'] = `e2b_${options.target.token}`;

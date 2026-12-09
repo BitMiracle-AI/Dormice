@@ -1,6 +1,7 @@
 import type http from 'node:http';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { operationCaller } from '../auth';
 import type { NameCache } from '../cache';
 import type { Fleet, NodeState } from '../fleet';
 import {
@@ -116,6 +117,7 @@ export async function forwardCreate(
   const answer = await forwardCapture(request.raw, res, {
     target: { endpoint: target.endpoint, token },
     credential: face.credential,
+    caller: operationCaller(request),
     body,
   });
   if (answer === null) return null;

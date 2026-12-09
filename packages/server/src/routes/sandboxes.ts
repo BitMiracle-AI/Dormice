@@ -84,6 +84,7 @@ import {
   lifecycleMetrics,
   meterStage,
 } from '../lifecycle-metrics';
+import { logSandboxOperations } from '../operation-log';
 import { ArchiveDisabledError, resolvePolicy } from '../policy';
 import { resolveSpec } from '../spec';
 
@@ -178,6 +179,8 @@ function serializeMetadata(
 export const sandboxRoutes: FastifyPluginAsyncZod<
   SandboxRoutesOptions
 > = async (app, { config, db, executor, locks, watchers, archiver }) => {
+  logSandboxOperations(app, config.DORMICE_API_TOKEN);
+
   // Who answers for every row of this ledger: this node, at its own
   // loopback address (a caller through the gateway keeps using the
   // gateway's address; the field's honest limits are in shared sandbox.ts).
@@ -425,7 +428,6 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       const acquireMs = Date.now() - enqueuedAt;
       request.log.info(
         {
-          sandbox: outcome.row.name,
           id: outcome.row.id,
           template: outcome.row.template,
           created: outcome.created,

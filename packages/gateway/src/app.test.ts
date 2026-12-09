@@ -1,9 +1,13 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import http from 'node:http';
 import net, { type AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { KeyedQueue } from '@dormice/server/keyed-queue';
-import { parseSandboxHost } from '@dormice/shared';
+import {
+  OPERATION_CALLER_HEADER,
+  OPERATION_CALLER_HMAC_CONTEXT,
+  parseSandboxHost,
+} from '@dormice/shared';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildGatewayApp } from './app';
@@ -38,6 +42,7 @@ class FakeNode {
   readonly hits: Array<{
     path: string;
     auth: string | undefined;
+    caller?: string;
     /** Set on a hit the node's port proxy took (a sandbox Host) — and whether it was an upgrade. */
     host?: string | undefined;
     upgrade?: boolean;
@@ -153,7 +158,12 @@ class FakeNode {
         auth: auth ?? null,
       });
     }
-    this.hits.push({ path, auth });
+    const caller = req.headers[OPERATION_CALLER_HEADER];
+    this.hits.push({
+      path,
+      auth,
+      ...(typeof caller === 'string' && { caller }),
+    });
     if (path === '/files') {
       // The daemon's signed file door as the gateway meets it: judged by
       // the query alone, no headers wanted, CORS on every answer — and
@@ -524,10 +534,12 @@ async function rpc(
   path: string,
   payload: unknown = {},
   token = TOKEN,
+  headers: Record<string, string> = {},
 ): Promise<{ status: number; body: unknown; headers: Headers }> {
   const res = await fetch(`${h.endpoint}${path}`, {
     method: 'POST',
     headers: {
+      ...headers,
       authorization: `Bearer ${token}`,
       'content-type': 'application/json',
     },
@@ -1283,6 +1295,57 @@ describe('using, destroying, and the cache', () => {
       message: expect.stringMatching(/^invalid metadata\.name: /),
     });
     expect(h.nodes[0]?.hits).toEqual([]);
+  });
+
+  it('forwards the authenticated API key ID on acquisition and named operations', async () => {
+    const h = await gateway(['a']);
+    const minted = await rpc(h, '/createApiKey', { name: 'audit' });
+    expect(minted.status).toBe(200);
+    const { token, apiKey } = minted.body as {
+      token: string;
+      apiKey: { id: string };
+    };
+    const spoofed = { [OPERATION_CALLER_HEADER]: 'console_session' };
+    const name = 'audit-box';
+    const signed = (identity: string) => {
+      const signature = createHmac('sha256', TOKEN)
+        .update(OPERATION_CALLER_HMAC_CONTEXT + identity)
+        .digest('hex');
+      return `${identity}.${signature}`;
+    };
+    expect(
+      (await rpc(h, '/acquireSandbox', { name }, token, spoofed)).status,
+    ).toBe(200);
+    expect(
+      (await rpc(h, '/execCommand', { name, command: 'true' }, token, spoofed))
+        .status,
+    ).toBe(200);
+    expect(
+      (await rpc(h, '/execCommand', { name, command: 'true' }, TOKEN, spoofed))
+        .status,
+    ).toBe(200);
+
+    expect(
+      h.nodes[0]?.hits.filter(
+        ({ path }) => path === '/acquireSandbox' || path === '/execCommand',
+      ),
+    ).toEqual([
+      {
+        path: '/acquireSandbox',
+        caller: signed(`api_key:${apiKey.id}`),
+        auth: `Bearer ${TOKEN}`,
+      },
+      {
+        path: '/execCommand',
+        caller: signed(`api_key:${apiKey.id}`),
+        auth: `Bearer ${TOKEN}`,
+      },
+      {
+        path: '/execCommand',
+        caller: signed('fleet_token'),
+        auth: `Bearer ${TOKEN}`,
+      },
+    ]);
   });
 
   it('a scoped key destroys and nothing else — sandbox:recycle opens destroySandbox alone, null-scoped keys stay full-power (issue 10)', async () => {
