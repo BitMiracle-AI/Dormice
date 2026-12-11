@@ -181,6 +181,18 @@ const envSchema = z.object({
     .max(MAX_TIMER_SECONDS)
     .default(45),
   /**
+   * How long a request may queue for its sandbox's key slot before it
+   * fails fast with a 503 (keyed-queue.ts LockQueueTimeout, #21). The
+   * default clears writeFiles' measured worst legitimate hold (25.5s);
+   * without a ceiling a caller sat behind one busy sandbox for 1.5h.
+   */
+  DORMICE_LOCK_MAX_WAIT_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(MAX_TIMER_SECONDS * 1000)
+    .default(60_000),
+  /**
    * The gateway this daemon is a node of — its intranet address, e.g.
    * http://10.0.0.5:3677. The daemon checks in with it every
    * DORMICE_CHECK_IN_INTERVAL_SECONDS (check-in.ts): its readings, its

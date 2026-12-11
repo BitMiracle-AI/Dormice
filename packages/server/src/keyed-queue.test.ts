@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { KeyedQueue, SKIPPED } from './keyed-queue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  KeyedQueue,
+  LOCK_MAX_WAIT_MS,
+  LockQueueTimeout,
+  SKIPPED,
+} from './keyed-queue';
+
 function gate() {
   let open!: () => void;
   const opened = new Promise<void>((resolve) => {
@@ -102,14 +108,21 @@ describe('KeyedQueue wait/hold logging (#18)', () => {
   interface Line {
     obj: Record<string, unknown>;
     msg?: string;
-    level: 'info' | 'warn';
+    level: 'info' | 'warn' | 'debug';
   }
 
-  function loggedQueue(waitWarnMs?: number) {
+  function loggedQueue(waitWarnMs?: number, maxWaitMs?: number) {
     const lines: Line[] = [];
     const queue = new KeyedQueue({
       waitWarnMs,
+      maxWaitMs,
       log: {
+        debug: (obj, msg) =>
+          lines.push({
+            obj: obj as Record<string, unknown>,
+            msg,
+            level: 'debug',
+          }),
         info: (obj, msg) =>
           lines.push({
             obj: obj as Record<string, unknown>,
@@ -136,9 +149,10 @@ describe('KeyedQueue wait/hold logging (#18)', () => {
     await first;
     await expect(second).resolves.toBe('second');
 
-    expect(lines.map((l) => l.msg)).toEqual(['locks.run', 'locks.run']);
-    const fast = lines[0]?.obj as { waitMs: number; holdMs: number };
-    const queued = lines[1]?.obj as { waitMs: number; holdMs: number };
+    const runs = lines.filter((l) => l.msg === 'locks.run');
+    expect(runs).toHaveLength(2);
+    const fast = runs[0]?.obj as { waitMs: number; holdMs: number };
+    const queued = runs[1]?.obj as { waitMs: number; holdMs: number };
     expect(fast).toMatchObject({ key: 'k' });
     expect(queued).toMatchObject({ key: 'k' });
     expect(fast.waitMs).toBeLessThan(queued.waitMs);
@@ -160,7 +174,9 @@ describe('KeyedQueue wait/hold logging (#18)', () => {
     expect(warns[0]?.obj).toMatchObject({ key: 'k' });
     expect(warns[0]?.obj.waitMs as number).toBeGreaterThan(20);
     // The infos still say what the warn warns about.
-    expect(lines.filter((l) => l.level === 'info')).toHaveLength(2);
+    expect(
+      lines.filter((l) => l.level === 'info' && l.msg === 'locks.run'),
+    ).toHaveLength(2);
   });
 
   it('a failing task still logs its hold, and the rejection propagates', async () => {
@@ -171,9 +187,208 @@ describe('KeyedQueue wait/hold logging (#18)', () => {
       }),
     ).rejects.toThrow('boom');
 
-    expect(lines).toHaveLength(1);
-    expect(lines[0]?.obj).toMatchObject({ key: 'k' });
-    expect(typeof lines[0]?.obj.holdMs).toBe('number');
-    expect(typeof lines[0]?.obj.waitMs).toBe('number');
+    expect(lines.map((l) => l.msg)).toEqual(['locks.acquire', 'locks.run']);
+    expect(lines[1]?.obj).toMatchObject({ key: 'k' });
+    expect(typeof lines[1]?.obj.holdMs).toBe('number');
+    expect(typeof lines[1]?.obj.waitMs).toBe('number');
+  });
+
+  describe('holder visibility (#21)', () => {
+    it('logs locks.acquire the moment the slot opens, paired with its locks.run', async () => {
+      const { queue, lines } = loggedQueue();
+      const held = gate();
+      const first = queue.run('k', () => held.opened, { label: 'writeFiles' });
+      const second = queue.run('k', async () => 'second', { label: 'exec' });
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Mid-hold: the holder is on record, its release is not — the
+      // journal query "last acquire with no run after it" names it.
+      expect(lines.map((l) => [l.msg, l.obj.label])).toEqual([
+        ['locks.acquire', 'writeFiles'],
+      ]);
+      expect(lines[0]?.obj).toMatchObject({ key: 'k' });
+      expect(typeof lines[0]?.obj.waitMs).toBe('number');
+
+      held.open();
+      await first;
+      await second;
+      expect(lines.map((l) => [l.msg, l.obj.label])).toEqual([
+        ['locks.acquire', 'writeFiles'],
+        ['locks.run', 'writeFiles'],
+        ['locks.acquire', 'exec'],
+        ['locks.run', 'exec'],
+      ]);
+      // The pair agrees on the wait it reports.
+      expect(lines[3]?.obj.waitMs).toBe(lines[2]?.obj.waitMs);
+    });
+
+    it('labels an unlabeled run as such, and carries tryRun labels through', async () => {
+      const { queue, lines } = loggedQueue();
+      await queue.run('k', async () => undefined);
+      await queue.tryRun('k', async () => undefined, { label: 'scanner.cool' });
+      expect(lines.map((l) => l.obj.label)).toEqual([
+        'unlabeled',
+        'unlabeled',
+        'scanner.cool',
+        'scanner.cool',
+      ]);
+    });
+
+    it('a skipped tryRun leaves a debug line naming the holder', async () => {
+      const { queue, lines } = loggedQueue();
+      const held = gate();
+      const holding = queue.run('k', () => held.opened, { label: 'wake' });
+      await expect(
+        queue.tryRun('k', async () => 'never', { label: 'reconciler.repair' }),
+      ).resolves.toBe(SKIPPED);
+      const skipped = lines.find((l) => l.msg === 'locks.skipped');
+      expect(skipped?.level).toBe('debug');
+      expect(skipped?.obj).toMatchObject({
+        key: 'k',
+        label: 'reconciler.repair',
+        holder: 'wake',
+      });
+      held.open();
+      await holding;
+    });
+  });
+});
+
+describe('KeyedQueue queue-wait ceiling (#21)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A task that holds the slot for `ms` of (fake) time. */
+  const holdFor = (ms: number) => () =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  it('defaults to 60s — above the 25.5s writeFiles hold seen in production', () => {
+    expect(LOCK_MAX_WAIT_MS).toBe(60_000);
+  });
+
+  it('a task queued past maxWaitMs fails fast with LockQueueTimeout and never runs', async () => {
+    vi.useFakeTimers();
+    const warns: Array<{ obj: Record<string, unknown>; msg?: string }> = [];
+    const queue = new KeyedQueue({
+      log: {
+        info: () => {},
+        warn: (obj, msg) =>
+          warns.push({ obj: obj as Record<string, unknown>, msg }),
+      },
+    });
+    const holder = queue.run('oma-0fc847', holdFor(120_000), {
+      label: 'writeFiles',
+    });
+    let ran = false;
+    const waiter = queue.run(
+      'oma-0fc847',
+      async () => {
+        ran = true;
+      },
+      { label: 'exec' },
+    );
+    const outcome = waiter.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(ran).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const error = await outcome;
+    expect(error).toBeInstanceOf(LockQueueTimeout);
+    const timeout = error as LockQueueTimeout;
+    expect(timeout).toMatchObject({
+      key: 'oma-0fc847',
+      label: 'exec',
+      waitMs: 60_000,
+      queueDepth: 2,
+      holder: 'writeFiles',
+      holderMs: 60_000,
+      statusCode: 503,
+    });
+    expect(timeout.message).toContain('oma-0fc847');
+    expect(timeout.message).toContain('60000ms');
+    expect(warns.find((w) => w.msg === 'locks.timeout')?.obj).toMatchObject({
+      key: 'oma-0fc847',
+      label: 'exec',
+      waitMs: 60_000,
+      holder: 'writeFiles',
+    });
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await holder;
+    // Gave up means gave up: the slot opening later does not run it.
+    expect(ran).toBe(false);
+  });
+
+  it('a 25s hold does not trip the 60s ceiling — the legitimate long op stays served', async () => {
+    vi.useFakeTimers();
+    const queue = new KeyedQueue();
+    const holder = queue.run('k', holdFor(25_000), { label: 'writeFiles' });
+    const waiter = queue.run('k', async () => 'served', { label: 'exec' });
+    await vi.advanceTimersByTimeAsync(25_000);
+    await holder;
+    await expect(waiter).resolves.toBe('served');
+  });
+
+  it('the wait is per task: each waiter behind a short chain stays under the ceiling', async () => {
+    vi.useFakeTimers();
+    const queue = new KeyedQueue({ maxWaitMs: 1_000 });
+    const results = [
+      queue.run('k', holdFor(600)),
+      queue.run('k', holdFor(300)),
+      queue.run('k', async () => 'third'),
+    ];
+    await vi.advanceTimersByTimeAsync(900);
+    await expect(Promise.all(results)).resolves.toEqual([
+      undefined,
+      undefined,
+      'third',
+    ]);
+  });
+
+  it('a timed-out waiter keeps its place: the task behind it still waits for the holder', async () => {
+    vi.useFakeTimers();
+    const queue = new KeyedQueue({ maxWaitMs: 1_000 });
+    let active = 0;
+    let peak = 0;
+    const tracked = (ms: number) => async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, ms));
+      active -= 1;
+    };
+    const holder = queue.run('k', tracked(3_000));
+    const doomed = queue.run('k', tracked(10)).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(500);
+    // Enters later, so its own clock starts later — it outlives `doomed`.
+    const behind = queue.run('k', tracked(10), { maxWaitMs: 10_000 });
+    await vi.advanceTimersByTimeAsync(600);
+    expect(await doomed).toBeInstanceOf(LockQueueTimeout);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await holder;
+    await behind;
+    expect(peak).toBe(1);
+  });
+
+  it('maxWaitMs: Infinity waits as long as it takes', async () => {
+    vi.useFakeTimers();
+    const queue = new KeyedQueue({ maxWaitMs: 1_000 });
+    const holder = queue.run('k', holdFor(300_000));
+    const patient = queue.run('k', async () => 'committed', {
+      maxWaitMs: Number.POSITIVE_INFINITY,
+    });
+    await vi.advanceTimersByTimeAsync(300_000);
+    await holder;
+    await expect(patient).resolves.toBe('committed');
+  });
+
+  it('an empty slot never times out, whatever the ceiling', async () => {
+    const queue = new KeyedQueue({ maxWaitMs: 1 });
+    await expect(
+      queue.run('k', () => new Promise((r) => setTimeout(() => r('ok'), 20))),
+    ).resolves.toBe('ok');
   });
 });
