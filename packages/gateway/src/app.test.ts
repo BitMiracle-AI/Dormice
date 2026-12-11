@@ -604,6 +604,49 @@ describe('the door', () => {
     );
   });
 
+  it('serves /metrics open like /healthz, counting every route by template', async () => {
+    const h = await gateway([]);
+    // Open: no token, no session — vmagent scrapes from the same host.
+    // Plain text, the exposition's media type.
+    const first = await fetch(`${h.endpoint}/metrics`);
+    expect(first.status).toBe(200);
+    expect(first.headers.get('content-type')).toContain('text/plain');
+    expect(await first.text()).toContain(
+      '# TYPE gateway_http_requests_total counter',
+    );
+
+    // One hit per face: an open route, a route no template matched (the
+    // label is 'unmatched', never the raw path — one series, not one per
+    // bad guess), and a refused call a token never opened (an error-rate
+    // series of its own).
+    await fetch(`${h.endpoint}/healthz`);
+    await fetch(`${h.endpoint}/nope`);
+    expect((await rpc(h, '/listNodes', {}, 'w'.repeat(40))).status).toBe(401);
+
+    const text = await (await fetch(`${h.endpoint}/metrics`)).text();
+    expect(text).toContain(
+      'gateway_http_requests_total{route="/healthz",method="GET",status="200"} 1',
+    );
+    expect(text).toContain(
+      'gateway_http_requests_total{route="unmatched",method="GET",status="404"} 1',
+    );
+    expect(text).toContain(
+      'gateway_http_requests_total{route="/listNodes",method="POST",status="401"} 1',
+    );
+    expect(text).toContain(
+      'gateway_http_request_duration_ms_count{route="/healthz",method="GET",status="200"} 1',
+    );
+    expect(text).toContain(
+      'gateway_http_request_duration_ms_bucket{route="/healthz",method="GET",status="200",le="+Inf"} 1',
+    );
+    // The scrape's own request is counted like any other: this render
+    // sees the first scrape — its own onResponse lands after the body it
+    // produced is already on the wire.
+    expect(text).toContain(
+      'gateway_http_requests_total{route="/metrics",method="GET",status="200"} 1',
+    );
+  });
+
   it('refuses an absolute-form request target before routing', async () => {
     const h = await gateway([]);
     const url = new URL(h.endpoint);
