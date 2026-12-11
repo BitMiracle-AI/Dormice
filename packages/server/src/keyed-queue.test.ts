@@ -1,3 +1,5 @@
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   KeyedQueue,
@@ -390,5 +392,119 @@ describe('KeyedQueue queue-wait ceiling (#21)', () => {
     await expect(
       queue.run('k', () => new Promise((r) => setTimeout(() => r('ok'), 20))),
     ).resolves.toBe('ok');
+  });
+});
+
+describe('KeyedQueue keeps no dead waiters (#21 r2)', () => {
+  /** A full, forced GC — vitest does not start node with --expose-gc. */
+  function forceGc(): () => void {
+    setFlagsFromString('--expose-gc');
+    return runInNewContext('gc') as () => void;
+  }
+
+  it('timed-out waiters leave the line: depth falls back to the holder alone', async () => {
+    const queue = new KeyedQueue({ maxWaitMs: 5 });
+    const held = gate();
+    const holder = queue.run('k', () => held.opened, { label: 'stuck' });
+    for (let batch = 0; batch < 3; batch++) {
+      const outcomes = await Promise.allSettled(
+        Array.from({ length: 1000 }, () => queue.run('k', async () => 'never')),
+      );
+      expect(outcomes.every((o) => o.status === 'rejected')).toBe(true);
+      expect(queue.depth('k')).toBe(1);
+    }
+    held.open();
+    await holder;
+    expect(queue.depth('k')).toBe(0);
+  });
+
+  it('nothing a 503d waiter left behind stays reachable while the holder is stuck', async () => {
+    const gc = forceGc();
+    const queue = new KeyedQueue({ maxWaitMs: 5 });
+    const held = gate();
+    const holder = queue.run('k', () => held.opened, { label: 'stuck' });
+    const refs: WeakRef<object>[] = [];
+    for (let batch = 0; batch < 3; batch++) {
+      await Promise.all(
+        Array.from({ length: 1000 }, () =>
+          queue.run('k', async () => 'never').catch((error: object) => {
+            // The rejection reason is what a promise-chain link holding the
+            // dead task would keep alive; the caller drops it right here.
+            refs.push(new WeakRef(error));
+          }),
+        ),
+      );
+    }
+    expect(refs).toHaveLength(3000);
+    for (let i = 0; i < 3; i++) {
+      gc();
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    const alive = refs.filter((r) => r.deref() !== undefined).length;
+    // Held open on purpose: the holder still stands, as in the review repro.
+    expect(alive).toBe(0);
+    held.open();
+    await holder;
+  });
+});
+
+describe('KeyedQueue re-checks the ceiling at grant time (#21 r2)', () => {
+  it('a waiter past its ceiling when the slot opens fails, even if its timer has not fired', async () => {
+    // A blocked event loop: the clock moved past the ceiling but the timer
+    // callback never got its turn before the holder's release ran.
+    let clock = 0;
+    const warns: Array<{ obj: Record<string, unknown>; msg?: string }> = [];
+    const queue = new KeyedQueue({
+      maxWaitMs: 60_000,
+      now: () => clock,
+      log: {
+        info: () => {},
+        warn: (obj, msg) =>
+          warns.push({ obj: obj as Record<string, unknown>, msg }),
+      },
+    });
+    const held = gate();
+    const holder = queue.run('k', () => held.opened, { label: 'writeFiles' });
+    let ran = false;
+    const late = queue
+      .run(
+        'k',
+        async () => {
+          ran = true;
+        },
+        { label: 'exec' },
+      )
+      .catch((error: unknown) => error);
+    const patient = queue.run('k', async () => 'committed', {
+      label: 'archive.commit',
+      maxWaitMs: Number.POSITIVE_INFINITY,
+    });
+
+    clock = 61_000;
+    held.open();
+    await holder;
+    const error = await late;
+    expect(error).toBeInstanceOf(LockQueueTimeout);
+    expect(error).toMatchObject({ label: 'exec', waitMs: 61_000 });
+    expect(ran).toBe(false);
+    expect(warns.find((w) => w.msg === 'locks.timeout')?.obj).toMatchObject({
+      label: 'exec',
+      waitMs: 61_000,
+    });
+    // The line moves on: the task behind it, with no ceiling, is served.
+    await expect(patient).resolves.toBe('committed');
+    expect(queue.depth('k')).toBe(0);
+  });
+
+  it('a waiter still within its ceiling at grant time is served', async () => {
+    let clock = 0;
+    const queue = new KeyedQueue({ maxWaitMs: 60_000, now: () => clock });
+    const held = gate();
+    const holder = queue.run('k', () => held.opened);
+    const waiter = queue.run('k', async () => 'served');
+    clock = 59_999;
+    held.open();
+    await holder;
+    await expect(waiter).resolves.toBe('served');
   });
 });
