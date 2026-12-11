@@ -640,6 +640,99 @@ describe('the door', () => {
     );
   });
 
+  it('serves /metrics open like /healthz, counting every route by template', async () => {
+    const h = await gateway([]);
+    // Open: no token, no session — vmagent scrapes from the same host.
+    // Plain text, the exposition's media type.
+    const first = await fetch(`${h.endpoint}/metrics`);
+    expect(first.status).toBe(200);
+    expect(first.headers.get('content-type')).toContain('text/plain');
+    expect(await first.text()).toContain(
+      '# TYPE dormice_gateway_http_requests_total counter',
+    );
+
+    // One hit per face: an open route, a route no template matched (the
+    // label is 'unmatched', never the raw path — one series, not one per
+    // bad guess), and a refused call a token never opened (an error-rate
+    // series of its own).
+    await fetch(`${h.endpoint}/healthz`);
+    await fetch(`${h.endpoint}/nope`);
+    expect((await rpc(h, '/listNodes', {}, 'w'.repeat(40))).status).toBe(401);
+
+    const text = await (await fetch(`${h.endpoint}/metrics`)).text();
+    expect(text.split('\n')).toContain(
+      'dormice_gateway_http_requests_total{route="/healthz",method="GET",status="200"} 1',
+    );
+    expect(text.split('\n')).toContain(
+      'dormice_gateway_http_requests_total{route="unmatched",method="GET",status="404"} 1',
+    );
+    expect(text.split('\n')).toContain(
+      'dormice_gateway_http_requests_total{route="/listNodes",method="POST",status="401"} 1',
+    );
+    expect(text.split('\n')).toContain(
+      'dormice_gateway_http_request_duration_ms_count{route="/healthz",method="GET",status="200"} 1',
+    );
+    expect(text.split('\n')).toContain(
+      'dormice_gateway_http_request_duration_ms_bucket{route="/healthz",method="GET",status="200",le="+Inf"} 1',
+    );
+    // The scrape's own request is counted like any other: this render
+    // sees the first scrape — its own onResponse lands after the body it
+    // produced is already on the wire.
+    expect(text.split('\n')).toContain(
+      'dormice_gateway_http_requests_total{route="/metrics",method="GET",status="200"} 1',
+    );
+  });
+
+  it('counts the refusals answered before routing as route="unmatched", their statuses unchanged', async () => {
+    const h = await gateway([]);
+    const url = new URL(h.endpoint);
+    // Three answers no Fastify hook sees: a target not in origin form (the
+    // server factory's 400), a path that will not decode (Fastify's router,
+    // 400) and a route parameter past maxParamLength (Fastify's router,
+    // 414). Raw sockets, so the targets go out exactly as written.
+    const send = (requestLine: string) =>
+      new Promise<string>((resolve, reject) => {
+        let text = '';
+        const socket = net.connect(Number(url.port), url.hostname, () => {
+          socket.write(
+            `${requestLine}\r\nhost: gateway\r\nconnection: close\r\n\r\n`,
+          );
+        });
+        socket.on('data', (c) => {
+          text += c;
+        });
+        socket.on('end', () => resolve(text));
+        socket.on('error', reject);
+      });
+    expect(await send('POST http://evil.example/execCommand HTTP/1.1')).toContain(
+      'HTTP/1.1 400',
+    );
+    const badUrl = await send('GET /e2b/api/sandboxes/%zz HTTP/1.1');
+    expect(badUrl).toContain('HTTP/1.1 400');
+    expect(badUrl).toContain('FST_ERR_BAD_URL');
+    const tooLong = await send(
+      `GET /e2b/api/sandboxes/${'a'.repeat(200)} HTTP/1.1`,
+    );
+    expect(tooLong).toContain('HTTP/1.1 414');
+    expect(tooLong).toContain('FST_ERR_MAX_PARAM_LENGTH');
+
+    const lines = (await (await fetch(`${h.endpoint}/metrics`)).text()).split(
+      '\n',
+    );
+    expect(lines).toContain(
+      'dormice_gateway_http_requests_total{route="unmatched",method="POST",status="400"} 1',
+    );
+    expect(lines).toContain(
+      'dormice_gateway_http_requests_total{route="unmatched",method="GET",status="400"} 1',
+    );
+    expect(lines).toContain(
+      'dormice_gateway_http_requests_total{route="unmatched",method="GET",status="414"} 1',
+    );
+    expect(lines).toContain(
+      'dormice_gateway_http_request_duration_ms_count{route="unmatched",method="GET",status="414"} 1',
+    );
+  });
+
   it('refuses an absolute-form request target before routing', async () => {
     const h = await gateway([]);
     const url = new URL(h.endpoint);

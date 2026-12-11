@@ -47,6 +47,7 @@ import { renderError } from './errors';
 import type { Finder } from './find';
 import type { Fleet } from './fleet';
 import type { Ingress } from './ingress';
+import { createGatewayMetrics } from './metrics';
 import type { PlacementKnobs } from './placement';
 import { createRawFaces } from './raw';
 import { Rolling } from './rolling';
@@ -180,9 +181,36 @@ export function buildGatewayApp({
   // point read, and a console edit applies to the very next request here,
   // as it does on a node once its copy has arrived.
   const domains = () => sandboxDomainsInForce(readSettings(db));
+  // The gateway's own HTTP metrics (issue 17). Fastify's onResponse hook
+  // (below) counts every request a route or the not-found handler took;
+  // the refusals answered before that point — a target not in origin form
+  // (here), a path Fastify cannot decode (400) or a route parameter past
+  // maxParamLength (414), both written straight to the socket by Fastify's
+  // router — never reach a hook. Those are counted here, on the raw
+  // response's finish, as route 'unmatched': a request no onRequest hook
+  // saw (routedToFastify) is one no hook will count. Statuses and bodies
+  // are untouched; this only watches them leave.
+  const metrics = createGatewayMetrics();
+  const routedToFastify = new WeakSet<http.IncomingMessage>();
+  const countIfUnrouted = (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ) => {
+    const arrived = performance.now();
+    res.once('finish', () => {
+      if (routedToFastify.has(req)) return;
+      metrics.observe(
+        'unmatched',
+        req.method ?? 'UNKNOWN',
+        res.statusCode,
+        performance.now() - arrived,
+      );
+    });
+  };
   const serverFactory: FastifyServerFactory = (handler) => {
     const server = http.createServer((req, res) => {
       if (!isOriginForm(req)) {
+        countIfUnrouted(req, res);
         renderError(res, 'native', {
           status: 400,
           message: ORIGIN_FORM_REQUIRED,
@@ -190,8 +218,10 @@ export function buildGatewayApp({
         return;
       }
       const kind = classify(req, domains());
-      if (kind.face === 'fastify') handler(req, res);
-      else raw.handleRequest(kind, req, res);
+      if (kind.face === 'fastify') {
+        countIfUnrouted(req, res);
+        handler(req, res);
+      } else raw.handleRequest(kind, req, res);
     });
     // Upgrades are judged by the same rules (origin form, then the face),
     // in raw.ts: a refusal there is a status line on the socket, which
@@ -255,6 +285,30 @@ export function buildGatewayApp({
     );
   });
 
+  // Every route this instance serves is counted and timed — one hook, no
+  // per-route wiring (issue 17). The route label is the matched template
+  // (request.routeOptions.url), never the instance path: one series per
+  // route, not one per sandbox. A request no route matched (the not-found
+  // handler's) records 'unmatched' for the same reason; the raw faces the
+  // server factory diverts (proxying, upgrades) never enter Fastify and so
+  // are not counted here — the /metrics surface is the gateway's own RPC
+  // face. reply.elapsedTime is exactly the caller's wait, arrival to
+  // response sent, hijacked forwards included. The onRequest mark tells
+  // the server factory's finish watch this request is the hook's to count
+  // (root-level, so it runs before any gate can refuse).
+  app.addHook('onClose', async () => metrics.stop());
+  app.addHook('onRequest', async (request) => {
+    routedToFastify.add(request.raw);
+  });
+  app.addHook('onResponse', async (request, reply) => {
+    metrics.observe(
+      request.routeOptions.url ?? 'unmatched',
+      request.method,
+      reply.statusCode,
+      reply.elapsedTime,
+    );
+  });
+
   // Liveness, open by design; the build identity so an operator can tell
   // which commit answers without a token.
   app.get(
@@ -277,6 +331,20 @@ export function buildGatewayApp({
     },
     async () => ({ status: 'ok' as const, build }),
   );
+
+  // The metrics scrape, open like /healthz: vmagent pulls it from the
+  // same tailscale host, and an exposition is not a secret — it names
+  // routes and codes, never credentials or payloads. Registered on the
+  // root instance, so it sits outside the three gates' onRequest hooks
+  // (every gate hangs off a register() scope; /healthz is the precedent)
+  // — the existing auth model is untouched, not relaxed. Plain text is
+  // the exposition's media type; the version pins the format vmagent
+  // parses. Its own scrapes are counted like any request, one series of
+  // their own.
+  app.get('/metrics', async (_request, reply) => {
+    reply.header('content-type', 'text/plain; version=0.0.4; charset=utf-8');
+    return metrics.render();
+  });
 
   // Cookie parsing app-wide: the two gates read the console's session
   // cookie, the /console surface mints and clears it.
