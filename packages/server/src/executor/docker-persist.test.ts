@@ -227,7 +227,12 @@ describe('session mount journal', () => {
         msg: 'sandbox.transition',
         fields: { sandboxId: id, from, to, trigger },
       });
-      expect(lines.filter(({ msg }) => msg !== 'sandbox.wake')).toEqual([
+      expect(
+        lines.filter(
+          ({ msg }) =>
+            msg !== 'sandbox.wake' && !msg?.startsWith('sandbox.launch'),
+        ),
+      ).toEqual([
         {
           msg: 'sandbox.mount',
           fields: {
