@@ -28,8 +28,11 @@ afterEach(async () => {
 });
 
 type Line = { msg: string; fields: Record<string, unknown> };
+const last = (lines: Line[]): Line => lines[lines.length - 1] as Line;
 
-async function setup(opts: { startFails?: boolean } = {}) {
+async function setup(
+  opts: { startFails?: boolean; logThrows?: boolean; events?: string[] } = {},
+) {
   const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-launch-'));
   roots.push(dataDir);
   const lines: Line[] = [];
@@ -50,12 +53,21 @@ async function setup(opts: { startFails?: boolean } = {}) {
       baseImage: () => 'base:1',
       registry: { address: () => null, username: 'dormice', password: 'x' },
       dataDir,
-      resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
-      pidsLimit: () => 4096,
+      resources: () => {
+        opts.events?.push('resources');
+        return { diskSizeGb: 1, cpus: 1, memoryGb: 1 };
+      },
+      pidsLimit: () => {
+        opts.events?.push('pidsLimit');
+        return 4096;
+      },
       reclaimTimeoutSeconds: 1,
       log: (msg, fields) => {
-        if (msg.startsWith('sandbox.launch'))
-          lines.push({ msg, fields: fields as Record<string, unknown> });
+        if (!msg.startsWith('sandbox.launch')) return;
+        lines.push({ msg, fields: fields as Record<string, unknown> });
+        const step = (fields as { step?: string }).step;
+        opts.events?.push(step ? `step:${step}` : msg);
+        if (opts.logThrows) throw new Error('log sink down');
       },
     },
     docker,
@@ -88,7 +100,7 @@ describe('launch step timing (#23)', () => {
       expect(fields.durationMs).toEqual(expect.any(Number));
     }
 
-    const summary = lines.at(-1)!;
+    const summary = last(lines);
     expect(summary.msg).toBe('sandbox.launch');
     expect(summary.fields).toMatchObject({
       sandboxId: 'sb1',
@@ -111,12 +123,51 @@ describe('launch step timing (#23)', () => {
       ['sandbox.launch.step', 'container_start', 'error'],
       ['sandbox.launch', undefined, 'error'],
     ]);
-    expect(Object.keys(lines.at(-1)!.fields.steps as object)).toEqual([
+    expect(Object.keys(last(lines).fields.steps as object)).toEqual([
       'image',
       'binds',
       'container_create',
       'container_start',
     ]);
+  });
+
+  it('the summary carries unattributedMs = totalMs minus the steps’ sum', async () => {
+    const { executor, lines } = await setup();
+    await executor.create('sb1');
+    const { steps, totalMs, unattributedMs } = last(lines).fields as {
+      steps: Record<string, number>;
+      totalMs: number;
+      unattributedMs: number;
+    };
+    const sum = Object.values(steps).reduce((a, b) => a + b, 0);
+    expect(unattributedMs).toBe(totalMs - sum);
+    expect(unattributedMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('the live CPU/memory/PID limits are read before the binds are prepared, as before the timing', async () => {
+    const events: string[] = [];
+    const { executor } = await setup({ events });
+    await executor.create('sb1');
+    // Only the launch's own reads count: those after the image step.
+    const launch = events.slice(events.indexOf('step:image'));
+    const binds = launch.indexOf('step:binds');
+    const reads = launch
+      .map((e, i) => [e, i] as const)
+      .filter(([e]) => e === 'resources' || e === 'pidsLimit');
+    expect(reads.length).toBeGreaterThan(0);
+    for (const [, i] of reads) expect(i).toBeLessThan(binds);
+  });
+
+  it('a log sink that throws changes neither a launch’s success nor its original error', async () => {
+    const ok = await setup({ logThrows: true });
+    await expect(ok.executor.create('sb1')).resolves.toBeUndefined();
+    expect(last(ok.lines).fields.outcome).toBe('ok');
+
+    const bad = await setup({ logThrows: true, startFails: true });
+    await expect(bad.executor.create('sb1')).rejects.toThrow(
+      'runsc: boot failed',
+    );
+    expect(last(bad.lines).fields.outcome).toBe('error');
   });
 
   it('a rebuild around a surviving disk times its disk steps into the same summary', async () => {
@@ -130,9 +181,50 @@ describe('launch step timing (#23)', () => {
       .filter((l) => l.msg === 'sandbox.launch.step')
       .map((l) => l.fields.step);
     expect(steps).toEqual(['disk_mount', 'home_overlay', ...LAUNCH_STEPS]);
-    const summary = lines.at(-1)!;
+    const summary = last(lines);
     expect(summary.msg).toBe('sandbox.launch');
     expect(summary.fields).toMatchObject({ trigger: 'start', outcome: 'ok' });
     expect(Object.keys(summary.fields.steps as object)).toEqual(steps);
   });
+
+  for (const failing of ['disk_mount', 'home_overlay'] as const) {
+    it(`a rebuild whose ${failing} throws still lands one error summary, and the throw goes on`, async () => {
+      const { executor, lines, dataDir } = await setup();
+      await mkdir(path.join(dataDir, 'disks'), { recursive: true });
+      await writeFile(path.join(dataDir, 'disks', 'sb1.img'), '');
+      const method =
+        failing === 'disk_mount'
+          ? 'ensureMounted'
+          : 'ensureHomeOverlayForStart';
+      vi.spyOn(
+        executor as unknown as Record<string, () => Promise<void>>,
+        method,
+      ).mockRejectedValue(new Error(`${failing} injected`));
+      if (failing === 'home_overlay')
+        vi.spyOn(
+          executor as unknown as Record<string, () => Promise<void>>,
+          'ensureMounted',
+        ).mockResolvedValue(undefined);
+
+      await expect(executor.start('sb1')).rejects.toThrow(
+        `${failing} injected`,
+      );
+
+      const expected: [string, unknown, unknown][] =
+        failing === 'disk_mount'
+          ? [['sandbox.launch.step', 'disk_mount', 'error']]
+          : [
+              ['sandbox.launch.step', 'disk_mount', 'ok'],
+              ['sandbox.launch.step', 'home_overlay', 'error'],
+            ];
+      expected.push(['sandbox.launch', undefined, 'error']);
+      expect(
+        lines.map((l) => [l.msg, l.fields.step, l.fields.outcome]),
+      ).toEqual(expected);
+      const summary = last(lines).fields;
+      expect(summary).toMatchObject({ sandboxId: 'sb1', trigger: 'start' });
+      expect(summary.totalMs).toEqual(expect.any(Number));
+      expect(summary.unattributedMs).toEqual(expect.any(Number));
+    });
+  }
 });

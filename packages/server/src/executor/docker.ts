@@ -194,9 +194,16 @@ export interface DockerExecutorOptions {
  * Dormice#23: millisecond timing of a shell launch, the same pattern as
  * #18's writeFiles lines — one `sandbox.launch.step` line per step as it
  * ends (a failing step is logged as outcome 'error' before its throw goes on),
- * then one `sandbox.launch` summary with every step and totalMs. Lines go
- * through the executor's log, whose daemon wiring stamps the monotonic seq.
- * Measures only: the step's own outcome passes through untouched.
+ * then one `sandbox.launch` summary with every step, totalMs and
+ * unattributedMs (totalMs minus the steps' sum: the glue between steps —
+ * image-name evaluation, HostConfig assembly, the mount journal line, the
+ * awaits' own hops — so a slow sample reconciles to the millisecond).
+ * Lines go through the executor's log, whose daemon wiring stamps the
+ * monotonic seq.
+ *
+ * Measures only: the step's own outcome passes through untouched, and a log
+ * callback that throws is swallowed here — timing must never replace an
+ * operation's result or its original error (codex review of !52, 0a5d9af).
  */
 export class LaunchTimer {
   private readonly started = Date.now();
@@ -208,6 +215,22 @@ export class LaunchTimer {
     private readonly trigger: 'create' | 'start',
   ) {}
 
+  /**
+   * The whole launch under one summary: whatever `run` does — its steps and
+   * the glue between them — lands in exactly one `sandbox.launch` line, ok
+   * or error, and the operation's own result or throw passes through.
+   */
+  async run<T>(run: (timer: LaunchTimer) => Promise<T>): Promise<T> {
+    let ok = false;
+    try {
+      const result = await run(this);
+      ok = true;
+      return result;
+    } finally {
+      this.finish(ok ? 'ok' : 'error');
+    }
+  }
+
   async step<T>(step: string, run: () => Promise<T>): Promise<T> {
     const stepStarted = Date.now();
     let ok = false;
@@ -218,7 +241,7 @@ export class LaunchTimer {
     } finally {
       const durationMs = Date.now() - stepStarted;
       this.steps[step] = durationMs;
-      this.log('sandbox.launch.step', {
+      this.emit('sandbox.launch.step', {
         sandboxId: this.sandboxId,
         trigger: this.trigger,
         step,
@@ -228,14 +251,25 @@ export class LaunchTimer {
     }
   }
 
-  finish(outcome: 'ok' | 'error'): void {
-    this.log('sandbox.launch', {
+  private finish(outcome: 'ok' | 'error'): void {
+    const totalMs = Date.now() - this.started;
+    const stepsMs = Object.values(this.steps).reduce((a, b) => a + b, 0);
+    this.emit('sandbox.launch', {
       sandboxId: this.sandboxId,
       trigger: this.trigger,
       steps: { ...this.steps },
-      totalMs: Date.now() - this.started,
+      totalMs,
+      unattributedMs: totalMs - stepsMs,
       outcome,
     });
+  }
+
+  private emit(msg: string, fields: object): void {
+    try {
+      this.log(msg, fields);
+    } catch {
+      // Timing is a bystander: a broken log sink must not alter the launch.
+    }
   }
 }
 
@@ -741,13 +775,15 @@ export class DockerExecutor implements Executor {
         throw new Error(`disk ${sandboxId} is absent, cannot start`);
       }
       // Dormice#23: the rebuild's own disk steps ride the launch's timing,
-      // so its summary covers everything between "no shell" and "running".
-      const timer = new LaunchTimer(this.log, sandboxId, 'start');
-      await timer.step('disk_mount', () => this.ensureMounted(sandboxId));
-      await timer.step('home_overlay', () =>
-        this.ensureHomeOverlayForStart(sandboxId),
-      );
-      await this.launchContainer(sandboxId, opts, 'start', timer);
+      // inside the same run — so its one summary covers everything between
+      // "no shell" and "running", a disk step that throws included.
+      await new LaunchTimer(this.log, sandboxId, 'start').run(async (timer) => {
+        await timer.step('disk_mount', () => this.ensureMounted(sandboxId));
+        await timer.step('home_overlay', () =>
+          this.ensureHomeOverlayForStart(sandboxId),
+        );
+        await this.launchSteps(sandboxId, opts, 'start', timer);
+      });
       return;
     }
     const actual = containerStateFromDocker(found.status);
@@ -2242,7 +2278,10 @@ export class DockerExecutor implements Executor {
       this.log(
         `writeFiles ${sandboxId}: ${written}/${files.length} files, ${files
           .slice(0, written)
-          .reduce((sum, file) => sum + file.content.length, 0)} bytes in ${Date.now() - batchStarted}ms`,
+          .reduce(
+            (sum, file) => sum + file.content.length,
+            0,
+          )} bytes in ${Date.now() - batchStarted}ms`,
       );
     }
   }
@@ -2888,19 +2927,15 @@ export class DockerExecutor implements Executor {
     sandboxId: string,
     opts?: ShellOptions,
     trigger: 'create' | 'start' = 'create',
-    timer: LaunchTimer = new LaunchTimer(this.log, sandboxId, trigger),
   ): Promise<void> {
     // Dormice#23: the launch segment of a birth (6.3–8.9s on production,
     // 2026-12-05, against ~100ms for image/disk/prefill) had no inner
-    // decomposition — one line per step, one summary with totalMs, also
-    // when a step throws. Pure logging: the steps run as they always did.
-    try {
-      await this.launchSteps(sandboxId, opts, trigger, timer);
-      timer.finish('ok');
-    } catch (err) {
-      timer.finish('error');
-      throw err;
-    }
+    // decomposition — one line per step, one summary with totalMs and
+    // unattributedMs, also when a step throws. Pure logging: the steps run
+    // as they always did, in the same order.
+    await new LaunchTimer(this.log, sandboxId, trigger).run((timer) =>
+      this.launchSteps(sandboxId, opts, trigger, timer),
+    );
   }
 
   private async launchSteps(
@@ -2916,12 +2951,6 @@ export class DockerExecutor implements Executor {
     // when it pulls — a first sandbox of a large template waits — and the
     // prefetch (node-config.ts) is what makes that rare.
     await timer.step('image', () => this.ensureImage(image));
-    // The home mount and the persist directories (host-side lstat/mkdir/
-    // chown on the loop-mounted disk) — the binds the shell is born with.
-    const binds = await timer.step('binds', async () => [
-      `${await this.activeHomeMount(sandboxId)}:/home/user`,
-      ...(await this.persistentBinds(sandboxId)),
-    ]);
     const hostConfig: ContainerHostConfig = {
       // The security set: gVisor keeps sandbox code off the real
       // kernel, Init reaps zombies, PidsLimit bounds the sandbox's
@@ -2953,7 +2982,15 @@ export class DockerExecutor implements Executor {
       Annotations: {
         [OVERLAY_ANNOTATION]: `root:self,size=${ROOTFS_LIMIT_GB}g`,
       },
-      Binds: binds,
+      // The home mount and the persist directories (host-side lstat/mkdir/
+      // chown on the loop-mounted disk) — the binds the shell is born with.
+      // Kept inside the literal, after the CPU/memory/PID reads above: the
+      // live limits are read before the binds' awaits, as they always were,
+      // so a config change landing mid-binds cannot reach this birth.
+      Binds: await timer.step('binds', async () => [
+        `${await this.activeHomeMount(sandboxId)}:/home/user`,
+        ...(await this.persistentBinds(sandboxId)),
+      ]),
       // Life and death belong to the daemon's state machine; Docker
       // must not resurrect anything on its own.
       RestartPolicy: { Name: 'no' },
@@ -3002,7 +3039,11 @@ export class DockerExecutor implements Executor {
     );
     this.logSessionMounts(
       sandboxId,
-      { id: container.id, runtime: hostConfig.Runtime, binds: hostConfig.Binds },
+      {
+        id: container.id,
+        runtime: hostConfig.Runtime,
+        binds: hostConfig.Binds,
+      },
       trigger,
     );
     await timer.step('oom_group', () =>
