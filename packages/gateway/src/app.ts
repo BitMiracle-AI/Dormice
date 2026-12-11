@@ -177,9 +177,36 @@ export function buildGatewayApp({
   // point read, and a console edit applies to the very next request here,
   // as it does on a node once its copy has arrived.
   const domains = () => sandboxDomainsInForce(readSettings(db));
+  // The gateway's own HTTP metrics (issue 17). Fastify's onResponse hook
+  // (below) counts every request a route or the not-found handler took;
+  // the refusals answered before that point — a target not in origin form
+  // (here), a path Fastify cannot decode (400) or a route parameter past
+  // maxParamLength (414), both written straight to the socket by Fastify's
+  // router — never reach a hook. Those are counted here, on the raw
+  // response's finish, as route 'unmatched': a request no onRequest hook
+  // saw (routedToFastify) is one no hook will count. Statuses and bodies
+  // are untouched; this only watches them leave.
+  const metrics = createGatewayMetrics();
+  const routedToFastify = new WeakSet<http.IncomingMessage>();
+  const countIfUnrouted = (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ) => {
+    const arrived = performance.now();
+    res.once('finish', () => {
+      if (routedToFastify.has(req)) return;
+      metrics.observe(
+        'unmatched',
+        req.method ?? 'UNKNOWN',
+        res.statusCode,
+        performance.now() - arrived,
+      );
+    });
+  };
   const serverFactory: FastifyServerFactory = (handler) => {
     const server = http.createServer((req, res) => {
       if (!isOriginForm(req)) {
+        countIfUnrouted(req, res);
         renderError(res, 'native', {
           status: 400,
           message: ORIGIN_FORM_REQUIRED,
@@ -187,8 +214,10 @@ export function buildGatewayApp({
         return;
       }
       const kind = classify(req, domains());
-      if (kind.face === 'fastify') handler(req, res);
-      else raw.handleRequest(kind, req, res);
+      if (kind.face === 'fastify') {
+        countIfUnrouted(req, res);
+        handler(req, res);
+      } else raw.handleRequest(kind, req, res);
     });
     // Upgrades are judged by the same rules (origin form, then the face),
     // in raw.ts: a refusal there is a status line on the socket, which
@@ -256,9 +285,13 @@ export function buildGatewayApp({
   // server factory diverts (proxying, upgrades) never enter Fastify and so
   // are not counted here — the /metrics surface is the gateway's own RPC
   // face. reply.elapsedTime is exactly the caller's wait, arrival to
-  // response sent, hijacked forwards included.
-  const metrics = createGatewayMetrics();
+  // response sent, hijacked forwards included. The onRequest mark tells
+  // the server factory's finish watch this request is the hook's to count
+  // (root-level, so it runs before any gate can refuse).
   app.addHook('onClose', async () => metrics.stop());
+  app.addHook('onRequest', async (request) => {
+    routedToFastify.add(request.raw);
+  });
   app.addHook('onResponse', async (request, reply) => {
     metrics.observe(
       request.routeOptions.url ?? 'unmatched',
