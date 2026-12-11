@@ -193,12 +193,16 @@ export async function reconcile(
     apply: (current: ContainerState | null) => void | Promise<void>,
   ) =>
     attempt(row.id, () =>
-      locks.tryRun(row.name, async () => {
-        const fresh = findById(db, row.id);
-        if (fresh && fresh.state === row.state) {
-          await apply(await executor.containerState(row.id));
-        }
-      }),
+      locks.tryRun(
+        row.name,
+        async () => {
+          const fresh = findById(db, row.id);
+          if (fresh && fresh.state === row.state) {
+            await apply(await executor.containerState(row.id));
+          }
+        },
+        { label: 'reconciler.repair' },
+      ),
     );
 
   for (const row of rows) {

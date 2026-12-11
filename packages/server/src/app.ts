@@ -26,7 +26,11 @@ import { registerE2bCompat } from './e2b';
 import { ProcessTable } from './e2b/process-table';
 import { WatcherTable } from './e2b/watcher-table';
 import type { Executor } from './executor/executor';
-import type { KeyedQueue } from './keyed-queue';
+import {
+  type KeyedQueue,
+  LOCK_BUSY_HEADER,
+  LockQueueTimeout,
+} from './keyed-queue';
 import { envdTokenRoutes } from './routes/envd-token';
 import { hostRoutes } from './routes/host';
 import { lookupRoutes } from './routes/lookup';
@@ -191,7 +195,11 @@ export function buildApp({
   // declare no error schema — two error dialects on one API.
   app.setErrorHandler((error: FastifyError, request, reply) => {
     const status = error.statusCode ?? 500;
-    if (status >= 500) {
+    if (error instanceof LockQueueTimeout) {
+      // Busy, not broken: the queue's locks.timeout line already says who
+      // held the slot. The header tells a relay this node answered (#21 r2).
+      reply.header(LOCK_BUSY_HEADER, '1');
+    } else if (status >= 500) {
       // 4xx name the caller's mistake and are expected traffic; 5xx are ours.
       request.log.error(error, 'request failed');
     }

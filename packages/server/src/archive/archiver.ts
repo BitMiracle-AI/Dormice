@@ -270,17 +270,21 @@ export class Archiver {
     if (!row || (row.state !== 'archived' && row.state !== 'restoring')) {
       return;
     }
-    const entry = await this.locks.run(row.name, async () => {
-      const fresh = findById(this.db, sandboxId);
-      if (fresh?.state === 'archived') {
-        return this.beginRestore(fresh) as RestoreEntry;
-      }
-      if (fresh?.state === 'restoring') {
-        return this.restores.get(sandboxId);
-      }
-      // Released or already woken while we queued — nothing to join.
-      return undefined;
-    });
+    const entry = await this.locks.run(
+      row.name,
+      async () => {
+        const fresh = findById(this.db, sandboxId);
+        if (fresh?.state === 'archived') {
+          return this.beginRestore(fresh) as RestoreEntry;
+        }
+        if (fresh?.state === 'restoring') {
+          return this.restores.get(sandboxId);
+        }
+        // Released or already woken while we queued — nothing to join.
+        return undefined;
+      },
+      { label: 'archiver.restoreJoin' },
+    );
     if (entry) await entry.done;
   }
 
@@ -317,31 +321,37 @@ export class Archiver {
           progress.percent = clampPercent(fraction);
         },
       });
-      await this.locks.run(name, async () => {
-        const fresh = findById(this.db, sandboxId);
-        if (fresh?.state !== 'restoring') {
-          // Nothing legal moves a restoring row but this task; hearing
-          // otherwise is a bug report. The disk just built is task-owned.
-          await this.executor.removeDisk(sandboxId);
-          throw new Error(
-            `sandbox ${sandboxId} became ${fresh?.state ?? 'destroyed'} mid-restore — the restoring state belongs to the restore task alone`,
+      await this.locks.run(
+        name,
+        async () => {
+          const fresh = findById(this.db, sandboxId);
+          if (fresh?.state !== 'restoring') {
+            // Nothing legal moves a restoring row but this task; hearing
+            // otherwise is a bug report. The disk just built is task-owned.
+            await this.executor.removeDisk(sandboxId);
+            throw new Error(
+              `sandbox ${sandboxId} became ${fresh?.state ?? 'destroyed'} mid-restore — the restoring state belongs to the restore task alone`,
+            );
+          }
+          await this.executor.start(sandboxId, {
+            image: resolveImage(this.db, fresh.template),
+            ...shellSpecOf(fresh),
+          });
+          await this.watchers?.reapDeferred(sandboxId);
+          // Awaken semantics, like every wake: an awake sandbox is by
+          // definition not paused — without this, an autoPause-archived row
+          // would restore into a logically-paused sandbox no one can reach.
+          if (fresh.pausedByUser) {
+            setPausedByUser(this.db, sandboxId, false);
+          }
+          transition(this.db, sandboxId, 'active');
+          touch(this.db, sandboxId);
+          this.log(
+            `restored ${sandboxId} (${name}): disk back from S3, active`,
           );
-        }
-        await this.executor.start(sandboxId, {
-          image: resolveImage(this.db, fresh.template),
-          ...shellSpecOf(fresh),
-        });
-        await this.watchers?.reapDeferred(sandboxId);
-        // Awaken semantics, like every wake: an awake sandbox is by
-        // definition not paused — without this, an autoPause-archived row
-        // would restore into a logically-paused sandbox no one can reach.
-        if (fresh.pausedByUser) {
-          setPausedByUser(this.db, sandboxId, false);
-        }
-        transition(this.db, sandboxId, 'active');
-        touch(this.db, sandboxId);
-        this.log(`restored ${sandboxId} (${name}): disk back from S3, active`);
-      });
+        },
+        { label: 'archiver.restoreCommit', maxWaitMs: Infinity },
+      );
       // The object's job is done — the disk is local again, so from here
       // "an object exists" means "the row is archived", and destroy never
       // has to chase stale copies. Best effort: a leaked object costs
@@ -352,12 +362,16 @@ export class Archiver {
         `restore of ${sandboxId} failed: ${err instanceof Error ? err.message : String(err)}`,
       );
       await this.executor.removeDisk(sandboxId).catch(() => {});
-      await this.locks.run(name, async () => {
-        const fresh = findById(this.db, sandboxId);
-        if (fresh?.state === 'restoring') {
-          transition(this.db, sandboxId, 'archived');
-        }
-      });
+      await this.locks.run(
+        name,
+        async () => {
+          const fresh = findById(this.db, sandboxId);
+          if (fresh?.state === 'restoring') {
+            transition(this.db, sandboxId, 'archived');
+          }
+        },
+        { label: 'archiver.restoreRollback', maxWaitMs: Infinity },
+      );
       throw err;
     } finally {
       await rm(tmp, { force: true });

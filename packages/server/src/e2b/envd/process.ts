@@ -256,7 +256,7 @@ export function registerProcessRoutes(
       const e = error as { code: string | number; message: string };
       return streamError(reply, String(e.code), e.message);
     }
-    const row = await ctx.wakeForStream(request, reply);
+    const row = await ctx.wakeForStream(request, reply, 'envd.process.Start');
     if (!row) return;
 
     const sandboxEnvs: Record<string, string> = row.envs
@@ -321,7 +321,7 @@ export function registerProcessRoutes(
     if (typeof pid !== 'number') {
       return streamError(reply, 'invalid_argument', 'missing process pid');
     }
-    const row = await ctx.wakeForStream(request, reply);
+    const row = await ctx.wakeForStream(request, reply, 'envd.process.Connect');
     if (!row) return;
     const record = processes.get(row.id, pid);
     if (!record) {
@@ -367,7 +367,10 @@ export function registerProcessRoutes(
       input?: { stdin?: string; pty?: string };
     };
     const pid = requirePid(body);
-    const row = await ctx.wakeForUse(sandboxIdOf(request));
+    const row = await ctx.wakeForUse(
+      sandboxIdOf(request),
+      'envd.process.SendInput',
+    );
     const record = requireProcess(row.id, pid);
     const stdinB64 = body.input?.stdin;
     const ptyB64 = body.input?.pty;
@@ -399,7 +402,10 @@ export function registerProcessRoutes(
 
   app.post('/process.Process/CloseStdin', async (request) => {
     const pid = requirePid(request.body);
-    const row = await ctx.wakeForUse(sandboxIdOf(request));
+    const row = await ctx.wakeForUse(
+      sandboxIdOf(request),
+      'envd.process.CloseStdin',
+    );
     const record = requireProcess(row.id, pid);
     if (!record.stdin) {
       throw connectError(
@@ -438,7 +444,10 @@ export function registerProcessRoutes(
         `unsupported signal: ${String(body.signal)} — only SIGKILL and SIGTERM are supported`,
       );
     }
-    const row = await ctx.wakeForUse(sandboxIdOf(request));
+    const row = await ctx.wakeForUse(
+      sandboxIdOf(request),
+      'envd.process.SendSignal',
+    );
     const record = requireProcess(row.id, pid);
     try {
       await record.handle.signal(sig);
@@ -456,7 +465,10 @@ export function registerProcessRoutes(
       pty?: { size?: { cols?: number; rows?: number } };
     };
     const pid = requirePid(body);
-    const row = await ctx.wakeForUse(sandboxIdOf(request));
+    const row = await ctx.wakeForUse(
+      sandboxIdOf(request),
+      'envd.process.Update',
+    );
     const record = requireProcess(row.id, pid);
     if (!record.pty) {
       throw connectError('invalid_argument', 'process has no PTY');

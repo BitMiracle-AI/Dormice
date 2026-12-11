@@ -2658,7 +2658,10 @@ describe('E2B surface vs the archiver', () => {
    * copy's S3 store flips the live adjudication (archiveEnabled); the
    * MemStore stands in for the S3 those settings describe.
    */
-  function archiverTestApp(executor: FakeExecutor = new FakeExecutor()) {
+  function archiverTestApp(
+    executor: FakeExecutor = new FakeExecutor(),
+    locks: KeyedQueue = new KeyedQueue(),
+  ) {
     const db = openDb(':memory:');
     migrateDb(db, MIGRATIONS);
     const config = loadConfig({
@@ -2667,7 +2670,6 @@ describe('E2B surface vs the archiver', () => {
       DORMICE_API_TOKEN: TOKEN,
     });
     configureNode(db, { s3: TEST_S3 });
-    const locks = new KeyedQueue();
     const watchers = new WatcherTable();
     const store = new MemStore();
     const archiver = new Archiver({
@@ -2849,5 +2851,53 @@ describe('E2B surface vs the archiver', () => {
     expect(res.statusCode).toBe(204);
     expect(t.store.has(objectKey(sandboxID))).toBe(false);
     expect(findById(t.db, sandboxID)).toBeUndefined();
+  });
+
+  it('kill propagates a restore-join lock timeout: 503, row and S3 object kept (#21 r2)', async () => {
+    // The review repro: the restore's commit holds the slot past the
+    // ceiling and then fails. r1 swallowed the join's LockQueueTimeout,
+    // took the slot ahead of the background rollback, deleted the
+    // still-restoring row and answered 204 — leaving the S3 object orphaned.
+    const t = archiverTestApp(
+      new FakeExecutor(),
+      new KeyedQueue({ maxWaitMs: 50 }),
+    );
+    const { sandboxID } = await createSandbox(t, { autoPause: true });
+    await walkToArchived(t, sandboxID);
+    const innerStart = t.executor.start.bind(t.executor);
+    let failStart = true;
+    t.executor.start = async (id, opts) => {
+      if (id === sandboxID && failStart) {
+        await new Promise((resolve) => setTimeout(resolve, 90));
+        throw new Error('runsc: start failed');
+      }
+      return innerStart(id, opts);
+    };
+    const row = findById(t.db, sandboxID);
+    if (!row) throw new Error('row missing');
+    t.archiver.beginRestore(row);
+    // Let the restore reach its commit (holding the slot) before kill.
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(findById(t.db, sandboxID)?.state).toBe('restoring');
+
+    const res = await control(t, 'DELETE', `/sandboxes/${sandboxID}`);
+    expect(res.statusCode).toBe(503);
+    expect((res.json() as { message: string }).message).toContain(
+      'archiver.restoreJoin',
+    );
+    for (let i = 0; i < 100 && t.archiver.hasLiveRestore(sandboxID); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(t.archiver.hasLiveRestore(sandboxID)).toBe(false);
+    // The rollback ran: the row is archived again and its object is intact.
+    expect(findById(t.db, sandboxID)?.state).toBe('archived');
+    expect(t.store.has(objectKey(sandboxID))).toBe(true);
+
+    // The retry the 503 asked for deletes both, as a kill on archived does.
+    failStart = false;
+    const again = await control(t, 'DELETE', `/sandboxes/${sandboxID}`);
+    expect(again.statusCode).toBe(204);
+    expect(findById(t.db, sandboxID)).toBeUndefined();
+    expect(t.store.has(objectKey(sandboxID))).toBe(false);
   });
 });

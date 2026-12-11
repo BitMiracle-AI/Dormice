@@ -15,7 +15,7 @@ import { e2bView } from './e2b/view';
 import type { WatcherTable } from './e2b/watcher-table';
 import { startExecHeartbeat } from './exec-heartbeat';
 import type { Executor } from './executor/executor';
-import type { KeyedQueue } from './keyed-queue';
+import { type KeyedQueue, LockQueueTimeout } from './keyed-queue';
 import { wakeSandbox } from './lifecycle';
 
 /**
@@ -95,22 +95,30 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
     const parsed = parseSandboxHost(req.headers.host, domains());
     if (!parsed) throw new ProxyRefusal('not sandbox traffic');
     const before = liveRow(parsed.sandboxId);
-    const row = await locks.run(before.name, async () => {
-      const fresh = liveRow(parsed.sandboxId);
-      const awake = await wakeSandbox(db, executor, fresh, watchers);
-      return touch(db, awake.id);
-    });
+    const row = await locks.run(
+      before.name,
+      async () => {
+        const fresh = liveRow(parsed.sandboxId);
+        const awake = await wakeSandbox(db, executor, fresh, watchers);
+        return touch(db, awake.id);
+      },
+      { label: 'proxy.resolveTarget' },
+    );
     const target = await executor.resolvePortTarget(row.id, parsed.port);
     return { row, port: parsed.port, target };
   }
 
-  function refuse(res: http.ServerResponse, message: string): void {
+  function refuse(
+    res: http.ServerResponse,
+    message: string,
+    status = 502,
+  ): void {
     if (res.headersSent) {
       res.destroy();
       return;
     }
     const body = JSON.stringify({ message });
-    res.writeHead(502, {
+    res.writeHead(status, {
       'content-type': 'application/json',
       'content-length': String(Buffer.byteLength(body)),
     });
@@ -132,6 +140,10 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
         try {
           resolved = await resolveTarget(req);
         } catch (error) {
+          if (error instanceof LockQueueTimeout) {
+            refuse(res, error.message, error.statusCode);
+            return;
+          }
           refuse(
             res,
             error instanceof ProxyRefusal
@@ -196,12 +208,15 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
         try {
           resolved = await resolveTarget(req);
         } catch (error) {
+          // A queue wait past the ceiling (#21) is "busy, retry", the
+          // same 503 the API answers — not the 502 of a dead target.
+          const busy = error instanceof LockQueueTimeout;
           const message =
-            error instanceof ProxyRefusal
+            error instanceof ProxyRefusal || busy
               ? error.message
               : 'sandbox proxy failed';
           socket.end(
-            `HTTP/1.1 502 Bad Gateway\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n${JSON.stringify({ message })}`,
+            `HTTP/1.1 ${busy ? '503 Service Unavailable' : '502 Bad Gateway'}\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n${JSON.stringify({ message })}`,
           );
           return;
         }

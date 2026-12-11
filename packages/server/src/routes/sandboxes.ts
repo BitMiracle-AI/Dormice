@@ -386,31 +386,35 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       // work; this decomposes the wait from it.
       const enqueuedAt = Date.now();
       let queueMs = 0;
-      const outcome = await locks.run(name, async () => {
-        queueMs = Date.now() - enqueuedAt;
-        try {
-          return await findOrCreate(
-            name,
-            policy,
-            template ?? null,
-            serializeMetadata(metadata),
-            spec,
-            request.id,
-          );
-        } catch (error) {
-          // Dormice#25: classified before the HTTP mapping below turns an
-          // ImagePullError into a plain 502.
-          lifecycleMetrics().error('acquire', classifyLifecycleError(error));
-          // A template whose registry will not serve it fails the create,
-          // not the caller: 502, upstream, naming the source. The wake
-          // path lands in the same catch — a cold sandbox of a stale
-          // template cannot be woken either.
-          if (error instanceof ImagePullError) {
-            throw httpError(502, error.message);
+      const outcome = await locks.run(
+        name,
+        async () => {
+          queueMs = Date.now() - enqueuedAt;
+          try {
+            return await findOrCreate(
+              name,
+              policy,
+              template ?? null,
+              serializeMetadata(metadata),
+              spec,
+              request.id,
+            );
+          } catch (error) {
+            // Dormice#25: classified before the HTTP mapping below turns an
+            // ImagePullError into a plain 502.
+            lifecycleMetrics().error('acquire', classifyLifecycleError(error));
+            // A template whose registry will not serve it fails the create,
+            // not the caller: 502, upstream, naming the source. The wake
+            // path lands in the same catch — a cold sandbox of a stale
+            // template cannot be woken either.
+            if (error instanceof ImagePullError) {
+              throw httpError(502, error.message);
+            }
+            throw error;
           }
-          throw error;
-        }
-      });
+        },
+        { label: 'acquireSandbox' },
+      );
       if (outcome.status === 'restoring') {
         return {
           status: 'restoring' as const,
@@ -644,7 +648,9 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       // whole duration. The heartbeat keeps the scanner away; a concurrent
       // destroy mid-exec removes the container and this exec fails with
       // the executor's honest error — accepted, not defended against.
-      const row = await locks.run(name, () => wakeForUse(name));
+      const row = await locks.run(name, () => wakeForUse(name), {
+        label: 'execCommand',
+      });
 
       const stopHeartbeat = startExecHeartbeat(
         db,
@@ -701,24 +707,30 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     },
     async (request) => {
       const { name, files } = request.body;
-      return locks.run(name, async () => {
-        const row = await wakeForUse(name);
-        try {
-          await executor.writeFiles(
-            row.id,
-            files.map((file) => ({
-              path: file.path,
-              content: Buffer.from(file.contentBase64, 'base64'),
+      return locks.run(
+        name,
+        async () => {
+          const row = await wakeForUse(name);
+          try {
+            await executor.writeFiles(
+              row.id,
+              files.map((file) => ({
+                path: file.path,
+                content: Buffer.from(file.contentBase64, 'base64'),
+              })),
+            );
+          } catch (error) {
+            throwFileHttpError(error);
+          }
+          touch(db, row.id);
+          return {
+            files: files.map((file) => ({
+              path: resolveSandboxPath(file.path),
             })),
-          );
-        } catch (error) {
-          throwFileHttpError(error);
-        }
-        touch(db, row.id);
-        return {
-          files: files.map((file) => ({ path: resolveSandboxPath(file.path) })),
-        };
-      });
+          };
+        },
+        { label: 'writeFiles' },
+      );
     },
   );
 
@@ -736,18 +748,22 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     },
     async (request) => {
       const { name, path, contentBase64 } = request.body;
-      return locks.run(name, async () => {
-        const row = await wakeForUse(name);
-        try {
-          await executor.writeFiles(row.id, [
-            { path, content: Buffer.from(contentBase64, 'base64') },
-          ]);
-        } catch (error) {
-          throwFileHttpError(error);
-        }
-        touch(db, row.id);
-        return { path: resolveSandboxPath(path) };
-      });
+      return locks.run(
+        name,
+        async () => {
+          const row = await wakeForUse(name);
+          try {
+            await executor.writeFiles(row.id, [
+              { path, content: Buffer.from(contentBase64, 'base64') },
+            ]);
+          } catch (error) {
+            throwFileHttpError(error);
+          }
+          touch(db, row.id);
+          return { path: resolveSandboxPath(path) };
+        },
+        { label: 'writeFile' },
+      );
     },
   );
 
@@ -761,20 +777,24 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     },
     async (request) => {
       const { name, path } = request.body;
-      return locks.run(name, async () => {
-        const row = await wakeForUse(name);
-        let content: Buffer;
-        try {
-          content = await executor.readFile(row.id, path);
-        } catch (error) {
-          throwFileHttpError(error);
-        }
-        touch(db, row.id);
-        return {
-          path: resolveSandboxPath(path),
-          contentBase64: content.toString('base64'),
-        };
-      });
+      return locks.run(
+        name,
+        async () => {
+          const row = await wakeForUse(name);
+          let content: Buffer;
+          try {
+            content = await executor.readFile(row.id, path);
+          } catch (error) {
+            throwFileHttpError(error);
+          }
+          touch(db, row.id);
+          return {
+            path: resolveSandboxPath(path),
+            contentBase64: content.toString('base64'),
+          };
+        },
+        { label: 'readFile' },
+      );
     },
   );
 
@@ -791,32 +811,36 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     },
     async (request) => {
       const { name, paths } = request.body;
-      return locks.run(name, async () => {
-        const row = await wakeForUse(name);
-        const files: { path: string; contentBase64: string }[] = [];
-        let totalBytes = 0;
-        for (const path of paths) {
-          let content: Buffer;
-          try {
-            content = await executor.readFile(row.id, path);
-          } catch (error) {
-            throwFileHttpError(error);
+      return locks.run(
+        name,
+        async () => {
+          const row = await wakeForUse(name);
+          const files: { path: string; contentBase64: string }[] = [];
+          let totalBytes = 0;
+          for (const path of paths) {
+            let content: Buffer;
+            try {
+              content = await executor.readFile(row.id, path);
+            } catch (error) {
+              throwFileHttpError(error);
+            }
+            totalBytes += content.length;
+            if (totalBytes > READ_FILES_TOTAL_LIMIT_BYTES) {
+              throw httpError(
+                413,
+                `readFiles batch exceeds the ${READ_FILES_TOTAL_LIMIT_BYTES}-byte total limit at "${resolveSandboxPath(path)}" — split it into smaller calls`,
+              );
+            }
+            files.push({
+              path: resolveSandboxPath(path),
+              contentBase64: content.toString('base64'),
+            });
           }
-          totalBytes += content.length;
-          if (totalBytes > READ_FILES_TOTAL_LIMIT_BYTES) {
-            throw httpError(
-              413,
-              `readFiles batch exceeds the ${READ_FILES_TOTAL_LIMIT_BYTES}-byte total limit at "${resolveSandboxPath(path)}" — split it into smaller calls`,
-            );
-          }
-          files.push({
-            path: resolveSandboxPath(path),
-            contentBase64: content.toString('base64'),
-          });
-        }
-        touch(db, row.id);
-        return { files };
-      });
+          touch(db, row.id);
+          return { files };
+        },
+        { label: 'readFiles' },
+      );
     },
   );
 
@@ -833,25 +857,32 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       // The whole verb holds the key's slot, like the file verbs: seconds of
       // executor work at worst, and the slot keeps the scanner and a
       // concurrent destroy from moving the sandbox under our feet.
-      return locks.run(name, async () => {
-        const existing = findByName(db, name);
-        if (!existing) {
-          // Not a creator and not a destroyer: an unknown key is a typo,
-          // not a goal state — same manners as exec.
-          throw httpError(404, `no sandbox named "${name}" — acquire it first`);
-        }
-        if (existing.state === 'archived' || existing.state === 'restoring') {
-          // An archived sandbox has no container to swap; it already meets
-          // rebuild's promise (its next wake builds from the current image).
-          throw httpError(
-            409,
-            `sandbox "${name}" is ${existing.state} — it has no container to rebuild`,
-          );
-        }
-        const row = await rebuildSandbox(db, executor, existing, watchers);
-        request.log.info({ sandbox: name, id: row.id }, 'sandbox rebuilt');
-        return { sandbox: view(row) };
-      });
+      return locks.run(
+        name,
+        async () => {
+          const existing = findByName(db, name);
+          if (!existing) {
+            // Not a creator and not a destroyer: an unknown key is a typo,
+            // not a goal state — same manners as exec.
+            throw httpError(
+              404,
+              `no sandbox named "${name}" — acquire it first`,
+            );
+          }
+          if (existing.state === 'archived' || existing.state === 'restoring') {
+            // An archived sandbox has no container to swap; it already meets
+            // rebuild's promise (its next wake builds from the current image).
+            throw httpError(
+              409,
+              `sandbox "${name}" is ${existing.state} — it has no container to rebuild`,
+            );
+          }
+          const row = await rebuildSandbox(db, executor, existing, watchers);
+          request.log.info({ sandbox: name, id: row.id }, 'sandbox rebuilt');
+          return { sandbox: view(row) };
+        },
+        { label: 'rebuildSandbox' },
+      );
     },
   );
 
@@ -961,46 +992,55 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       // slot so a concurrent destroy cannot delete the row between check
       // and write. A pure ledger write — no container work, no wake, no
       // touch; the next cold wake converges the shell (lifecycle.ts).
-      const row = await locks.run(name, async () => {
-        const existing = findByName(db, name);
-        if (!existing) {
-          // Not a creator: an unknown key is a typo, same manners as rebuild.
-          throw httpError(404, `no sandbox named "${name}" — acquire it first`);
-        }
-        // Legal in every state: spec is a ledger attribute, not a container
-        // one — an archived sandbox's spec matters after restore. Omitted
-        // knobs keep their stored value; null pins back to "follow the
-        // global default". No cross-field rule, so the schema's positive
-        // check is the whole validation.
-        const merged = {
-          cpus: patch.cpus !== undefined ? patch.cpus : existing.cpus,
-          memoryGb:
-            patch.memoryGb !== undefined ? patch.memoryGb : existing.memoryGb,
-        };
-        if (
-          merged.cpus === existing.cpus &&
-          merged.memoryGb === existing.memoryGb
-        ) {
-          // The goal state already holds; a no-op writes no history.
-          return existing;
-        }
-        const updated = updateSpec(db, existing.id, merged);
-        const fmt = (value: number | null) =>
-          value === null ? 'default' : String(value);
-        const changed = [
-          ...(merged.cpus !== existing.cpus
-            ? [`cpus ${fmt(existing.cpus)} -> ${fmt(merged.cpus)}`]
-            : []),
-          ...(merged.memoryGb !== existing.memoryGb
-            ? [`memoryGb ${fmt(existing.memoryGb)} -> ${fmt(merged.memoryGb)}`]
-            : []),
-        ];
-        request.log.info(
-          { sandbox: name, id: updated.id, spec: merged },
-          `sandbox spec changed: ${changed.join(', ')}; applies at the next cold wake`,
-        );
-        return updated;
-      });
+      const row = await locks.run(
+        name,
+        async () => {
+          const existing = findByName(db, name);
+          if (!existing) {
+            // Not a creator: an unknown key is a typo, same manners as rebuild.
+            throw httpError(
+              404,
+              `no sandbox named "${name}" — acquire it first`,
+            );
+          }
+          // Legal in every state: spec is a ledger attribute, not a container
+          // one — an archived sandbox's spec matters after restore. Omitted
+          // knobs keep their stored value; null pins back to "follow the
+          // global default". No cross-field rule, so the schema's positive
+          // check is the whole validation.
+          const merged = {
+            cpus: patch.cpus !== undefined ? patch.cpus : existing.cpus,
+            memoryGb:
+              patch.memoryGb !== undefined ? patch.memoryGb : existing.memoryGb,
+          };
+          if (
+            merged.cpus === existing.cpus &&
+            merged.memoryGb === existing.memoryGb
+          ) {
+            // The goal state already holds; a no-op writes no history.
+            return existing;
+          }
+          const updated = updateSpec(db, existing.id, merged);
+          const fmt = (value: number | null) =>
+            value === null ? 'default' : String(value);
+          const changed = [
+            ...(merged.cpus !== existing.cpus
+              ? [`cpus ${fmt(existing.cpus)} -> ${fmt(merged.cpus)}`]
+              : []),
+            ...(merged.memoryGb !== existing.memoryGb
+              ? [
+                  `memoryGb ${fmt(existing.memoryGb)} -> ${fmt(merged.memoryGb)}`,
+                ]
+              : []),
+          ];
+          request.log.info(
+            { sandbox: name, id: updated.id, spec: merged },
+            `sandbox spec changed: ${changed.join(', ')}; applies at the next cold wake`,
+          );
+          return updated;
+        },
+        { label: 'updateSpec' },
+      );
       return { sandbox: view(row) };
     },
   );
@@ -1031,27 +1071,34 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       // cannot delete the row between check and write. A pure ledger write
       // — no container work, no wake, no touch; the next cold wake
       // converges the shell (lifecycle.ts).
-      const row = await locks.run(name, async () => {
-        const existing = findByName(db, name);
-        if (!existing) {
-          // Not a creator: an unknown key is a typo, same manners as rebuild.
-          throw httpError(404, `no sandbox named "${name}" — acquire it first`);
-        }
-        // Legal in every state: template is a ledger attribute, not a
-        // container one — an archived sandbox's template matters after
-        // restore, when its next wake resolves the boot image.
-        if (existing.template === template) {
-          // The goal state already holds; a no-op writes no history.
-          return existing;
-        }
-        const updated = updateTemplate(db, existing.id, template);
-        const fmt = (t: string | null) => (t === null ? 'base image' : t);
-        request.log.info(
-          { sandbox: name, id: updated.id, template },
-          `sandbox template changed: ${fmt(existing.template)} -> ${fmt(template)}; applies at the next cold wake`,
-        );
-        return updated;
-      });
+      const row = await locks.run(
+        name,
+        async () => {
+          const existing = findByName(db, name);
+          if (!existing) {
+            // Not a creator: an unknown key is a typo, same manners as rebuild.
+            throw httpError(
+              404,
+              `no sandbox named "${name}" — acquire it first`,
+            );
+          }
+          // Legal in every state: template is a ledger attribute, not a
+          // container one — an archived sandbox's template matters after
+          // restore, when its next wake resolves the boot image.
+          if (existing.template === template) {
+            // The goal state already holds; a no-op writes no history.
+            return existing;
+          }
+          const updated = updateTemplate(db, existing.id, template);
+          const fmt = (t: string | null) => (t === null ? 'base image' : t);
+          request.log.info(
+            { sandbox: name, id: updated.id, template },
+            `sandbox template changed: ${fmt(existing.template)} -> ${fmt(template)}; applies at the next cold wake`,
+          );
+          return updated;
+        },
+        { label: 'updateTemplate' },
+      );
       return { sandbox: view(row) };
     },
   );
@@ -1151,23 +1198,30 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       const serialized = serializeMetadata(metadata);
       // Inside the slot for the same reason as updatePolicy: a concurrent
       // destroy must not delete the row between check and write.
-      const row = await locks.run(name, async () => {
-        const existing = findByName(db, name);
-        if (!existing) {
-          // Not a creator: an unknown key is a typo, same manners as rebuild.
-          throw httpError(404, `no sandbox named "${name}" — acquire it first`);
-        }
-        if ((existing.metadata ?? null) === serialized) {
-          // The goal state already holds; a no-op writes no history.
-          return existing;
-        }
-        const updated = updateMetadata(db, existing.id, serialized);
-        request.log.info(
-          { sandbox: name, id: updated.id, metadata },
-          'sandbox metadata replaced',
-        );
-        return updated;
-      });
+      const row = await locks.run(
+        name,
+        async () => {
+          const existing = findByName(db, name);
+          if (!existing) {
+            // Not a creator: an unknown key is a typo, same manners as rebuild.
+            throw httpError(
+              404,
+              `no sandbox named "${name}" — acquire it first`,
+            );
+          }
+          if ((existing.metadata ?? null) === serialized) {
+            // The goal state already holds; a no-op writes no history.
+            return existing;
+          }
+          const updated = updateMetadata(db, existing.id, serialized);
+          request.log.info(
+            { sandbox: name, id: updated.id, metadata },
+            'sandbox metadata replaced',
+          );
+          return updated;
+        },
+        { label: 'updateMetadata' },
+      );
       return { sandbox: view(row) };
     },
   );
@@ -1186,32 +1240,39 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       // key queue up — the first destroys, the second re-checks and reports
       // the goal state honestly instead of tripping over a half-destroyed
       // sandbox.
-      return locks.run(name, async () => {
-        const existing = findByName(db, name);
-        if (!existing) {
-          // Idempotent like acquire: the desired end state — no sandbox
-          // under this key — already holds.
-          return { destroyed: false };
-        }
-        if (existing.state === 'restoring') {
-          // The one documented dent in destroy's idempotence: tearing the
-          // half-built disk down would race the restore task over it. The
-          // task finishes in seconds to minutes; retry then.
-          throw httpError(409, 'sandbox is restoring; retry when it finishes');
-        }
-        await destroySandbox(
-          db,
-          executor,
-          existing.id,
-          archiver?.currentStore() ?? null,
-          watchers,
-        );
-        request.log.info(
-          { sandbox: name, id: existing.id },
-          'sandbox destroyed',
-        );
-        return { destroyed: true };
-      });
+      return locks.run(
+        name,
+        async () => {
+          const existing = findByName(db, name);
+          if (!existing) {
+            // Idempotent like acquire: the desired end state — no sandbox
+            // under this key — already holds.
+            return { destroyed: false };
+          }
+          if (existing.state === 'restoring') {
+            // The one documented dent in destroy's idempotence: tearing the
+            // half-built disk down would race the restore task over it. The
+            // task finishes in seconds to minutes; retry then.
+            throw httpError(
+              409,
+              'sandbox is restoring; retry when it finishes',
+            );
+          }
+          await destroySandbox(
+            db,
+            executor,
+            existing.id,
+            archiver?.currentStore() ?? null,
+            watchers,
+          );
+          request.log.info(
+            { sandbox: name, id: existing.id },
+            'sandbox destroyed',
+          );
+          return { destroyed: true };
+        },
+        { label: 'destroySandbox' },
+      );
     },
   );
 };

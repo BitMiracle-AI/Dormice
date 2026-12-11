@@ -198,7 +198,7 @@ export async function serveFileDownload(
   // Identity rides the username query on this face (the SDK's user option);
   // vetted before anything wakes.
   const user = vetUsername(query.username);
-  const row = await ctx.wakeForUse(sandboxId);
+  const row = await ctx.wakeForUse(sandboxId, 'files.download');
   const stopHeartbeat = startExecHeartbeat(db, row.id, row.freezeAfterSeconds);
   try {
     let entry: SandboxEntry;
@@ -335,7 +335,7 @@ export async function serveFileUpload(
   const { db, executor } = ctx;
   const query = request.query as { path?: string; username?: string };
   const user = vetUsername(query.username);
-  const row = await ctx.wakeForUse(sandboxId);
+  const row = await ctx.wakeForUse(sandboxId, 'files.upload');
   const stopHeartbeat = startExecHeartbeat(db, row.id, row.freezeAfterSeconds);
   try {
     const written: Array<{ name: string; type: 'file'; path: string }> = [];

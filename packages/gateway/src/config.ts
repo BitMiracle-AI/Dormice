@@ -136,6 +136,18 @@ const envSchema = z.object({
     .positive()
     .max(MAX_TIMER_SECONDS)
     .default(30),
+  /**
+   * The gateway's own per-name queue-wait ceiling (#21 r2), the twin of
+   * the daemon's DORMICE_LOCK_MAX_WAIT_MS: a create/acquire or kill/destroy
+   * still waiting for the name's slot after this long answers 503 (busy,
+   * retry) instead of queueing without bound. Default 60s, the daemon's.
+   */
+  DORMICE_GATEWAY_LOCK_MAX_WAIT_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(MAX_TIMER_SECONDS * 1000)
+    .default(60_000),
   // ---- first-boot seeds of the settings table, in the daemon's words ----
   DORMICE_SANDBOX_DISK_GB: z.coerce.number().positive().default(10),
   DORMICE_SANDBOX_CPUS: z.coerce.number().positive().default(1),
@@ -286,6 +298,7 @@ export const CONFIG_KEYS: Record<keyof Config, { sensitive: boolean }> = {
   DORMICE_GATEWAY_NODE_EXCLUDE: { sensitive: false },
   DORMICE_GATEWAY_LOOKUP_SKIP_DOWN: { sensitive: false },
   DORMICE_GATEWAY_SAMPLE_INTERVAL_SECONDS: { sensitive: false },
+  DORMICE_GATEWAY_LOCK_MAX_WAIT_MS: { sensitive: false },
   DORMICE_SANDBOX_DISK_GB: { sensitive: false },
   DORMICE_SANDBOX_CPUS: { sensitive: false },
   DORMICE_SANDBOX_MEMORY_GB: { sensitive: false },

@@ -156,6 +156,20 @@ describe('the metrics sampler knobs', () => {
       expect(() => loadConfig({ ...TOKEN, [knob]: '86401' })).toThrow();
     }
   });
+
+  it('DORMICE_LOCK_MAX_WAIT_MS defaults to 60s, takes an override, and is capped like the other timers (#21)', () => {
+    expect(loadConfig({ ...TOKEN }).DORMICE_LOCK_MAX_WAIT_MS).toBe(60_000);
+    expect(
+      loadConfig({ ...TOKEN, DORMICE_LOCK_MAX_WAIT_MS: '90000' })
+        .DORMICE_LOCK_MAX_WAIT_MS,
+    ).toBe(90_000);
+    expect(() =>
+      loadConfig({ ...TOKEN, DORMICE_LOCK_MAX_WAIT_MS: '0' }),
+    ).toThrow();
+    expect(() =>
+      loadConfig({ ...TOKEN, DORMICE_LOCK_MAX_WAIT_MS: '86400001' }),
+    ).toThrow();
+  });
 });
 
 describe('the knobs that moved to the gateway', () => {

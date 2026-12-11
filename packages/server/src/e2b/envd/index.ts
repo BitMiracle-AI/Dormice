@@ -9,7 +9,12 @@ import { e2bView } from '../view';
 import { registerFileRoutes } from './files';
 import { registerFilesystemRoutes } from './filesystem';
 import { registerProcessRoutes } from './process';
-import { createEnvdContext, sandboxIdOf, UNLIMITED_BODY_BYTES } from './shared';
+import {
+  busyError,
+  createEnvdContext,
+  sandboxIdOf,
+  UNLIMITED_BODY_BYTES,
+} from './shared';
 import { registerWatchRoutes } from './watch';
 
 /**
@@ -57,7 +62,10 @@ export const e2bEnvdRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
     (_request, payload, done) => done(null, payload),
   );
 
-  app.setErrorHandler((error, request, reply) => {
+  app.setErrorHandler((rawError, request, reply) => {
+    // A LockQueueTimeout that escaped every slot wrapper still answers in
+    // the busy dialect (429 resource_exhausted), never as 503 `internal`.
+    const error = busyError(rawError);
     if (error instanceof E2bError) {
       return reply
         .code(error.statusCode)
