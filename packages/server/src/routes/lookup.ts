@@ -74,7 +74,9 @@ export const lookupRoutes: FastifyPluginAsyncZod<LookupRoutesOptions> = async (
         'name' in query ? findByName(db, query.name) : findById(db, query.id);
       const now = look();
       if (now !== undefined || !('name' in query)) return answer(now);
-      return answer(await locks.run(query.name, async () => look()));
+      return answer(
+        await locks.run(query.name, async () => look(), { label: 'lookup' }),
+      );
     },
   );
 };

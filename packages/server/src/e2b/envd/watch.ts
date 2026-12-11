@@ -123,7 +123,7 @@ export function registerWatchRoutes(
     }
     let row: Awaited<ReturnType<typeof ctx.wakeForStream>>;
     try {
-      row = await ctx.wakeForStream(request, reply);
+      row = await ctx.wakeForStream(request, reply, 'envd.filesystem.WatchDir');
     } catch (error) {
       watchers.cancelStreamingReservation(sandboxId, reservationId);
       throw error;
@@ -248,30 +248,34 @@ export function registerWatchRoutes(
     if (!body.path) throw connectError('invalid_argument', 'missing path');
     const path = body.path;
     const operationId = operationIdOf(request);
-    return ctx.inSlot(sandboxIdOf(request), async (row) => {
-      try {
-        const watcherId = await watchers.create({
-          executor,
-          sandboxId: row.id,
-          path,
-          recursive: body.recursive === true,
-          operationId,
-        });
-        return { watcherId };
-      } catch (error) {
-        if (
-          error instanceof WatcherLimitError ||
-          error instanceof WatcherOperationLimitError
-        ) {
-          throw connectError('resource_exhausted', error.message);
+    return ctx.inSlot(
+      sandboxIdOf(request),
+      'envd.filesystem.CreateWatcher',
+      async (row) => {
+        try {
+          const watcherId = await watchers.create({
+            executor,
+            sandboxId: row.id,
+            path,
+            recursive: body.recursive === true,
+            operationId,
+          });
+          return { watcherId };
+        } catch (error) {
+          if (
+            error instanceof WatcherLimitError ||
+            error instanceof WatcherOperationLimitError
+          ) {
+            throw connectError('resource_exhausted', error.message);
+          }
+          if (error instanceof WatcherOperationConflictError) {
+            throw connectError('already_exists', error.message);
+          }
+          const { code, message } = watchStartError(error);
+          throw connectError(code, message);
         }
-        if (error instanceof WatcherOperationConflictError) {
-          throw connectError('already_exists', error.message);
-        }
-        const { code, message } = watchStartError(error);
-        throw connectError(code, message);
-      }
-    });
+      },
+    );
   });
 
   app.post('/filesystem.Filesystem/GetWatcherEvents', async (request) => {
@@ -299,15 +303,19 @@ export function registerWatchRoutes(
 
   app.post('/filesystem.Filesystem/RemoveWatcher', async (request) => {
     const watcherId = watcherIdOf(request.body as { watcherId?: string });
-    return ctx.withoutWake(sandboxIdOf(request), async (row) => {
-      // The verb expresses the goal "this ID is absent from this sandbox".
-      // Unknown and cross-sandbox IDs already satisfy it and deliberately look
-      // alike. Only a physically active sandbox can accept a signal now; every
-      // colder or protocol-dead state retires in memory without waking.
-      await watchers.removeGoal(row.id, watcherId, {
-        runnable: row.state === 'active',
-      });
-      return {};
-    });
+    return ctx.withoutWake(
+      sandboxIdOf(request),
+      'envd.filesystem.RemoveWatcher',
+      async (row) => {
+        // The verb expresses the goal "this ID is absent from this sandbox".
+        // Unknown and cross-sandbox IDs already satisfy it and deliberately look
+        // alike. Only a physically active sandbox can accept a signal now; every
+        // colder or protocol-dead state retires in memory without waking.
+        await watchers.removeGoal(row.id, watcherId, {
+          runnable: row.state === 'active',
+        });
+        return {};
+      },
+    );
   });
 }

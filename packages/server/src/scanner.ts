@@ -145,48 +145,52 @@ export async function scanOnce(
       continue;
     }
     try {
-      await locks.tryRun(row.name, async () => {
-        const fresh = findById(db, row.id);
-        if (!fresh) {
-          return; // Released since the sweep's snapshot.
-        }
-        // The deadline outranks idle cooling: a row due for both dies (or
-        // parks) by its deadline, not one rung colder.
-        const deadline = dueDeadline(fresh, now);
-        if (deadline === 'kill') {
-          await destroySandbox(
-            db,
-            executor,
-            fresh.id,
-            archiver?.currentStore() ?? null,
-            watchers,
-          );
-          result.expiredKilled += 1;
-          log?.info(
-            {
-              sandbox: fresh.name,
-              id: fresh.id,
-              from: fresh.state,
-              trigger: 'deadline_kill',
-            },
-            'sandbox destroyed',
-          );
-          return;
-        }
-        if (deadline === 'pause') {
-          await freezeSandbox(db, executor, fresh.id, 'deadline_pause');
-          result.frozen += 1;
-          return;
-        }
-        const freshDue = dueTransition(fresh, now);
-        if (freshDue === 'freeze') {
-          await freezeSandbox(db, executor, fresh.id, 'idle_reclaim');
-          result.frozen += 1;
-        } else if (freshDue === 'stop') {
-          await stopSandbox(db, executor, fresh.id, watchers, 'idle_reclaim');
-          result.stopped += 1;
-        }
-      });
+      await locks.tryRun(
+        row.name,
+        async () => {
+          const fresh = findById(db, row.id);
+          if (!fresh) {
+            return; // Released since the sweep's snapshot.
+          }
+          // The deadline outranks idle cooling: a row due for both dies (or
+          // parks) by its deadline, not one rung colder.
+          const deadline = dueDeadline(fresh, now);
+          if (deadline === 'kill') {
+            await destroySandbox(
+              db,
+              executor,
+              fresh.id,
+              archiver?.currentStore() ?? null,
+              watchers,
+            );
+            result.expiredKilled += 1;
+            log?.info(
+              {
+                sandbox: fresh.name,
+                id: fresh.id,
+                from: fresh.state,
+                trigger: 'deadline_kill',
+              },
+              'sandbox destroyed',
+            );
+            return;
+          }
+          if (deadline === 'pause') {
+            await freezeSandbox(db, executor, fresh.id, 'deadline_pause');
+            result.frozen += 1;
+            return;
+          }
+          const freshDue = dueTransition(fresh, now);
+          if (freshDue === 'freeze') {
+            await freezeSandbox(db, executor, fresh.id, 'idle_reclaim');
+            result.frozen += 1;
+          } else if (freshDue === 'stop') {
+            await stopSandbox(db, executor, fresh.id, watchers, 'idle_reclaim');
+            result.stopped += 1;
+          }
+        },
+        { label: 'scanner.cool' },
+      );
     } catch (error) {
       result.failures.push({
         sandboxId: row.id,
@@ -199,33 +203,37 @@ export async function scanOnce(
   for (const row of archiveDue) {
     onProgress?.();
     try {
-      await locks.tryRun(row.name, async () => {
-        const fresh = findById(db, row.id);
-        // Re-verified in the slot: phase one may have killed it by
-        // deadline, an acquire may have woken it, a destroy removed it —
-        // the snapshot's opinion is void either way.
-        if (
-          !fresh ||
-          dueDeadline(fresh, now) !== null ||
-          dueTransition(fresh, now) !== 'archive'
-        ) {
-          return;
-        }
-        // onProgress rides along: a single archive (tar + upload) can
-        // legitimately outlast the watchdog's stall limit, and the archiver
-        // pulses it on real progress so slow is distinguishable from stuck.
-        await archiver.archive(fresh, onProgress);
-        result.archived += 1;
-        log?.info(
-          {
-            sandbox: fresh.name,
-            id: fresh.id,
-            from: fresh.state,
-            trigger: 'idle_reclaim',
-          },
-          'sandbox archived',
-        );
-      });
+      await locks.tryRun(
+        row.name,
+        async () => {
+          const fresh = findById(db, row.id);
+          // Re-verified in the slot: phase one may have killed it by
+          // deadline, an acquire may have woken it, a destroy removed it —
+          // the snapshot's opinion is void either way.
+          if (
+            !fresh ||
+            dueDeadline(fresh, now) !== null ||
+            dueTransition(fresh, now) !== 'archive'
+          ) {
+            return;
+          }
+          // onProgress rides along: a single archive (tar + upload) can
+          // legitimately outlast the watchdog's stall limit, and the archiver
+          // pulses it on real progress so slow is distinguishable from stuck.
+          await archiver.archive(fresh, onProgress);
+          result.archived += 1;
+          log?.info(
+            {
+              sandbox: fresh.name,
+              id: fresh.id,
+              from: fresh.state,
+              trigger: 'idle_reclaim',
+            },
+            'sandbox archived',
+          );
+        },
+        { label: 'scanner.archive' },
+      );
     } catch (error) {
       result.failures.push({
         sandboxId: row.id,

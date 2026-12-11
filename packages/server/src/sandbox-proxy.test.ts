@@ -31,7 +31,9 @@ describe('sandbox port proxy', () => {
     while (cleanups.length > 0) await cleanups.pop()?.();
   });
 
-  async function listeningApp(opts: { domain?: string | null } = {}) {
+  async function listeningApp(
+    opts: { domain?: string | null; maxWaitMs?: number } = {},
+  ) {
     const db = openDb(':memory:');
     migrateDb(db, MIGRATIONS);
     // domain: null boots with no sandbox domain at all in the copy.
@@ -44,7 +46,7 @@ describe('sandbox port proxy', () => {
       DORMICE_API_TOKEN: TOKEN,
     });
     const executor = new FakeExecutor();
-    const locks = new KeyedQueue();
+    const locks = new KeyedQueue({ maxWaitMs: opts.maxWaitMs });
     const app = buildApp({ config, db, executor, locks, logger: false });
     await app.listen({ port: 0, host: '127.0.0.1' });
     cleanups.push(() => app.close());
@@ -297,6 +299,52 @@ describe('sandbox port proxy', () => {
     const other = await rawGet(t.port, '/health', host);
     expect(other.status).toBe(200);
     expect(JSON.parse(other.body)).toMatchObject({ sandboxId });
+  });
+
+  it('answers 503, not 502, when the sandbox slot stays busy past the queue ceiling (#21)', async () => {
+    const t = await listeningApp({ maxWaitMs: 50 });
+    const sandboxId = await createSandbox(t.port);
+    const name = findById(t.db, sandboxId)?.name;
+    if (name === undefined) throw new Error('no sandbox row');
+    let release!: () => void;
+    const occupied = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slot = t.locks.run(name, () => occupied, { label: 'test.holder' });
+
+    const host = `8000-${sandboxId}.${DOMAIN}`;
+    const res = await rawGet(t.port, '/', host);
+    expect(res.status).toBe(503);
+    expect(JSON.parse(res.body).message).toContain(name);
+
+    // The upgrade path answers the same status on its raw socket.
+    const head = await new Promise<string>((resolve, reject) => {
+      let got = '';
+      const socket = net.connect(t.port, '127.0.0.1', () => {
+        socket.write(
+          [
+            'GET /ws HTTP/1.1',
+            `Host: ${host}`,
+            'Connection: Upgrade',
+            'Upgrade: websocket',
+            '',
+            '',
+          ].join('\r\n'),
+        );
+      });
+      socket.on('data', (chunk) => {
+        got += chunk;
+      });
+      socket.on('end', () => resolve(got));
+      socket.on('error', reject);
+    });
+    expect(head.startsWith('HTTP/1.1 503 ')).toBe(true);
+    expect(head).toContain(name);
+
+    release();
+    await slot;
+    // Freed, the same host is proxied again.
+    expect((await rawGet(t.port, '/', host)).status).toBe(200);
   });
 
   it('survives a client reset while the upgrade is still waking the sandbox', async () => {

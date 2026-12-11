@@ -9,6 +9,7 @@ import {
   NotADirectoryError,
   NotAFileError,
 } from '../../executor/executor';
+import { LockQueueTimeout } from '../../keyed-queue';
 import { wakeSandbox } from '../../lifecycle';
 import type { E2bDeps } from '../deps';
 import { connectError, E2bError, envelope, FLAG_END_STREAM } from '../protocol';
@@ -190,26 +191,53 @@ export interface EnvdContext extends E2bDeps {
   /** Current ledger state says the container can receive a cleanup signal. */
   isRunnable(sandboxId: string): boolean;
   /** Wake under the key's slot, like every native verb. */
-  wakeForUse(sandboxId: string): Promise<SandboxRow>;
+  wakeForUse(sandboxId: string, label: string): Promise<SandboxRow>;
   /** Unary filesystem RPCs run entirely in the key's slot, like native file verbs. */
   inSlot<T>(
     sandboxId: string,
+    label: string,
     work: (row: SandboxRow) => Promise<T>,
   ): Promise<T>;
   /** Serializes daemon-memory work without waking or touching the sandbox. */
   withoutWake<T>(
     sandboxId: string,
+    label: string,
     work: (row: SandboxRow) => Promise<T>,
   ): Promise<T>;
   /** Wake-for-use with streaming-dialect errors: streamError, not thrown JSON. */
   wakeForStream(
     request: FastifyRequest,
     reply: FastifyReply,
+    label: string,
   ): Promise<SandboxRow | undefined>;
+}
+
+/** LockQueueTimeout -> this surface's busy error; anything else as is. */
+function busyError(error: unknown): unknown {
+  return error instanceof LockQueueTimeout
+    ? new E2bError(503, 'unavailable', error.message)
+    : error;
 }
 
 export function createEnvdContext(deps: E2bDeps): EnvdContext {
   const { db, executor, locks, archiver } = deps;
+
+  /**
+   * The key slot in this surface's dialect: a queue wait past the ceiling
+   * (#21) is the Connect `unavailable` at 503 — busy, retry — not the 502
+   * this surface reserves for a sandbox that is gone or paused.
+   */
+  async function slot<T>(
+    key: string,
+    label: string,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await locks.run(key, task, { label });
+    } catch (error) {
+      throw busyError(error);
+    }
+  }
 
   /**
    * The archive detour, taken before any wake: E2B has no restoring
@@ -223,6 +251,7 @@ export function createEnvdContext(deps: E2bDeps): EnvdContext {
       try {
         await archiver.restoreJoin(sandboxId);
       } catch (error) {
+        if (error instanceof LockQueueTimeout) throw busyError(error);
         throw new E2bError(
           502,
           'unavailable',
@@ -271,13 +300,16 @@ export function createEnvdContext(deps: E2bDeps): EnvdContext {
     return findById(db, sandboxId)?.state === 'active';
   }
 
-  async function wakeForUse(sandboxId: string): Promise<SandboxRow> {
+  async function wakeForUse(
+    sandboxId: string,
+    label: string,
+  ): Promise<SandboxRow> {
     // The logical gate first: a paused-by-deadline sandbox answers 502
     // whether it is frozen or archived — restoring it for a request that
     // will be refused anyway would waste a whole restore.
     const before = requireRunningRow(sandboxId);
     await joinRestore(sandboxId);
-    return locks.run(before.name, async () => {
+    return slot(before.name, label, async () => {
       const fresh = requireRunningRow(sandboxId);
       const awake = await wakeSandbox(db, executor, fresh, deps.watchers);
       return touch(db, awake.id);
@@ -286,11 +318,12 @@ export function createEnvdContext(deps: E2bDeps): EnvdContext {
 
   async function inSlot<T>(
     sandboxId: string,
+    label: string,
     work: (row: SandboxRow) => Promise<T>,
   ): Promise<T> {
     const before = requireRunningRow(sandboxId);
     await joinRestore(sandboxId);
-    return locks.run(before.name, async () => {
+    return slot(before.name, label, async () => {
       const fresh = requireRunningRow(sandboxId);
       const awake = await wakeSandbox(db, executor, fresh, deps.watchers);
       const row = touch(db, awake.id);
@@ -304,13 +337,14 @@ export function createEnvdContext(deps: E2bDeps): EnvdContext {
 
   async function withoutWake<T>(
     sandboxId: string,
+    label: string,
     work: (row: SandboxRow) => Promise<T>,
   ): Promise<T> {
     const before = findById(db, sandboxId);
     if (!before) {
       throw new E2bError(502, 'unavailable', 'sandbox not found');
     }
-    return locks.run(before.name, async () => {
+    return slot(before.name, label, async () => {
       const fresh = findById(db, sandboxId);
       if (!fresh) {
         throw new E2bError(502, 'unavailable', 'sandbox not found');
@@ -326,9 +360,10 @@ export function createEnvdContext(deps: E2bDeps): EnvdContext {
   async function wakeForStream(
     request: FastifyRequest,
     reply: FastifyReply,
+    label: string,
   ): Promise<SandboxRow | undefined> {
     try {
-      return await wakeForUse(sandboxIdOf(request));
+      return await wakeForUse(sandboxIdOf(request), label);
     } catch (error) {
       if (error instanceof E2bError) {
         // Everything this surface throws carries a Connect string code; a

@@ -71,13 +71,17 @@ export async function sweepPidsLimit(
     result.considered += 1;
     onProgress?.();
     try {
-      const outcome = await locks.run(row.name, async () => {
-        const fresh = findById(db, row.id);
-        if (fresh === undefined || fresh.state !== 'active') {
-          return 'skipped' as const;
-        }
-        return executor.convergePidsLimit(row.id);
-      });
+      const outcome = await locks.run(
+        row.name,
+        async () => {
+          const fresh = findById(db, row.id);
+          if (fresh === undefined || fresh.state !== 'active') {
+            return 'skipped' as const;
+          }
+          return executor.convergePidsLimit(row.id);
+        },
+        { label: 'pids-sweep' },
+      );
       if (outcome === 'updated') result.updated += 1;
       else if (outcome === 'skipped') result.skipped += 1;
       // 'in-force' is the common case and not worth a counter.

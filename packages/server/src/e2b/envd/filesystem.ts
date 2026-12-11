@@ -55,8 +55,10 @@ export function registerFilesystemRoutes(
     const body = request.body as { path?: string };
     if (!body.path) throw connectError('invalid_argument', 'missing path');
     const user = vetUsername(usernameOf(request));
-    const entry = await ctx.inSlot(sandboxIdOf(request), (row) =>
-      executor.statEntry(row.id, body.path as string, user),
+    const entry = await ctx.inSlot(
+      sandboxIdOf(request),
+      'envd.filesystem.Stat',
+      (row) => executor.statEntry(row.id, body.path as string, user),
     );
     return { entry: entryInfoJson(entry) };
   });
@@ -69,8 +71,10 @@ export function registerFilesystemRoutes(
       throw connectError('invalid_argument', 'depth should be at least one');
     }
     const user = vetUsername(usernameOf(request));
-    const entries = await ctx.inSlot(sandboxIdOf(request), (row) =>
-      executor.listDir(row.id, body.path as string, depth, user),
+    const entries = await ctx.inSlot(
+      sandboxIdOf(request),
+      'envd.filesystem.ListDir',
+      (row) => executor.listDir(row.id, body.path as string, depth, user),
     );
     return { entries: entries.map(entryInfoJson) };
   });
@@ -79,17 +83,25 @@ export function registerFilesystemRoutes(
     const body = request.body as { path?: string };
     if (!body.path) throw connectError('invalid_argument', 'missing path');
     const user = vetUsername(usernameOf(request));
-    const entry = await ctx.inSlot(sandboxIdOf(request), async (row) => {
-      const created = await executor.makeDir(row.id, body.path as string, user);
-      if (!created) {
-        // The SDK reads already_exists as makeDir() === false.
-        throw connectError(
-          'already_exists',
-          `already exists: ${resolveSandboxPath(body.path as string)}`,
+    const entry = await ctx.inSlot(
+      sandboxIdOf(request),
+      'envd.filesystem.MakeDir',
+      async (row) => {
+        const created = await executor.makeDir(
+          row.id,
+          body.path as string,
+          user,
         );
-      }
-      return executor.statEntry(row.id, body.path as string, user);
-    });
+        if (!created) {
+          // The SDK reads already_exists as makeDir() === false.
+          throw connectError(
+            'already_exists',
+            `already exists: ${resolveSandboxPath(body.path as string)}`,
+          );
+        }
+        return executor.statEntry(row.id, body.path as string, user);
+      },
+    );
     return { entry: entryInfoJson(entry) };
   });
 
@@ -99,13 +111,16 @@ export function registerFilesystemRoutes(
       throw connectError('invalid_argument', 'missing source or destination');
     }
     const user = vetUsername(usernameOf(request));
-    const entry = await ctx.inSlot(sandboxIdOf(request), (row) =>
-      executor.move(
-        row.id,
-        body.source as string,
-        body.destination as string,
-        user,
-      ),
+    const entry = await ctx.inSlot(
+      sandboxIdOf(request),
+      'envd.filesystem.Move',
+      (row) =>
+        executor.move(
+          row.id,
+          body.source as string,
+          body.destination as string,
+          user,
+        ),
     );
     return { entry: entryInfoJson(entry) };
   });
@@ -114,7 +129,7 @@ export function registerFilesystemRoutes(
     const body = request.body as { path?: string };
     if (!body.path) throw connectError('invalid_argument', 'missing path');
     const user = vetUsername(usernameOf(request));
-    await ctx.inSlot(sandboxIdOf(request), (row) =>
+    await ctx.inSlot(sandboxIdOf(request), 'envd.filesystem.Remove', (row) =>
       executor.remove(row.id, body.path as string, user),
     );
     return {};

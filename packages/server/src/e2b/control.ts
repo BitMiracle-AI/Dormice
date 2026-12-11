@@ -16,6 +16,7 @@ import type { SandboxRow } from '../db/schema';
 import { archiveEnabled, readRuntimeSettings } from '../db/settings';
 import { findTemplate, resolveImage } from '../db/templates';
 import { resolveBucketSeconds, resolveWindow } from '../history';
+import { LockQueueTimeout } from '../keyed-queue';
 import {
   destroySandbox,
   freezeSandbox,
@@ -120,6 +121,9 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
     try {
       await archiver.restoreJoin(row.id);
     } catch (error) {
+      // A full queue on the key is "busy, retry" (503, #21), not a failed
+      // restore — the restore may well be fine.
+      if (error instanceof LockQueueTimeout) throw error;
       throw apiError(
         502,
         `restoring sandbox "${row.id}" failed: ${error instanceof Error ? error.message : String(error)} — retry`,
@@ -298,68 +302,72 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
         }
       }
 
-      const row = await locks.run(name, async () => {
-        const existing = findByName(db, name);
-        if (existing && e2bView(existing, new Date()) !== 'dead') {
-          // The Dormice extension: same key, same sandbox — an acquire in
-          // E2B clothes. Stored metadata/envs stay (same principle as the
-          // native policy's "override applies at creation only"); the
-          // deadline is extended like a connect.
-          const awake = await wakeSandbox(db, executor, existing, watchers);
-          extendDeadline(awake, timeoutSeconds);
-          return touch(db, awake.id);
-        }
-        if (existing) {
-          // Protocol-dead but not yet reaped: E2B semantics say it is gone,
-          // so finish the job and build fresh under the same key.
-          await destroySandbox(
-            db,
-            executor,
-            existing.id,
-            archiver?.currentStore() ?? null,
-            watchers,
-          );
-          request.log.info(
-            { sandbox: name, id: existing.id },
-            'protocol-dead sandbox reaped by E2B create',
-          );
-        }
+      const row = await locks.run(
+        name,
+        async () => {
+          const existing = findByName(db, name);
+          if (existing && e2bView(existing, new Date()) !== 'dead') {
+            // The Dormice extension: same key, same sandbox — an acquire in
+            // E2B clothes. Stored metadata/envs stay (same principle as the
+            // native policy's "override applies at creation only"); the
+            // deadline is extended like a connect.
+            const awake = await wakeSandbox(db, executor, existing, watchers);
+            extendDeadline(awake, timeoutSeconds);
+            return touch(db, awake.id);
+          }
+          if (existing) {
+            // Protocol-dead but not yet reaped: E2B semantics say it is gone,
+            // so finish the job and build fresh under the same key.
+            await destroySandbox(
+              db,
+              executor,
+              existing.id,
+              archiver?.currentStore() ?? null,
+              watchers,
+            );
+            request.log.info(
+              { sandbox: name, id: existing.id },
+              'protocol-dead sandbox reaped by E2B create',
+            );
+          }
 
-        const id = randomUUID();
-        await executor.create(id, {
-          image: resolveImage(db, template),
-          prefillHome:
-            template !== null &&
-            config.DORMICE_HOME_PREFILL_TEMPLATES.includes(template),
-        });
-        return createSandbox(db, {
-          id,
-          name,
-          nodeId: config.DORMICE_NODE_ID,
-          policy: resolvePolicy(
-            undefined,
-            readRuntimeSettings(db).defaultPolicy,
-            archiveEnabled(db),
-          ),
-          template,
-          metadata:
-            body.metadata && Object.keys(body.metadata).length > 0
-              ? JSON.stringify(body.metadata)
-              : null,
-          e2b: {
-            envs:
-              body.envVars && Object.keys(body.envVars).length > 0
-                ? JSON.stringify(body.envVars)
+          const id = randomUUID();
+          await executor.create(id, {
+            image: resolveImage(db, template),
+            prefillHome:
+              template !== null &&
+              config.DORMICE_HOME_PREFILL_TEMPLATES.includes(template),
+          });
+          return createSandbox(db, {
+            id,
+            name,
+            nodeId: config.DORMICE_NODE_ID,
+            policy: resolvePolicy(
+              undefined,
+              readRuntimeSettings(db).defaultPolicy,
+              archiveEnabled(db),
+            ),
+            template,
+            metadata:
+              body.metadata && Object.keys(body.metadata).length > 0
+                ? JSON.stringify(body.metadata)
                 : null,
-            deadlineAt: new Date(
-              Date.now() + timeoutSeconds * 1000,
-            ).toISOString(),
-            // Faithful default: E2B kills at the deadline unless the caller
-            // opted into pause (lifecycle.onTimeout='pause' on the wire).
-            onDeadline: body.autoPause ? 'pause' : 'kill',
-          },
-        });
-      });
+            e2b: {
+              envs:
+                body.envVars && Object.keys(body.envVars).length > 0
+                  ? JSON.stringify(body.envVars)
+                  : null,
+              deadlineAt: new Date(
+                Date.now() + timeoutSeconds * 1000,
+              ).toISOString(),
+              // Faithful default: E2B kills at the deadline unless the caller
+              // opted into pause (lifecycle.onTimeout='pause' on the wire).
+              onDeadline: body.autoPause ? 'pause' : 'kill',
+            },
+          });
+        },
+        { label: 'e2b.create' },
+      );
       return reply.code(201).send(sessionView(row));
     },
   );
@@ -374,15 +382,22 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
       // then finds it active and the wake below is a no-op. Blocking is the
       // faithful behavior: E2B's connect returns a live sandbox, period.
       await joinRestore(before.row);
-      const row = await locks.run(before.row.name, async () => {
-        const fresh = findById(db, id);
-        if (!fresh || e2bView(fresh, new Date()) === 'dead') {
-          throw notFound(id);
-        }
-        const awake = await wakeSandbox(db, executor, fresh, watchers);
-        extendDeadline(awake, request.body.timeout ?? DEFAULT_TIMEOUT_SECONDS);
-        return touch(db, awake.id);
-      });
+      const row = await locks.run(
+        before.row.name,
+        async () => {
+          const fresh = findById(db, id);
+          if (!fresh || e2bView(fresh, new Date()) === 'dead') {
+            throw notFound(id);
+          }
+          const awake = await wakeSandbox(db, executor, fresh, watchers);
+          extendDeadline(
+            awake,
+            request.body.timeout ?? DEFAULT_TIMEOUT_SECONDS,
+          );
+          return touch(db, awake.id);
+        },
+        { label: 'e2b.connect' },
+      );
       // 200 = it was already running, 201 = this connect resumed it.
       return reply
         .code(before.state === 'running' ? 200 : 201)
@@ -511,21 +526,25 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
       // whose destroy below deletes the S3 object.
       await archiver?.restoreJoin(id).catch(() => {});
     }
-    await locks.run(row.name, async () => {
-      const fresh = findById(db, id);
-      if (!fresh) throw notFound(id);
-      await destroySandbox(
-        db,
-        executor,
-        fresh.id,
-        archiver?.currentStore() ?? null,
-        watchers,
-      );
-      request.log.info(
-        { sandbox: fresh.name, id: fresh.id },
-        'sandbox destroyed via E2B kill',
-      );
-    });
+    await locks.run(
+      row.name,
+      async () => {
+        const fresh = findById(db, id);
+        if (!fresh) throw notFound(id);
+        await destroySandbox(
+          db,
+          executor,
+          fresh.id,
+          archiver?.currentStore() ?? null,
+          watchers,
+        );
+        request.log.info(
+          { sandbox: fresh.name, id: fresh.id },
+          'sandbox destroyed via E2B kill',
+        );
+      },
+      { label: 'e2b.kill' },
+    );
     return reply.code(204).send();
   });
 
@@ -559,20 +578,24 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
         // The SDK reads a 409 as "already paused" and answers false.
         throw apiError(409, 'sandbox is already paused');
       }
-      await locks.run(before.row.name, async () => {
-        const fresh = findById(db, id);
-        if (!fresh) throw notFound(id);
-        let current = fresh;
-        if (current.state === 'active') {
-          current = await freezeSandbox(db, executor, current.id);
-        }
-        // keepMemory:false maps to stopped: filesystem only, cold boot on
-        // resume — physically exactly what E2B promises for it.
-        if (request.body?.memory === false && current.state === 'frozen') {
-          await stopSandbox(db, executor, current.id, watchers);
-        }
-        setPausedByUser(db, fresh.id, true);
-      });
+      await locks.run(
+        before.row.name,
+        async () => {
+          const fresh = findById(db, id);
+          if (!fresh) throw notFound(id);
+          let current = fresh;
+          if (current.state === 'active') {
+            current = await freezeSandbox(db, executor, current.id);
+          }
+          // keepMemory:false maps to stopped: filesystem only, cold boot on
+          // resume — physically exactly what E2B promises for it.
+          if (request.body?.memory === false && current.state === 'frozen') {
+            await stopSandbox(db, executor, current.id, watchers);
+          }
+          setPausedByUser(db, fresh.id, true);
+        },
+        { label: 'e2b.pause' },
+      );
       return reply.code(204).send();
     },
   );
