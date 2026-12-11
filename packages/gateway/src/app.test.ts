@@ -2,7 +2,11 @@ import { createHmac, randomUUID } from 'node:crypto';
 import http from 'node:http';
 import net, { type AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { KeyedQueue } from '@dormice/server/keyed-queue';
+import {
+  KeyedQueue,
+  type KeyedQueueLogger,
+  LOCK_BUSY_HEADER,
+} from '@dormice/server/keyed-queue';
 import {
   OPERATION_CALLER_HEADER,
   OPERATION_CALLER_HMAC_CONTEXT,
@@ -53,6 +57,12 @@ class FakeNode {
   destroyTakesMs = 0;
   /** How long the list verbs take to answer — a busy node the merged lists must not wait forever for. */
   listTakesMs = 0;
+  /**
+   * Creates (native acquire of a new name, E2B create) to refuse with a
+   * 503 first: `busy` = the daemon's own busy slot (LOCK_BUSY_HEADER),
+   * `hop` = a bare 503 as a proxy in front of the node would answer.
+   */
+  readonly refuseCreates: Array<'busy' | 'hop'> = [];
   private readonly server: http.Server;
 
   constructor(readonly id: string) {
@@ -241,6 +251,8 @@ class FakeNode {
       if (id === undefined) {
         if (req.method !== 'POST')
           return json(404, { code: 404, message: 'not found' });
+        const refusal = this.refuseCreates.shift();
+        if (refusal !== undefined) return this.refuseCreate(res, refusal, true);
         const metadata = body.metadata as { name?: string } | undefined;
         const name = metadata?.name ?? `e2b-${randomUUID()}`;
         // The daemon's create is idempotent on metadata.name.
@@ -335,6 +347,12 @@ class FakeNode {
       }
       case '/acquireSandbox': {
         if (name === undefined) return json(400, { message: 'name required' });
+        if (found === undefined) {
+          const refusal = this.refuseCreates.shift();
+          if (refusal !== undefined) {
+            return this.refuseCreate(res, refusal, false);
+          }
+        }
         const sandbox = found ?? this.create(name);
         return json(200, {
           status: 'ready',
@@ -381,6 +399,22 @@ class FakeNode {
       default:
         return json(404, { message: `route ${req.method} ${url} not found` });
     }
+  }
+
+  private refuseCreate(
+    res: http.ServerResponse,
+    kind: 'busy' | 'hop',
+    e2b: boolean,
+  ) {
+    const message =
+      kind === 'busy'
+        ? 'sandbox x is busy: e2b.create waited 60000ms for its slot — retry later'
+        : 'upstream unavailable';
+    res.writeHead(503, {
+      'content-type': 'application/json',
+      ...(kind === 'busy' ? { [LOCK_BUSY_HEADER]: '1' } : {}),
+    });
+    res.end(JSON.stringify(e2b ? { code: 503, message } : { message }));
   }
 
   private create(name: string) {
@@ -463,6 +497,8 @@ async function gateway(
     logs?: string[];
     /** How the gateway asks nodes on its own account — a test shortens its patience for the slow-node case. */
     ask?: AskVerb;
+    /** The gateway's name queue — a test that watches its lines or shortens its ceiling passes its own. */
+    locks?: KeyedQueue;
   } = {},
 ): Promise<Harness> {
   const db = openDb(':memory:');
@@ -490,7 +526,7 @@ async function gateway(
     db,
     fleet,
     finder,
-    locks: new KeyedQueue(),
+    locks: opts.locks ?? new KeyedQueue(),
     logger:
       logs === undefined
         ? false
@@ -2243,5 +2279,112 @@ describe('the request log', () => {
       }),
     ]);
     expect(logs.join('\n')).not.toContain('secret-sig');
+  });
+});
+
+describe('the gateway name queue and the busy slot (#21 r2)', () => {
+  function recordingQueue(maxWaitMs?: number) {
+    const lines: Array<{ msg?: string; obj: Record<string, unknown> }> = [];
+    const log: KeyedQueueLogger = {
+      info: (obj, msg) =>
+        lines.push({ msg, obj: obj as Record<string, unknown> }),
+      warn: (obj, msg) =>
+        lines.push({ msg, obj: obj as Record<string, unknown> }),
+    };
+    return { locks: new KeyedQueue({ log, maxWaitMs }), lines };
+  }
+
+  const e2b = (h: Harness, method: string, path: string, body?: unknown) =>
+    fetch(`${h.endpoint}/e2b/api${path}`, {
+      method,
+      headers: {
+        'x-api-key': `e2b_${TOKEN}`,
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+
+  it('all four slot takers name themselves in the lock lines', async () => {
+    const { locks, lines } = recordingQueue();
+    const h = await gateway(['a'], {}, { locks });
+    expect((await rpc(h, '/acquireSandbox', { name: 'n1' })).status).toBe(200);
+    expect((await rpc(h, '/destroySandbox', { name: 'n1' })).status).toBe(200);
+    const created = await e2b(h, 'POST', '/sandboxes', {
+      metadata: { name: 'n2' },
+    });
+    expect(created.status).toBe(201);
+    const { sandboxID } = (await created.json()) as { sandboxID: string };
+    expect((await e2b(h, 'DELETE', `/sandboxes/${sandboxID}`)).status).toBe(
+      204,
+    );
+    const labels = lines
+      .filter((l) => l.msg === 'locks.acquire')
+      .map((l) => [l.obj.key, l.obj.label]);
+    expect(labels).toEqual([
+      ['n1', 'gateway.acquireSandbox'],
+      ['n1', 'gateway.destroySandbox'],
+      ['n2', 'gateway.e2b.create'],
+      ['n2', 'gateway.e2b.kill'],
+    ]);
+    expect(labels.some(([, label]) => label === 'unlabeled')).toBe(false);
+  });
+
+  it("the gateway's own slot past its ceiling: 503 busy with the header, a timeout line, no fault line", async () => {
+    const { locks, lines } = recordingQueue(30);
+    const logs: string[] = [];
+    const h = await gateway(['a'], {}, { locks, logs });
+    let release!: () => void;
+    const held = locks.run(
+      'held',
+      () => new Promise<void>((r) => (release = r)),
+      { label: 'test.holder' },
+    );
+    const res = await rpc(h, '/acquireSandbox', { name: 'held' });
+    const created = await e2b(h, 'POST', '/sandboxes', {
+      metadata: { name: 'held' },
+    });
+    release();
+    await held;
+    expect(res.status).toBe(503);
+    expect(res.headers.get(LOCK_BUSY_HEADER)).toBe('1');
+    expect(message(res)).toContain('test.holder');
+    expect(created.status).toBe(503);
+    expect(created.headers.get(LOCK_BUSY_HEADER)).toBe('1');
+    expect(lines.filter((l) => l.msg === 'locks.timeout')).toHaveLength(2);
+    expect(logs.some((l) => l.includes('"msg":"request failed"'))).toBe(false);
+    // The node never heard of it.
+    expect((h.nodes[0] as FakeNode).creates).toBe(0);
+  });
+
+  it("a node's busy-slot 503 is the node's own no: relayed, placement uncounted, logged as busy — a hop's 503 still is not", async () => {
+    const logs: string[] = [];
+    const h = await gateway(['a'], {}, { logs });
+    const a = h.nodes[0] as FakeNode;
+    const placed = () => h.fleet.get('a')?.placedSinceCheckIn;
+
+    a.refuseCreates.push('busy');
+    const busy = await rpc(h, '/acquireSandbox', { name: 'b1' });
+    expect(busy.status).toBe(503);
+    expect(busy.headers.get(LOCK_BUSY_HEADER)).toBe('1');
+    expect(placed()).toBe(0);
+    a.refuseCreates.push('busy');
+    const busyE2b = await e2b(h, 'POST', '/sandboxes', {
+      metadata: { name: 'b2' },
+    });
+    expect(busyE2b.status).toBe(503);
+    expect(placed()).toBe(0);
+    const busyLines = logs.filter((l) => l.includes('slot for the name was busy'));
+    expect(busyLines).toHaveLength(2);
+    expect(logs.some((l) => l.includes('a hop in front of the node'))).toBe(
+      false,
+    );
+
+    // A bare 503 (no header) is still a hop's: the count stays.
+    a.refuseCreates.push('hop');
+    expect((await rpc(h, '/acquireSandbox', { name: 'b3' })).status).toBe(503);
+    expect(placed()).toBe(1);
+    expect(logs.some((l) => l.includes('a hop in front of the node'))).toBe(
+      true,
+    );
   });
 });

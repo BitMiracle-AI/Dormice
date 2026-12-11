@@ -108,4 +108,18 @@ describe('loadConfig', () => {
       }),
     ).toThrow();
   });
+
+  it('DORMICE_GATEWAY_LOCK_MAX_WAIT_MS: 60s by default, the daemon\'s; a day at most (#21 r2)', () => {
+    expect(loadConfig(TOKEN).DORMICE_GATEWAY_LOCK_MAX_WAIT_MS).toBe(60_000);
+    expect(
+      loadConfig({ ...TOKEN, DORMICE_GATEWAY_LOCK_MAX_WAIT_MS: '120000' })
+        .DORMICE_GATEWAY_LOCK_MAX_WAIT_MS,
+    ).toBe(120_000);
+    expect(() =>
+      loadConfig({ ...TOKEN, DORMICE_GATEWAY_LOCK_MAX_WAIT_MS: '0' }),
+    ).toThrow();
+    expect(() =>
+      loadConfig({ ...TOKEN, DORMICE_GATEWAY_LOCK_MAX_WAIT_MS: '86400001' }),
+    ).toThrow();
+  });
 });

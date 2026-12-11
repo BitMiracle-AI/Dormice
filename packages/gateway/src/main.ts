@@ -87,7 +87,11 @@ const finder = new Finder(
 
 // One queue for the whole gateway: the native acquire/destroy and the E2B
 // create/kill must share per-name slots or the serialization means nothing.
-const locks = new KeyedQueue();
+// Logged like the daemon's (locks.acquire/run/timeout lines, #21 r2).
+const locks = new KeyedQueue({
+  log,
+  maxWaitMs: config.DORMICE_GATEWAY_LOCK_MAX_WAIT_MS,
+});
 
 const build = readBuildInfo();
 log.info(

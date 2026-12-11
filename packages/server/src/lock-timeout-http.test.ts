@@ -7,7 +7,7 @@ import { findById } from './db/ledger';
 import { getOrCreateSigningSecret } from './db/secrets';
 import { mintEnvdToken } from './e2b/protocol';
 import { FakeExecutor } from './executor/fake';
-import { KeyedQueue } from './keyed-queue';
+import { KeyedQueue, LOCK_BUSY_HEADER } from './keyed-queue';
 import { configureNode } from './testing';
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url));
@@ -76,6 +76,8 @@ describe('LockQueueTimeout over HTTP (#21)', () => {
     await release();
 
     expect(res.statusCode).toBe(503);
+    // The marker a relay (the gateway) reads as "the node answered: busy".
+    expect(res.headers[LOCK_BUSY_HEADER]).toBe('1');
     const { message } = res.json() as { message: string };
     expect(message).toContain(name);
     expect(message).toMatch(/waited \d+ms/);
@@ -113,6 +115,7 @@ describe('LockQueueTimeout over HTTP (#21)', () => {
     await release();
 
     expect(res.statusCode).toBe(503);
+    expect(res.headers[LOCK_BUSY_HEADER]).toBe('1');
     expect(res.json()).toMatchObject({ code: 503 });
     expect((res.json() as { message: string }).message).toContain(name);
   });

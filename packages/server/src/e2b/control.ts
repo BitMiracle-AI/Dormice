@@ -16,7 +16,7 @@ import type { SandboxRow } from '../db/schema';
 import { archiveEnabled, readRuntimeSettings } from '../db/settings';
 import { findTemplate, resolveImage } from '../db/templates';
 import { resolveBucketSeconds, resolveWindow } from '../history';
-import { LockQueueTimeout } from '../keyed-queue';
+import { LOCK_BUSY_HEADER, LockQueueTimeout } from '../keyed-queue';
 import {
   destroySandbox,
   freezeSandbox,
@@ -148,7 +148,10 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
         .send({ code: error.code, message: error.message });
     }
     const status = error.statusCode ?? 500;
-    if (status >= 500) {
+    if (error instanceof LockQueueTimeout) {
+      // Busy, not broken (#21 r2) — see LOCK_BUSY_HEADER.
+      reply.header(LOCK_BUSY_HEADER, '1');
+    } else if (status >= 500) {
       request.log.error(error, 'e2b control request failed');
     }
     // openapi shape: the body's code mirrors the numeric status.

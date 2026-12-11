@@ -1,4 +1,5 @@
 import type http from 'node:http';
+import { LOCK_BUSY_HEADER } from '@dormice/server/keyed-queue';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { operationCaller } from '../auth';
@@ -106,8 +107,19 @@ export interface CreateOptions {
  * no answer at all, leaves the count as it is and the question to the
  * next lookup — the node that may have built it answers from inside the
  * name's slot.
+ *
+ * Except the node's own busy slot (#21 r2): a 503 carrying
+ * LOCK_BUSY_HEADER is the daemon saying its queue for the name gave up
+ * before the create ran — the node answered, and built nothing. That is
+ * the node's own no (uncounted, as a 4xx), and logged as busy, not as a
+ * hop's failure.
  */
 const HOP_STATUSES = new Set([502, 503, 504]);
+
+/** The daemon's own "slot busy, nothing done" — see LOCK_BUSY_HEADER. */
+function nodeSlotBusy(answer: CapturedResponse): boolean {
+  return answer.status === 503 && answer.headers[LOCK_BUSY_HEADER] !== undefined;
+}
 export async function forwardCreate(
   cache: NameCache,
   request: FastifyRequest,
@@ -132,6 +144,15 @@ export async function forwardCreate(
         'create answered 2xx without a readable sandbox id; the next lookup finds it on the node',
       );
     }
+  } else if (nodeSlotBusy(answer)) {
+    // The node's slot for the name was busy: it answered, nothing was built.
+    if (placed) {
+      target.placedSinceCheckIn = Math.max(0, target.placedSinceCheckIn - 1);
+    }
+    request.log.warn(
+      { node: target.id, name, status: answer.status },
+      "the node's slot for the name was busy; nothing built, nothing cached, the placement is uncounted",
+    );
   } else if (!HOP_STATUSES.has(answer.status)) {
     // The node itself answered no: nothing was built there.
     if (placed) {

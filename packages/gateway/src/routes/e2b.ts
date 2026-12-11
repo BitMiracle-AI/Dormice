@@ -1,4 +1,8 @@
-import type { KeyedQueue } from '@dormice/server/keyed-queue';
+import {
+  type KeyedQueue,
+  LOCK_BUSY_HEADER,
+  LockQueueTimeout,
+} from '@dormice/server/keyed-queue';
 import { sandboxNameSchema } from '@dormice/shared';
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -67,7 +71,11 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bRoutesOptions> = async (
   );
   app.setErrorHandler((error: FastifyError, request, reply) => {
     const status = error.statusCode ?? 500;
-    if (status >= 500) request.log.error(error, 'request failed');
+    if (error instanceof LockQueueTimeout) {
+      // The name's slot here was busy (#21 r2): no fault, no stack — the
+      // queue's locks.timeout line names the holder.
+      reply.header(LOCK_BUSY_HEADER, '1');
+    } else if (status >= 500) request.log.error(error, 'request failed');
     reply.code(status).send({ code: status, message: error.message });
   });
   app.setNotFoundHandler((request, reply) => {
@@ -183,7 +191,7 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bRoutesOptions> = async (
         const target = placeOrRefuse(reply);
         if (target === null) return reply;
         return create(request, reply, target, name, body, true);
-      });
+      }, { label: 'gateway.e2b.create' });
     }
     const target = placeOrRefuse(reply);
     if (target === null) return reply;
@@ -295,6 +303,7 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bRoutesOptions> = async (
           );
           if (answer !== null) replay(reply.raw, answer);
         }),
+        { label: 'gateway.e2b.kill' },
       );
     }
     return forwarded(request, reply, ' — retry', async () => {

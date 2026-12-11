@@ -180,10 +180,14 @@ export const nativeRoutes: FastifyPluginAsyncZod<NativeRoutesOptions> = async (
         // sandbox (routes/sandboxes.ts locks.run), and a relay in front of
         // it has nothing to add to their order.
         if (verb === 'acquireSandbox') {
-          return locks.run(name, () => acquire(request, reply, name, body));
+          return locks.run(name, () => acquire(request, reply, name, body), {
+            label: 'gateway.acquireSandbox',
+          });
         }
         if (verb === 'destroySandbox') {
-          return locks.run(name, () => destroy(request, reply, name, body));
+          return locks.run(name, () => destroy(request, reply, name, body), {
+            label: 'gateway.destroySandbox',
+          });
         }
         return forwardNamed(request, reply, name, body);
       },

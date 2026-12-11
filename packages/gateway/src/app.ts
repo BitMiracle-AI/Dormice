@@ -1,7 +1,11 @@
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { KeyedQueue } from '@dormice/server/keyed-queue';
+import {
+  type KeyedQueue,
+  LOCK_BUSY_HEADER,
+  LockQueueTimeout,
+} from '@dormice/server/keyed-queue';
 import { Updater } from '@dormice/server/updater';
 import { sandboxDomainsInForce } from '@dormice/shared';
 import fastifyCookie from '@fastify/cookie';
@@ -215,7 +219,11 @@ export function buildGatewayApp({
   // forwarded as they came, in whichever dialect that face speaks.
   app.setErrorHandler((error: FastifyError, request, reply) => {
     const status = error.statusCode ?? 500;
-    if (status >= 500) {
+    if (error instanceof LockQueueTimeout) {
+      // The name's slot here was busy (#21 r2): no fault, no stack — the
+      // queue's locks.timeout line names the holder.
+      reply.header(LOCK_BUSY_HEADER, '1');
+    } else if (status >= 500) {
       request.log.error(error, 'request failed');
     }
     reply.code(status).send({ message: error.message });

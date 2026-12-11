@@ -13,6 +13,15 @@ export const LOCK_WAIT_WARN_MS = 1000;
 export const LOCK_MAX_WAIT_MS = 60_000;
 
 /**
+ * Set on every HTTP answer a LockQueueTimeout produced (#21 r2): the
+ * daemon's — and the gateway's own — "this name's slot is busy, nothing
+ * was done, retry". A relay in front reads it to tell a node's busy slot
+ * (the node answered; it built nothing) from a 503 some hop invented
+ * (the node may never have heard the request).
+ */
+export const LOCK_BUSY_HEADER = 'x-dormice-lock-busy';
+
+/**
  * A queued task gave up waiting for its key (#21): the slot stayed held
  * past maxWaitMs, and the task never ran. Carries statusCode 503 so every
  * error handler that reads `statusCode` answers "busy, retry" without a
