@@ -49,12 +49,38 @@ describe('the gateway metrics module', () => {
     metrics.observe('/healthz', 'GET', 200, 2);
     metrics.observe('/destroySandbox', 'POST', 200, 3);
     const text = metrics.render();
-    expect(text).toContain(
-      'gateway_http_requests_total{route="/healthz",method="GET",status="200"} 2',
+    expect(text.split('\n')).toContain(
+      'dormice_gateway_http_requests_total{route="/healthz",method="GET",status="200"} 2',
     );
-    expect(text).toContain(
-      'gateway_http_requests_total{route="/destroySandbox",method="POST",status="200"} 1',
+    expect(text.split('\n')).toContain(
+      'dormice_gateway_http_requests_total{route="/destroySandbox",method="POST",status="200"} 1',
     );
+  });
+
+  it('names every family under the dormice_gateway_ prefix the issue 17 queries use', () => {
+    const metrics = fresh();
+    metrics.observe('/healthz', 'GET', 200, 1);
+    const names = metrics
+      .render()
+      .split('\n')
+      .filter((line) => line.startsWith('# TYPE '))
+      .map((line) => line.split(' ')[2]);
+    expect(names).toEqual([
+      'dormice_gateway_http_requests_total',
+      'dormice_gateway_http_request_duration_ms',
+      'dormice_gateway_process_memory_bytes',
+      'dormice_gateway_process_eventloop_lag_ms',
+    ]);
+  });
+
+  it('matches a sample line whole: a count of 10 is not a count of 1', () => {
+    const metrics = fresh();
+    for (let i = 0; i < 10; i += 1) metrics.observe('/healthz', 'GET', 200, 1);
+    const lines = metrics.render().split('\n');
+    const line = 'dormice_gateway_http_requests_total{route="/healthz",method="GET",status="200"}';
+    expect(lines).toContain(`${line} 10`);
+    // A bare substring check would have passed on the 10 line.
+    expect(lines).not.toContain(`${line} 1`);
   });
 
   it('buckets durations cumulatively, with the +Inf line the parser requires', () => {
@@ -64,20 +90,20 @@ describe('the gateway metrics module', () => {
     metrics.observe('/findSandbox', 'GET', 200, 10);
     metrics.observe('/findSandbox', 'GET', 200, 25);
     const text = metrics.render();
-    expect(text).toContain(
-      'gateway_http_request_duration_ms_bucket{route="/findSandbox",method="GET",status="200",le="10"} 1',
+    expect(text.split('\n')).toContain(
+      'dormice_gateway_http_request_duration_ms_bucket{route="/findSandbox",method="GET",status="200",le="10"} 1',
     );
-    expect(text).toContain(
-      'gateway_http_request_duration_ms_bucket{route="/findSandbox",method="GET",status="200",le="25"} 2',
+    expect(text.split('\n')).toContain(
+      'dormice_gateway_http_request_duration_ms_bucket{route="/findSandbox",method="GET",status="200",le="25"} 2',
     );
-    expect(text).toContain(
-      'gateway_http_request_duration_ms_bucket{route="/findSandbox",method="GET",status="200",le="+Inf"} 2',
+    expect(text.split('\n')).toContain(
+      'dormice_gateway_http_request_duration_ms_bucket{route="/findSandbox",method="GET",status="200",le="+Inf"} 2',
     );
-    expect(text).toContain(
-      'gateway_http_request_duration_ms_sum{route="/findSandbox",method="GET",status="200"} 35',
+    expect(text.split('\n')).toContain(
+      'dormice_gateway_http_request_duration_ms_sum{route="/findSandbox",method="GET",status="200"} 35',
     );
-    expect(text).toContain(
-      'gateway_http_request_duration_ms_count{route="/findSandbox",method="GET",status="200"} 2',
+    expect(text.split('\n')).toContain(
+      'dormice_gateway_http_request_duration_ms_count{route="/findSandbox",method="GET",status="200"} 2',
     );
   });
 
@@ -85,8 +111,8 @@ describe('the gateway metrics module', () => {
     const metrics = fresh();
     metrics.observe('/healthz', 'GET', 200, 0.5);
     const text = metrics.render();
-    expect(text).toMatch(/^# HELP gateway_process_memory_bytes /m);
-    expect(text).toMatch(/^gateway_process_memory_bytes\{kind="rss"\} \d+$/m);
+    expect(text).toMatch(/^# HELP dormice_gateway_process_memory_bytes /m);
+    expect(text).toMatch(/^dormice_gateway_process_memory_bytes\{kind="rss"\} \d+$/m);
     expect(expositionViolations(text)).toEqual([]);
   });
 

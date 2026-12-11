@@ -115,14 +115,14 @@ export function createGatewayMetrics(): GatewayMetrics {
 
       family(
         out,
-        'gateway_http_requests_total',
+        'dormice_gateway_http_requests_total',
         'HTTP requests answered by this gateway, by matched route template (unmatched when none matched — a 404), method and response status. Source: the onResponse hook.',
         'counter',
       );
       for (const one of series.values()) {
         sample(
           out,
-          'gateway_http_requests_total',
+          'dormice_gateway_http_requests_total',
           [
             ['route', one.route],
             ['method', one.method],
@@ -134,8 +134,8 @@ export function createGatewayMetrics(): GatewayMetrics {
 
       family(
         out,
-        'gateway_http_request_duration_ms',
-        'How long this gateway took to answer, milliseconds, request arrival to response sent — the whole of what the caller waited, forwarding time included. Same labels as gateway_http_requests_total. Source: reply.elapsedTime.',
+        'dormice_gateway_http_request_duration_ms',
+        'How long this gateway took to answer, milliseconds, request arrival to response sent — the whole of what the caller waited, forwarding time included. Same labels as dormice_gateway_http_requests_total. Source: reply.elapsedTime.',
         'histogram',
       );
       for (const one of series.values()) {
@@ -149,53 +149,53 @@ export function createGatewayMetrics(): GatewayMetrics {
           cumulative += one.durations[index] ?? 0;
           sample(
             out,
-            'gateway_http_request_duration_ms_bucket',
+            'dormice_gateway_http_request_duration_ms_bucket',
             [...labels, ['le', String(bound)]],
             cumulative,
           );
         });
         sample(
           out,
-          'gateway_http_request_duration_ms_bucket',
+          'dormice_gateway_http_request_duration_ms_bucket',
           [...labels, ['le', '+Inf']],
           one.requests,
         );
-        sample(out, 'gateway_http_request_duration_ms_sum', labels, one.durationSumMs);
-        sample(out, 'gateway_http_request_duration_ms_count', labels, one.requests);
+        sample(out, 'dormice_gateway_http_request_duration_ms_sum', labels, one.durationSumMs);
+        sample(out, 'dormice_gateway_http_request_duration_ms_count', labels, one.requests);
       }
 
       family(
         out,
-        'gateway_process_memory_bytes',
+        'dormice_gateway_process_memory_bytes',
         'The gateway process\'s own memory, kind=rss | heapUsed | external, read at scrape time. Source: process.memoryUsage.',
         'gauge',
       );
       const memory = process.memoryUsage();
-      sample(out, 'gateway_process_memory_bytes', [['kind', 'rss']], memory.rss);
-      sample(out, 'gateway_process_memory_bytes', [['kind', 'heapUsed']], memory.heapUsed);
-      sample(out, 'gateway_process_memory_bytes', [['kind', 'external']], memory.external);
+      sample(out, 'dormice_gateway_process_memory_bytes', [['kind', 'rss']], memory.rss);
+      sample(out, 'dormice_gateway_process_memory_bytes', [['kind', 'heapUsed']], memory.heapUsed);
+      sample(out, 'dormice_gateway_process_memory_bytes', [['kind', 'external']], memory.external);
 
       family(
         out,
-        'gateway_process_eventloop_lag_ms',
+        'dormice_gateway_process_eventloop_lag_ms',
         'How far behind the event loop runs, milliseconds, cumulative since boot: quantile=mean | p99 | max. A spike that outlives a slow node means this process, not the fleet, is the bottleneck. Source: perf_hooks.monitorEventLoopDelay.',
         'gauge',
       );
       sample(
         out,
-        'gateway_process_eventloop_lag_ms',
+        'dormice_gateway_process_eventloop_lag_ms',
         [['quantile', 'mean']],
         nsToMs(loopDelay.mean),
       );
       sample(
         out,
-        'gateway_process_eventloop_lag_ms',
+        'dormice_gateway_process_eventloop_lag_ms',
         [['quantile', 'p99']],
         nsToMs(loopDelay.percentile(99)),
       );
       sample(
         out,
-        'gateway_process_eventloop_lag_ms',
+        'dormice_gateway_process_eventloop_lag_ms',
         [['quantile', 'max']],
         nsToMs(loopDelay.max),
       );
