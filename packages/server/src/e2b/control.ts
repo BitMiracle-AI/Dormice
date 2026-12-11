@@ -521,16 +521,26 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
     const { row } = findLive(id);
     if (row.state === 'restoring') {
       // A mid-restore teardown would race the task over the half-built
-      // disk; join it first. The outcome is irrelevant — we are deleting
-      // either way, and a failed restore parks the row back on archived,
-      // whose destroy below deletes the S3 object.
-      await archiver?.restoreJoin(id).catch(() => {});
+      // disk; join it first. The restore's own outcome is irrelevant — we
+      // are deleting either way, and a failed restore parks the row back
+      // on archived, whose destroy below deletes the S3 object. A join
+      // that gave up on the slot (#21 r2) is NOT an outcome: the task may
+      // still be committing or rolling back, and deleting the row under
+      // it orphans the S3 object — busy, retry (503).
+      await archiver?.restoreJoin(id).catch((error: unknown) => {
+        if (error instanceof LockQueueTimeout) throw error;
+      });
     }
     await locks.run(
       row.name,
       async () => {
         const fresh = findById(db, id);
         if (!fresh) throw notFound(id);
+        if (fresh.state === 'restoring') {
+          // Still (or again) the restore task's: its commit or rollback
+          // owns the row and the S3 object. Same dent as native destroy.
+          throw apiError(409, 'sandbox is restoring; retry when it finishes');
+        }
         await destroySandbox(
           db,
           executor,
