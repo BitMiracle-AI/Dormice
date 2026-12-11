@@ -44,6 +44,7 @@ RUN set -eux; \
     ACP_BIN="$(readlink -f "$D/dist/index.js")"; \
     case "$ACP_BIN" in /*) ;; *) exit 1 ;; esac; \
     test -f "$ACP_BIN"; \
+    test -x "$ACP_BIN"; \
     node -e 'const head = require("fs").readFileSync(process.argv[1], "utf8").slice(0, 80).split("\n")[0]; if (!/^#!.*\bnode\b/.test(head)) process.exitCode = 1;' "$ACP_BIN"; \
     PLAT="$(node -p 'process.platform+"-"+process.arch')"; \
     ACP_CLAUDE=''; \
