@@ -49,12 +49,17 @@ RUN set -eux; \
     ACP_CLAUDE=''; \
     for root in "$D/node_modules" "$G"; do \
       for n in "claude-agent-sdk-$PLAT" "claude-agent-sdk-$PLAT-musl"; do \
-        if [ -z "$ACP_CLAUDE" ] && [ -f "$root/@anthropic-ai/$n/claude" ]; then ACP_CLAUDE="$root/@anthropic-ai/$n/claude"; fi; \
+        candidate="$root/@anthropic-ai/$n/claude"; \
+        if [ -e "$candidate" ]; then \
+          ACP_CLAUDE="$candidate"; \
+          break 2; \
+        fi; \
       done; \
     done; \
     test -n "$ACP_CLAUDE"; \
-    test -x "$ACP_CLAUDE"; \
-    find "$G" -path '*claude-agent-sdk-*/claude' -type f -perm -u+x | grep -Fxq "$ACP_CLAUDE"; \
+    CLAUDE_REALPATH="$(readlink -f "$ACP_CLAUDE")"; \
+    test -f "$CLAUDE_REALPATH"; \
+    test -x "$CLAUDE_REALPATH"; \
     mkdir -p /home/user/.oma/image-agent; \
     printf '%s\n' "$ACP_SPEC" "$ACP_BIN" "$ACP_CLAUDE" > /home/user/.oma/image-agent/claude-acp; \
     chown -R user: /home/user/.oma; \
