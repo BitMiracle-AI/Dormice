@@ -117,8 +117,14 @@ describe('LockQueueTimeout over HTTP (#21)', () => {
     expect((res.json() as { message: string }).message).toContain(name);
   });
 
-  it('envd: 503 with the Connect code unavailable', async () => {
-    const t = testApp();
+  /**
+   * #21 r2: the envd faces answer the busy slot in the one dialect the
+   * official SDK (e2b 2.31.0) reads as "retry later": Connect
+   * `resource_exhausted` / HTTP 429 -> RateLimitError. `unavailable` (the
+   * r1 answer) is what the SDK reads as a dead sandbox — TimeoutError on a
+   * unary RPC, SandboxNotFoundError on a stream's first frame.
+   */
+  async function envdSandbox(t: ReturnType<typeof testApp>) {
     const created = await t.app.inject({
       method: 'POST',
       url: '/e2b/api/sandboxes',
@@ -128,24 +134,88 @@ describe('LockQueueTimeout over HTTP (#21)', () => {
     const { sandboxID } = created.json() as { sandboxID: string };
     const name = findById(t.db, sandboxID)?.name;
     if (name === undefined) throw new Error('no sandbox row');
+    const headers = {
+      'e2b-sandbox-id': sandboxID,
+      'x-access-token': mintEnvdToken(getOrCreateSigningSecret(t.db), sandboxID),
+    };
+    return { sandboxID, name, headers };
+  }
 
+  /** Decodes a Connect streaming body into its JSON frames. */
+  function frames(body: Buffer): Array<{ flags: number; json: unknown }> {
+    const out: Array<{ flags: number; json: unknown }> = [];
+    let at = 0;
+    while (at + 5 <= body.length) {
+      const flags = body.readUInt8(at);
+      const len = body.readUInt32BE(at + 1);
+      out.push({
+        flags,
+        json: JSON.parse(body.subarray(at + 5, at + 5 + len).toString('utf8')),
+      });
+      at += 5 + len;
+    }
+    return out;
+  }
+
+  it('envd unary: 429 resource_exhausted, never the SDK-fatal unavailable', async () => {
+    const t = testApp();
+    const { name, headers } = await envdSandbox(t);
     const release = hold(t.locks, name);
     const res = await t.app.inject({
       method: 'POST',
       url: '/e2b/envd/filesystem.Filesystem/Stat',
-      headers: {
-        'e2b-sandbox-id': sandboxID,
-        'x-access-token': mintEnvdToken(
-          getOrCreateSigningSecret(t.db),
-          sandboxID,
-        ),
-      },
+      headers,
       payload: { path: '/home/user' },
     });
     await release();
 
-    expect(res.statusCode).toBe(503);
-    expect(res.json()).toMatchObject({ code: 'unavailable' });
+    expect(res.statusCode).toBe(429);
+    expect(res.json()).toMatchObject({ code: 'resource_exhausted' });
+    expect((res.json() as { message: string }).message).toContain(name);
+    expect((res.json() as { message: string }).message).toContain('busy');
+  });
+
+  it('envd stream: the end frame carries resource_exhausted, not unavailable', async () => {
+    const t = testApp();
+    const { name, headers } = await envdSandbox(t);
+    const message = Buffer.from(
+      JSON.stringify({
+        process: { cmd: '/bin/bash', args: ['-l', '-c', 'true'], envs: {} },
+      }),
+    );
+    const head = Buffer.alloc(5);
+    head.writeUInt32BE(message.length, 1);
+    const release = hold(t.locks, name);
+    const res = await t.app.inject({
+      method: 'POST',
+      url: '/e2b/envd/process.Process/Start',
+      headers: { ...headers, 'content-type': 'application/connect+json' },
+      payload: Buffer.concat([head, message]),
+    });
+    await release();
+
+    // Streams answer 200 + an end-stream frame (the Connect stream dialect).
+    expect(res.statusCode).toBe(200);
+    const all = frames(res.rawPayload);
+    expect(all).toHaveLength(1);
+    expect(all[0]?.flags).toBe(0x02);
+    const end = all[0]?.json as { error: { code: string; message: string } };
+    expect(end.error.code).toBe('resource_exhausted');
+    expect(end.error.message).toContain(name);
+  });
+
+  it('envd /files: HTTP 429 — the SDK files face reads it as RateLimitError too', async () => {
+    const t = testApp();
+    const { name, headers } = await envdSandbox(t);
+    const release = hold(t.locks, name);
+    const res = await t.app.inject({
+      method: 'GET',
+      url: '/e2b/envd/files?path=x.txt',
+      headers,
+    });
+    await release();
+
+    expect(res.statusCode).toBe(429);
     expect((res.json() as { message: string }).message).toContain(name);
   });
 });

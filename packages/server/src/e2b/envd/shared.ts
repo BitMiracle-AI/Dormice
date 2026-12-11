@@ -212,10 +212,22 @@ export interface EnvdContext extends E2bDeps {
   ): Promise<SandboxRow | undefined>;
 }
 
-/** LockQueueTimeout -> this surface's busy error; anything else as is. */
-function busyError(error: unknown): unknown {
+/**
+ * LockQueueTimeout -> this surface's busy error; anything else as is.
+ *
+ * The Connect code is `resource_exhausted` (HTTP 429), not `unavailable`
+ * (#21 r2): the official SDK (e2b 2.31.0) triages `unavailable` into its
+ * "sandbox is gone" errors — DEFAULT_ERROR_MAP maps Code.Unavailable to
+ * formatSandboxTimeoutError (TimeoutError), and handleProcessStartEvent /
+ * handleWatchDirStartEvent turn an Unavailable first frame into
+ * SandboxNotFoundError. Code.ResourceExhausted is the one code it maps to
+ * RateLimitError ("please try again later"), on unary RPCs, stream end
+ * frames and the /files HTTP face (status 429) alike — the only retryable
+ * class the SDK has, and what a busy slot means.
+ */
+export function busyError(error: unknown): unknown {
   return error instanceof LockQueueTimeout
-    ? new E2bError(503, 'unavailable', error.message)
+    ? connectError('resource_exhausted', error.message)
     : error;
 }
 
@@ -224,8 +236,9 @@ export function createEnvdContext(deps: E2bDeps): EnvdContext {
 
   /**
    * The key slot in this surface's dialect: a queue wait past the ceiling
-   * (#21) is the Connect `unavailable` at 503 — busy, retry — not the 502
-   * this surface reserves for a sandbox that is gone or paused.
+   * (#21) is the Connect `resource_exhausted` at 429 — busy, retry (see
+   * busyError) — not the 502 `unavailable` this surface reserves for a
+   * sandbox that is gone or paused.
    */
   async function slot<T>(
     key: string,
