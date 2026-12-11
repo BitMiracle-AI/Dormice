@@ -12,8 +12,19 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
  * observe() and the /metrics route serves render().
  */
 
-/** Cumulative duration buckets, milliseconds — coarse enough to stay cheap, fine enough to find a 51s acquire. */
-const DURATION_BUCKETS_MS = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000];
+/**
+ * Cumulative duration buckets, milliseconds — coarse enough to stay cheap,
+ * fine enough to find a 51s acquire. The tail past 10s is what issue 17
+ * exists for: the 72s case's acquire spent 51.3s in prepare, and with 10s
+ * as the widest finite bound every such request fell into +Inf alone, so
+ * histogram_quantile pinned p95 at 10s whatever the real wait. 15/30/60/120s
+ * give the slow-acquire band finite edges (51.3s → le=60000, 72s →
+ * le=120000); beyond 2 minutes +Inf is honest.
+ */
+const DURATION_BUCKETS_MS = [
+  5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 15000, 30000, 60000,
+  120000,
+];
 
 /** One label combination's counts: the counter value and the histogram behind it. */
 interface Series {

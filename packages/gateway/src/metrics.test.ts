@@ -107,6 +107,46 @@ describe('the gateway metrics module', () => {
     );
   });
 
+  it('gives the 51.3s and 72s acquires of issue 17 finite buckets, so p95 is computable', () => {
+    const metrics = fresh();
+    const route = '/acquireSandbox';
+    // 18 fast answers and the two slow ones from the issue: p95 sits among
+    // the slow ones. With 10s as the widest finite bucket both landed in
+    // +Inf and histogram_quantile could only answer 10s.
+    for (let i = 0; i < 18; i += 1) metrics.observe(route, 'POST', 200, 40);
+    metrics.observe(route, 'POST', 200, 51_300);
+    metrics.observe(route, 'POST', 200, 72_000);
+    const lines = metrics.render().split('\n');
+    const bucket = (le: string) =>
+      `dormice_gateway_http_request_duration_ms_bucket{route="${route}",method="POST",status="200",le="${le}"}`;
+    expect(lines).toContain(`${bucket('30000')} 18`);
+    expect(lines).toContain(`${bucket('60000')} 19`);
+    expect(lines).toContain(`${bucket('120000')} 20`);
+    expect(lines).toContain(`${bucket('+Inf')} 20`);
+
+    // histogram_quantile(0.95, …) as Prometheus computes it: linear
+    // interpolation inside the first bucket whose cumulative count reaches
+    // the rank. The rank must land in a finite bucket, not +Inf.
+    const cumulative = lines
+      .filter((line) => line.startsWith(bucket('').slice(0, -3)))
+      .map((line) => {
+        const le = /le="([^"]+)"/.exec(line)?.[1] ?? '';
+        return { le: Number(le), count: Number(line.split(' ').at(-1)) };
+      });
+    const total = cumulative.at(-1)?.count ?? 0;
+    const rank = 0.95 * total;
+    const index = cumulative.findIndex((b) => b.count >= rank);
+    const hit = cumulative[index];
+    const below = cumulative[index - 1];
+    expect(hit && Number.isFinite(hit.le)).toBe(true);
+    if (!hit || !below) throw new Error('no bucket reached the rank');
+    const p95 =
+      below.le +
+      ((hit.le - below.le) * (rank - below.count)) / (hit.count - below.count);
+    expect(p95).toBeGreaterThan(51_300);
+    expect(p95).toBeLessThanOrEqual(120_000);
+  });
+
   it('renders process gauges and an exposition a scrape parser accepts', () => {
     const metrics = fresh();
     metrics.observe('/healthz', 'GET', 200, 0.5);
