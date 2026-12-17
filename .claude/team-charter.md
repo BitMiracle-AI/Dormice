@@ -5,7 +5,7 @@
 
 ## 1. 项目与仓库
 
-- 仓库：gitlab.fanmikeji.cn/wuzhiguo/Dormice（本机检出 ~/projects/Dormice；`origin`=GitLab，`github`=上游只读参照）
+- 仓库：gitlab.fanmikeji.cn/keke/Dormice（本机检出 ~/projects/Dormice；`origin`=GitLab，`github`=上游只读参照；12-17 接管轮勘误：group 已迁 keke，章程旧值 wuzhiguo/Dormice 与 origin 不符）
 - 基准分支：**main**（worktree 一律从 origin/main 切）
 - 仓库说明书：[AGENTS.md](../AGENTS.md)（开工必读）
 - 机械验收门槛：`pnpm -r typecheck && pnpm -r build && pnpm -r test` 失败 0——这是本仓库的完成定义
