@@ -59,6 +59,7 @@ export function registerFilesystemRoutes(
       sandboxIdOf(request),
       'envd.filesystem.Stat',
       (row) => executor.statEntry(row.id, body.path as string, user),
+      { paths: [resolveSandboxPath(body.path)] },
     );
     return { entry: entryInfoJson(entry) };
   });
@@ -75,6 +76,7 @@ export function registerFilesystemRoutes(
       sandboxIdOf(request),
       'envd.filesystem.ListDir',
       (row) => executor.listDir(row.id, body.path as string, depth, user),
+      { paths: [resolveSandboxPath(body.path)] },
     );
     return { entries: entries.map(entryInfoJson) };
   });
@@ -101,6 +103,7 @@ export function registerFilesystemRoutes(
         }
         return executor.statEntry(row.id, body.path as string, user);
       },
+      { paths: [resolveSandboxPath(body.path)] },
     );
     return { entry: entryInfoJson(entry) };
   });
@@ -121,6 +124,12 @@ export function registerFilesystemRoutes(
           body.destination as string,
           user,
         ),
+      {
+        paths: [
+          resolveSandboxPath(body.source),
+          resolveSandboxPath(body.destination),
+        ],
+      },
     );
     return { entry: entryInfoJson(entry) };
   });
@@ -129,8 +138,11 @@ export function registerFilesystemRoutes(
     const body = request.body as { path?: string };
     if (!body.path) throw connectError('invalid_argument', 'missing path');
     const user = vetUsername(usernameOf(request));
-    await ctx.inSlot(sandboxIdOf(request), 'envd.filesystem.Remove', (row) =>
-      executor.remove(row.id, body.path as string, user),
+    await ctx.inSlot(
+      sandboxIdOf(request),
+      'envd.filesystem.Remove',
+      (row) => executor.remove(row.id, body.path as string, user),
+      { paths: [resolveSandboxPath(body.path)] },
     );
     return {};
   });

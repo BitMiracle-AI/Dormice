@@ -16,7 +16,8 @@ import type { WatcherTable } from './e2b/watcher-table';
 import { startExecHeartbeat } from './exec-heartbeat';
 import type { Executor } from './executor/executor';
 import { type KeyedQueue, LockQueueTimeout } from './keyed-queue';
-import { wakeSandbox } from './lifecycle';
+import { probeAwake, wakeSandbox } from './lifecycle';
+import { runInUse } from './sandbox-use';
 
 /**
  * The sandbox port proxy: the server half of E2B's getHost(). A request
@@ -95,14 +96,26 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
     const parsed = parseSandboxHost(req.headers.host, domains());
     if (!parsed) throw new ProxyRefusal('not sandbox traffic');
     const before = liveRow(parsed.sandboxId);
-    const row = await locks.run(
+    // Shared with the sandbox's other I/O while it is already awake — a
+    // dial touches no file path, so a long writeFiles no longer holds it
+    // (#20) — and exclusive for a real wake.
+    const row = await runInUse(
+      locks,
       before.name,
-      async () => {
-        const fresh = liveRow(parsed.sandboxId);
-        const awake = await wakeSandbox(db, executor, fresh, watchers);
-        return touch(db, awake.id);
-      },
       { label: 'proxy.resolveTarget' },
+      {
+        probe: async () => {
+          const fresh = liveRow(parsed.sandboxId);
+          const awake = await probeAwake(executor, fresh, watchers);
+          return awake && touch(db, awake.id);
+        },
+        wake: async () => {
+          const fresh = liveRow(parsed.sandboxId);
+          const awake = await wakeSandbox(db, executor, fresh, watchers);
+          return touch(db, awake.id);
+        },
+      },
+      async (awake) => awake,
     );
     const target = await executor.resolvePortTarget(row.id, parsed.port);
     return { row, port: parsed.port, target };
