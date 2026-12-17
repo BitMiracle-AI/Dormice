@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { describeExecutorContract } from './contract';
+import { AliasedPathError, withAliasGuard } from './executor';
 import { FAKE_BASE_IMAGE, FakeExecutor } from './fake';
 
 describeExecutorContract('FakeExecutor', () => {
@@ -50,5 +51,46 @@ describe('FakeExecutor test hooks', () => {
     expect(await executor.ensureImage('tpl:1')).toBe('pulled');
     expect(await executor.ensureImage('tpl:1')).toBe('present');
     expect(executor.pulled).toEqual(['tpl:1']);
+  });
+});
+
+describe('FakeExecutor symlinks and the alias guard (#20 r2)', () => {
+  it('a path through a link reaches the target; under the guard every path verb refuses it untouched', async () => {
+    const executor = new FakeExecutor();
+    await executor.create('s');
+    executor.symlink('s', '/home/user/dl', '/home/user/real');
+    await executor.writeFiles('s', [
+      { path: 'dl/f.txt', content: Buffer.from('through') },
+    ]);
+    expect(
+      (await executor.readFile('s', '/home/user/real/f.txt')).toString(),
+    ).toBe('through');
+
+    const refusals: Array<() => Promise<unknown>> = [
+      () =>
+        executor.writeFiles('s', [
+          { path: 'ok.txt', content: Buffer.from('x') },
+          { path: 'dl/g.txt', content: Buffer.from('y') },
+        ]),
+      () => executor.readFile('s', 'dl/f.txt'),
+      () => executor.statEntry('s', 'dl/f.txt'),
+      () => executor.listDir('s', 'dl', 1),
+      () => executor.makeDir('s', 'dl/sub'),
+      () => executor.move('s', 'real/f.txt', 'dl/h.txt'),
+      () => executor.remove('s', 'dl/f.txt'),
+    ];
+    for (const verb of refusals) {
+      await expect(withAliasGuard(verb)).rejects.toBeInstanceOf(
+        AliasedPathError,
+      );
+    }
+    // Refused before anything landed: not even the canonical file ahead.
+    await expect(executor.statEntry('s', 'ok.txt')).rejects.toThrow(
+      'no such file',
+    );
+    // Canonical paths pass the guard as usual.
+    await expect(
+      withAliasGuard(() => executor.readFile('s', 'real/f.txt')),
+    ).resolves.toEqual(Buffer.from('through'));
   });
 });

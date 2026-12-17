@@ -57,6 +57,9 @@ class GatedExecutor extends FakeExecutor {
     sandboxId: string,
     files: FileToWrite[],
   ): Promise<void> {
+    // The alias guard refuses before anything is touched, as the real
+    // script's pre-pass does: a refused attempt leaves no event.
+    for (const file of files) this.pathOf(sandboxId, file.path);
     const tag = files.map((f) => f.content.toString()).join(',');
     this.events.push(`write:start:${tag}`);
     this.writeEntered.open();
@@ -66,6 +69,7 @@ class GatedExecutor extends FakeExecutor {
   }
 
   override async readFile(sandboxId: string, path: string): Promise<Buffer> {
+    this.pathOf(sandboxId, path);
     this.events.push('read');
     return super.readFile(sandboxId, path);
   }
@@ -455,6 +459,99 @@ describe('lock granularity over HTTP (#20)', () => {
     const read = await post(t, '/readFile', { name, path: 'same.txt' });
     expect(Buffer.from(read.json().contentBase64, 'base64').toString()).toBe(
       'second',
+    );
+  });
+
+  it('symlink alias: a write through a link waits for the in-flight write to its target (#20 r2)', async () => {
+    // The review's alias attack: two different path strings, one file.
+    // Keyed on strings alone, the two shared holds never collide and the
+    // two writes interleave on the target. The guard refuses the link
+    // under the shared slot; the write redoes under the exclusive one.
+    const t = await testApp();
+    const name = 'lg-symlink-write';
+    const id = await acquire(t, name);
+    t.executor.symlink(id, '/home/user/link.txt', '/home/user/real.txt');
+    const held = gate();
+    t.executor.writeGate = held.opened;
+    const first = post(t, '/writeFile', {
+      name,
+      path: 'real.txt',
+      contentBase64: b64('first'),
+    });
+    await t.executor.writeEntered.opened;
+    t.lines.length = 0;
+    const second = post(t, '/writeFile', {
+      name,
+      path: 'link.txt',
+      contentBase64: b64('second'),
+    });
+    await settle();
+    expect(t.executor.events).toEqual(['write:start:first']);
+    held.open();
+    const [a, b] = await Promise.all([first, second]);
+    expect([a.statusCode, b.statusCode]).toEqual([200, 200]);
+    expect(t.executor.events).toEqual([
+      'write:start:first',
+      'write:end:first',
+      'write:start:second',
+      'write:end:second',
+    ]);
+    const read = await post(t, '/readFile', { name, path: 'real.txt' });
+    expect(Buffer.from(read.json().contentBase64, 'base64').toString()).toBe(
+      'second',
+    );
+    // On the journal: the refused shared attempt, then the exclusive redo.
+    expect(
+      t.lines
+        .filter((l) => l.label === 'writeFile' && l.msg !== 'locks.wait')
+        .map((l) => [l.msg, l.mode]),
+    ).toEqual([
+      ['locks.acquire', 'shared'],
+      ['locks.run', 'shared'],
+      ['locks.run', 'shared'],
+      ['locks.acquire', undefined],
+      ['locks.run', undefined],
+    ]);
+  });
+
+  it('symlinked directory: a read through it waits for the write it aliases, an unaliased read does not (#20 r2)', async () => {
+    const t = await testApp();
+    const name = 'lg-symlink-dir';
+    const id = await acquire(t, name);
+    await post(t, '/writeFile', {
+      name,
+      path: 'other.txt',
+      contentBase64: b64('free'),
+    });
+    t.executor.symlink(id, '/home/user/wl', '/home/user/work');
+    const held = gate();
+    t.executor.writeGate = held.opened;
+    t.executor.writeEntered = gate();
+    const write = post(t, '/writeFiles', {
+      name,
+      files: [{ path: '/home/user/work/a.txt', contentBase64: b64('w') }],
+    });
+    await t.executor.writeEntered.opened;
+    // Canonical and elsewhere: still served beside the write (Case#26).
+    const free = await post(t, '/readFile', { name, path: 'other.txt' });
+    expect(free.statusCode).toBe(200);
+    // Through the directory link: the same file as the write — waits.
+    let readDone = false;
+    const aliased = post(t, '/readFile', { name, path: 'wl/a.txt' }).then(
+      (res) => {
+        readDone = true;
+        return res;
+      },
+    );
+    await settle();
+    expect(readDone).toBe(false);
+    expect(t.executor.events.filter((e) => e === 'read')).toHaveLength(1);
+    held.open();
+    expect((await write).statusCode).toBe(200);
+    const res = await aliased;
+    expect(res.statusCode).toBe(200);
+    expect(Buffer.from(res.json().contentBase64, 'base64').toString()).toBe(
+      'w',
     );
   });
 });
