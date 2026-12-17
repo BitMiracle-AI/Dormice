@@ -1,5 +1,5 @@
 import type { SandboxRow } from './db/schema';
-import type { KeyedQueue } from './keyed-queue';
+import { ESCALATE, type KeyedQueue } from './keyed-queue';
 
 /** The two halves of a use verb's wake, each run under its own slot mode. */
 export interface UseSteps {
@@ -14,8 +14,6 @@ export interface UseSteps {
   wake: () => Promise<SandboxRow>;
 }
 
-const ESCALATE: unique symbol = Symbol('escalate');
-
 /**
  * The slot discipline of every use verb — file reads and writes, exec's
  * wake, the proxy's dial, envd's wakes (#20). The common case, a sandbox
@@ -25,9 +23,12 @@ const ESCALATE: unique symbol = Symbol('escalate');
  * and it for them, so a destroy can never remove the container under an
  * in-flight write. `paths` are the normalized sandbox paths `work` touches:
  * two use verbs on one path (or a path and its ancestor) still run in
- * arrival order. A cold sandbox escalates: the shared slot is released
- * first (never nested — the queue is not reentrant), then the old path
- * runs whole under the exclusive slot, wake and work together.
+ * arrival order. A cold sandbox escalates: the old path runs whole under
+ * the exclusive slot, wake and work together, and the two holds never
+ * nest (the queue is not reentrant). The escalation is one queue move
+ * (KeyedQueue.runEscalating, #20 r2): the exclusive claim keeps the verb's
+ * original place in line. Releasing the shared slot and then queueing
+ * again would let a same-path verb that arrived later write first.
  */
 export async function runInUse<T>(
   locks: KeyedQueue,
@@ -36,16 +37,13 @@ export async function runInUse<T>(
   steps: UseSteps,
   work: (row: SandboxRow) => Promise<T>,
 ): Promise<T> {
-  const fast = await locks.run<T | typeof ESCALATE>(
+  return locks.runEscalating<T>(
     key,
     async () => {
       const row = await steps.probe();
       return row === undefined ? ESCALATE : work(row);
     },
-    { label: opts.label, mode: 'shared', paths: opts.paths ?? [] },
+    async () => work(await steps.wake()),
+    { label: opts.label, paths: opts.paths ?? [] },
   );
-  if (fast !== ESCALATE) return fast;
-  return locks.run(key, async () => work(await steps.wake()), {
-    label: opts.label,
-  });
 }

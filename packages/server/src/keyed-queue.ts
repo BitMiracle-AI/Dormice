@@ -107,6 +107,13 @@ export interface RunOptions {
 
 const UNLABELED = 'unlabeled';
 
+/**
+ * What runEscalating's shared step returns to ask for the exclusive step
+ * (#20 r2): the shared hold is handed back and the exclusive claim takes
+ * its place in line in one synchronous move — see runEscalating.
+ */
+export const ESCALATE: unique symbol = Symbol('escalate');
+
 /** What a task asks of its key: the mode, and for shared tasks the paths. */
 interface Claim {
   readonly mode: LockMode;
@@ -122,6 +129,12 @@ interface Holder extends Claim {
 /** A task waiting for its key's slot. */
 interface Waiter extends Claim {
   readonly label: string;
+  /**
+   * The task's arrival number (#20 r2): the line is kept in seq order, and
+   * an escalating task's exclusive claim re-enters it at its ORIGINAL seq —
+   * never behind the waiters that arrived while it held the slot shared.
+   */
+  readonly seq: number;
   readonly entered: number;
   readonly maxWaitMs: number;
   /** Hands the slot over: the task starts on the next microtask. */
@@ -137,8 +150,18 @@ interface Waiter extends Claim {
 interface Slot {
   /** Insertion-ordered: the first is the longest-standing holder. */
   readonly holders: Set<Holder>;
-  /** Insertion-ordered; a waiter that gives up is deleted from it in O(1). */
+  /**
+   * In seq (arrival) order; a waiter that gives up is deleted from it in
+   * O(1). Appends keep the order by construction (seq only grows); the one
+   * insertion behind the tail — an escalation — re-sorts (enqueue).
+   */
   readonly waiters: Set<Waiter>;
+  /** The highest seq ever enqueued here: an append past it keeps the order. */
+  maxSeq: number;
+}
+
+function newSlot(holder: Holder): Slot {
+  return { holders: new Set([holder]), waiters: new Set(), maxSeq: -1 };
 }
 
 /** `path` equals `dir` or lies beneath it; both normalized and absolute. */
@@ -162,6 +185,20 @@ function collidesWithAny(claim: Claim, others: Iterable<Claim>): boolean {
     if (collides(claim, other)) return true;
   }
   return false;
+}
+
+/** Adds `waiter` to `slot`'s line at its seq (arrival) position. */
+function enqueue(slot: Slot, waiter: Waiter): void {
+  if (waiter.seq > slot.maxSeq) {
+    // A fresh arrival: seq only grows, so the tail is its place — O(1).
+    slot.maxSeq = waiter.seq;
+    slot.waiters.add(waiter);
+    return;
+  }
+  // Behind the tail: only an escalation re-enters at an earlier seq.
+  const line = [...slot.waiters, waiter].sort((a, b) => a.seq - b.seq);
+  slot.waiters.clear();
+  for (const w of line) slot.waiters.add(w);
 }
 
 /**
@@ -199,6 +236,8 @@ export class KeyedQueue {
   private readonly waitWarnMs: number;
   private readonly maxWaitMs: number;
   private readonly now: () => number;
+  /** The next arrival number (Waiter.seq). */
+  private nextSeq = 0;
 
   constructor(opts?: KeyedQueueOptions) {
     this.log = opts?.log;
@@ -242,25 +281,136 @@ export class KeyedQueue {
       paths: mode === 'shared' ? (opts?.paths ?? []) : [],
     };
     const entered = this.now();
+    const seq = this.nextSeq++;
+    const holder = await this.enter(key, claim, label, entered, maxWaitMs, seq);
+    return this.hold(key, holder, entered, task, () =>
+      this.release(key, holder),
+    );
+  }
+
+  /**
+   * run's shared → exclusive escalation as one queue operation (#20 r2).
+   * `shared` runs holding the key shared on `opts.paths`; when it returns
+   * ESCALATE, its shared hold is released AND an exclusive claim enters
+   * the line at the task's original arrival position, in the same
+   * synchronous step, and `exclusive` runs once that claim is granted.
+   * Anything else `shared` returns (or throws) is the result, as with run.
+   *
+   * The atomic hand-over is the point. Releasing the shared hold and then
+   * calling run again for the exclusive claim leaves a gap. During it the
+   * dispatch can grant the waiters that queued behind this task while it
+   * held the key, including a write to the same path. That write would
+   * then land BEFORE this task's own write (the slow-path reorder the #20
+   * review reproduced). Re-entering at the original seq puts the exclusive
+   * claim ahead of every later arrival. Since an exclusive claim collides
+   * with everything, nothing that arrived after this task can run between
+   * its two holds.
+   *
+   * Logging is two runs' worth: the shared acquire/run pair (mode:
+   * shared), then the exclusive pair, whose waitMs runs from the
+   * escalation. The exclusive claim gets the same maxWaitMs as a fresh run.
+   */
+  async runEscalating<T>(
+    key: string,
+    shared: () => Promise<T | typeof ESCALATE>,
+    exclusive: () => Promise<T>,
+    opts?: Omit<RunOptions, 'mode'>,
+  ): Promise<T> {
+    const label = opts?.label ?? UNLABELED;
+    const maxWaitMs = opts?.maxWaitMs ?? this.maxWaitMs;
+    const claim: Claim = { mode: 'shared', paths: opts?.paths ?? [] };
+    const entered = this.now();
+    const seq = this.nextSeq++;
+    const first = await this.enter(key, claim, label, entered, maxWaitMs, seq);
+    let upgrade: { entered: number; granted: Promise<Holder> } | undefined;
+    const value = await this.hold(key, first, entered, shared, (escalating) => {
+      if (escalating) {
+        upgrade = this.upgrade(key, first, seq, label, maxWaitMs);
+      } else {
+        this.release(key, first);
+      }
+    });
+    if (upgrade === undefined) return value as T;
+    const holder = await upgrade.granted;
+    return this.hold(key, holder, upgrade.entered, exclusive, () =>
+      this.release(key, holder),
+    );
+  }
+
+  /**
+   * Takes the slot for `claim` (arrival number `seq`): at once when
+   * nothing it collides with holds or waits, otherwise after waiting its
+   * turn.
+   */
+  private async enter(
+    key: string,
+    claim: Claim,
+    label: string,
+    entered: number,
+    maxWaitMs: number,
+    seq: number,
+  ): Promise<Holder> {
     const slot = this.slots.get(key);
-    let holder: Holder;
     if (slot === undefined) {
       // An empty slot is taken at once, synchronously: nothing can slip in
       // between this check and the take.
-      holder = { ...claim, label, since: entered };
-      this.slots.set(key, { holders: new Set([holder]), waiters: new Set() });
-    } else if (
-      slot.waiters.size === 0 &&
-      !collidesWithAny(claim, slot.holders)
-    ) {
+      const holder: Holder = { ...claim, label, since: entered };
+      this.slots.set(key, newSlot(holder));
+      return holder;
+    }
+    if (slot.waiters.size === 0 && !collidesWithAny(claim, slot.holders)) {
       // Joins compatible shared holders at once — but only with nobody in
       // line: a waiter ahead (a queued destroy) keeps its turn.
-      holder = { ...claim, label, since: entered };
+      const holder: Holder = { ...claim, label, since: entered };
       slot.holders.add(holder);
-    } else {
-      holder = await this.wait(key, slot, claim, label, entered, maxWaitMs);
+      return holder;
     }
-    return this.hold(key, holder, entered, task);
+    return this.wait(key, slot, claim, label, entered, maxWaitMs, seq);
+  }
+
+  /**
+   * runEscalating's hand-over, all in one synchronous step: `from` (a
+   * shared holder) leaves the slot and an exclusive claim with `from`'s
+   * original seq takes its place in line. The claim is granted at once
+   * when no other holder remains and no earlier arrival still waits.
+   * Otherwise it is enqueued at its seq: the earlier arrivals (shared
+   * waiters held back by a path collision, never an exclusive one, since
+   * `from` could not have been granted past that) go first, everything
+   * later goes after.
+   */
+  private upgrade(
+    key: string,
+    from: Holder,
+    seq: number,
+    label: string,
+    maxWaitMs: number,
+  ): { entered: number; granted: Promise<Holder> } {
+    const entered = this.now();
+    const claim: Claim = { mode: 'exclusive', paths: [] };
+    const slot = this.slots.get(key);
+    if (slot === undefined) {
+      // Unreachable while `from` holds; kept total for the type checker.
+      const holder: Holder = { ...claim, label, since: entered };
+      this.slots.set(key, newSlot(holder));
+      return { entered, granted: Promise.resolve(holder) };
+    }
+    slot.holders.delete(from);
+    let earlierWaits = false;
+    for (const waiter of slot.waiters) {
+      if (waiter.seq < seq) {
+        earlierWaits = true;
+        break;
+      }
+    }
+    if (slot.holders.size === 0 && !earlierWaits) {
+      const holder: Holder = { ...claim, label, since: entered };
+      slot.holders.add(holder);
+      return { entered, granted: Promise.resolve(holder) };
+    }
+    const granted = this.wait(key, slot, claim, label, entered, maxWaitMs, seq);
+    // The holder that left may unblock the earlier arrivals ahead.
+    this.dispatch(key, slot);
+    return { entered, granted };
   }
 
   /** Parks a task in `slot`'s line until it is handed the slot or gives up. */
@@ -271,18 +421,20 @@ export class KeyedQueue {
     label: string,
     entered: number,
     maxWaitMs: number,
+    seq: number,
   ): Promise<Holder> {
     return new Promise<Holder>((resolve, reject) => {
       const waiter: Waiter = {
         ...claim,
         label,
+        seq,
         entered,
         maxWaitMs,
         grant: resolve,
         fail: reject,
         timer: undefined,
       };
-      slot.waiters.add(waiter);
+      enqueue(slot, waiter);
       if (Number.isFinite(maxWaitMs)) {
         waiter.timer = setTimeout(() => {
           this.giveUp(key, slot, waiter);
@@ -326,27 +478,35 @@ export class KeyedQueue {
     waiter.fail(error);
   }
 
-  /** Runs `task` as one of the key's holders, then hands the slot on. */
+  /**
+   * Runs `task` as one of the key's holders, then hands the slot on:
+   * `handOff` runs synchronously right after the run line, told whether
+   * the task asked to escalate (returned ESCALATE).
+   */
   private async hold<T>(
     key: string,
     holder: Holder,
     entered: number,
     task: () => Promise<T>,
+    handOff: (escalating: boolean) => void,
   ): Promise<T> {
     const { label } = holder;
     const shared = holder.mode === 'shared' ? { mode: 'shared' } : {};
     const holdStarted = this.now();
     const waitMs = Math.round(holdStarted - entered);
     this.log?.info({ key, label, waitMs, ...shared }, 'locks.acquire');
+    let escalating = false;
     try {
-      return await task();
+      const value = await task();
+      escalating = value === ESCALATE;
+      return value;
     } finally {
       const holdMs = Math.round(this.now() - holdStarted);
       this.log?.info({ key, label, waitMs, holdMs, ...shared }, 'locks.run');
       if (waitMs > this.waitWarnMs) {
         this.log?.warn({ key, label, waitMs, holdMs, ...shared }, 'locks.wait');
       }
-      this.release(key, holder);
+      handOff(escalating);
     }
   }
 

@@ -49,6 +49,9 @@ class GatedExecutor extends FakeExecutor {
   writeEntered = gate();
   destroyEntered = gate();
   unfreezeEntered = gate();
+  /** One-shot: the next exitOf parks here (then the gate clears itself). */
+  exitGate: Promise<void> | undefined;
+  exitEntered = gate();
 
   override async writeFiles(
     sandboxId: string,
@@ -73,6 +76,16 @@ class GatedExecutor extends FakeExecutor {
     if (this.destroyGate) await this.destroyGate;
     await super.destroy(sandboxId);
     this.events.push('destroy:end');
+  }
+
+  override async exitOf(sandboxId: string): ReturnType<FakeExecutor['exitOf']> {
+    const parked = this.exitGate;
+    if (parked) {
+      this.exitGate = undefined;
+      this.exitEntered.open();
+      await parked;
+    }
+    return super.exitOf(sandboxId);
   }
 
   override async unfreeze(sandboxId: string): Promise<void> {
@@ -397,5 +410,51 @@ describe('lock granularity over HTTP (#20)', () => {
     held.open();
     expect((await write).statusCode).toBe(200);
     expect((await remove).statusCode).toBe(200);
+  });
+
+  it('slow-path escalation keeps arrival order: a later same-path write queued behind an acquire never lands first (#20 r2)', async () => {
+    // The review's reorder, through HTTP. Write A's shared probe is in
+    // flight on a container that died on its own (so A must escalate) when
+    // an acquire X and then a same-path write B queue up. Releasing the
+    // shared slot and re-queueing would run X, then B (the sandbox is awake
+    // again, so B's probe passes) and then A, leaving A's older content on
+    // disk. The hand-over keeps A's place: A, X, B.
+    const t = await testApp();
+    const name = 'lg-escalate-order';
+    const id = await acquire(t, name);
+    t.executor.crashContainer(id, {
+      exitCode: 137,
+      oomKilled: true,
+    } as Parameters<FakeExecutor['crashContainer']>[1]);
+    const probe = gate();
+    t.executor.exitGate = probe.opened;
+    const first = post(t, '/writeFile', {
+      name,
+      path: 'same.txt',
+      contentBase64: b64('first'),
+    });
+    await t.executor.exitEntered.opened;
+    const reacquire = post(t, '/acquireSandbox', { name });
+    await settle();
+    const second = post(t, '/writeFile', {
+      name,
+      path: '/home/user/same.txt',
+      contentBase64: b64('second'),
+    });
+    await settle();
+    expect(t.executor.events).toEqual([]);
+    probe.open();
+    const [a, x, b] = await Promise.all([first, reacquire, second]);
+    expect([a.statusCode, x.statusCode, b.statusCode]).toEqual([200, 200, 200]);
+    expect(t.executor.events).toEqual([
+      'write:start:first',
+      'write:end:first',
+      'write:start:second',
+      'write:end:second',
+    ]);
+    const read = await post(t, '/readFile', { name, path: 'same.txt' });
+    expect(Buffer.from(read.json().contentBase64, 'base64').toString()).toBe(
+      'second',
+    );
   });
 });
