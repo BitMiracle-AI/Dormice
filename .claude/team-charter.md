@@ -15,18 +15,19 @@
 
 | 角色 | 部署 | 命名约定 |
 | --- | --- | --- |
-| supervisor | 主控会话（owner 在场）/ 每小时定时巡检轮值（无人值守，2026-12-17 接管轮） | dormice-supervisor |
-| worker | 按需：一 issue 一会话一 worktree（start_session） | worker-<issue号> |
-| verifier | 按需：一验一会，积压才并行 | verifier-<issue号> |
+| supervisor | 主控会话（owner 在场）/ 每小时定时巡检轮值（无人值守，2026-12-17 接管轮；巡检协议=.claude/supervisor-patrol-prompt.md） | dormice-supervisor |
+| worker | 按需：一 issue 一单；执行面优先 herdr 远端池（owner 2026-12-17 令「任务尽量派远端」：实现单 ca claude/opus high，降级链 ca codex→bj→lilu→本地 start_session 兜底） | worker-<issue号>（池任务=dispatch task-<id>） |
+| verifier | 按需：验证单派 ca codex（跨模型独立复核，effort high，措辞工程中性），积压才并行 | verifier-<issue号>（池任务=dispatch task-<id>） |
 | reflector | 事件触发，复盘完即退 | 一次性派发 |
 
 ## 3. 通信通道（全团队统一）
 
 - 运行环境：**Claude Desktop**（start_session 派生 worker / SendMessage 点对点 / side-sessions-event 唤醒）
-- 派活：自包含简报四要素（目标范围 / 已知资产 / 纪律边界 / 完成标准与汇报条款），代码定位线索必须 supervisor 先 rg 核实（教训 36）
+- 派活：自包含简报四要素（目标范围 / 已知资产 / 纪律边界 / 完成标准与汇报条款），代码定位线索必须 supervisor 先 rg 核实（教训 36）；**正式编码/验证单走 herdr dispatcher 通道 A**（六要素任务书 → enqueue --kind/--model/--effort 显式必填 --caller dormice-supervisor → tick 装载 → watch 自动收报 ~/herdr-dispatch/reports/），实现与验证派两单（跨模型独立复核）；生产面（deploy 闸/模板指针/生产 env/CI variables）永不进任务书
+- **池任务看板代持（2026-12-17 修订）**：远端 worker 不操作 GitLab issue——supervisor 按事件代持流转（enqueue→doing；收报核验过→in-review；验证报告 PASS 回帖→done 原子关单），每步流转 note 绑定事件（dispatch 任务 id / MR 号 / 报告路径），审计=dispatch audit 与看板 note 双向可对
 - 汇报：worker 五触发点（状态变化 / 阻塞超 30 分钟 / 决策点 / 里程碑 / 不可行判定带证据），`<cross-session report>` 格式
 - **无人值守条款（2026-11-28 起生效）**：owner 睡眠时段，supervisor 独立处置常规流转；**重大/生产类决策（合并进 main、点 deploy 部署闸、模板指针操作）须先与 keke-science / oma local supervisor 会话协商（owner 2026-12-17 令：必要时联动两线），协商一致方可执行**；协商无果或对方不可达 → 挂 blocked 留待 owner 醒后裁决，不抢跑
-- 巡检：定时任务 dormice-supervisor-patrol（每小时，无人值守轮值形态）+ 事件驱动（side-sessions-event / CI 绑定回报）双路；无人值守凭据：宿主托管（Desktop 会话免 setup-token，教训 [1] 仅适用 CLI --bg 通道）
+- 巡检：定时任务 dormice-supervisor-patrol（每小时，无人值守轮值形态，执行协议=.claude/supervisor-patrol-prompt.md）+ 事件驱动（side-sessions-event / CI 绑定回报）双路；无人值守凭据：宿主托管（Desktop 会话免 setup-token，教训 [1] 仅适用 CLI --bg 通道）
 - **巡检四查（keke 2026-12-14 教训 [49]，每轮必做）**：一查状态 vs 实际 / 二查 verifying 认领与时长（无认领即滞留）/ 三查 blocked 语义合规 / 四查承诺台账（承诺必须带触发条件+单号登记台账，note 不算账）；巡检命令一律显式 -R 与 projects/ 路径，不依赖 cwd（教训 [44]）
 
 ## 4. 状态机写权（谁写哪个状态）
