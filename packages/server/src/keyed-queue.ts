@@ -72,6 +72,18 @@ export interface KeyedQueueOptions {
   now?: () => number;
 }
 
+/**
+ * How a task holds its key (#20). `exclusive` — the default, and what every
+ * lifecycle verb takes — overlaps nothing on the key. `shared` overlaps
+ * other shared tasks whose `paths` do not collide: the I/O verbs (file
+ * reads and writes, the wake-free fast path of exec and the proxy) on a
+ * sandbox already awake. A shared task still never overlaps an exclusive
+ * one, so a destroy, freeze or rebuild still waits for in-flight file work
+ * and file work still waits for them — the guarantees the single slot gave
+ * are kept where they were load-bearing; only I/O stops queueing behind I/O.
+ */
+export type LockMode = 'exclusive' | 'shared';
+
 /** Per-call options: who is asking, and (rarely) a wait ceiling of its own. */
 export interface RunOptions {
   /** The operation's name — the holder's identity in the lock lines. */
@@ -79,26 +91,77 @@ export interface RunOptions {
   /** Overrides the queue's maxWaitMs for this task; Infinity waits forever
    *  (for background commits that must not be abandoned halfway). */
   maxWaitMs?: number;
+  /** Defaults to `exclusive`; see LockMode. */
+  mode?: LockMode;
+  /**
+   * Shared tasks only: the normalized absolute sandbox paths (resolveSandboxPath
+   * output) the task reads or writes. Two shared tasks collide when a path of
+   * one equals or contains a path of the other ('/a' contains '/a/b'), and a
+   * colliding pair runs in arrival order exactly like two exclusive tasks —
+   * concurrent writes to one file would interleave their `cat >`. Empty or
+   * absent: the task touches no file (a wake-only probe) and collides with
+   * no shared task.
+   */
+  paths?: readonly string[];
 }
 
 const UNLABELED = 'unlabeled';
 
+/** What a task asks of its key: the mode, and for shared tasks the paths. */
+interface Claim {
+  readonly mode: LockMode;
+  readonly paths: readonly string[];
+}
+
+/** A task holding its key's slot (one of possibly several shared holders). */
+interface Holder extends Claim {
+  readonly label: string;
+  readonly since: number;
+}
+
 /** A task waiting for its key's slot. */
-interface Waiter {
+interface Waiter extends Claim {
   readonly label: string;
   readonly entered: number;
   readonly maxWaitMs: number;
   /** Hands the slot over: the task starts on the next microtask. */
-  readonly grant: () => void;
+  readonly grant: (holder: Holder) => void;
   readonly fail: (error: LockQueueTimeout) => void;
   timer: ReturnType<typeof setTimeout> | undefined;
 }
 
-/** One key's state: who holds the slot, and who waits for it, in order. */
+/**
+ * One key's state: who holds the slot — one exclusive task, or any number
+ * of mutually compatible shared ones — and who waits for it, in order.
+ */
 interface Slot {
-  holder: { label: string; since: number } | undefined;
+  /** Insertion-ordered: the first is the longest-standing holder. */
+  readonly holders: Set<Holder>;
   /** Insertion-ordered; a waiter that gives up is deleted from it in O(1). */
   readonly waiters: Set<Waiter>;
+}
+
+/** `path` equals `dir` or lies beneath it; both normalized and absolute. */
+function within(path: string, dir: string): boolean {
+  return dir === '/' || path === dir || path.startsWith(`${dir}/`);
+}
+
+/** Whether two claims may not hold the same key at the same time. */
+function collides(a: Claim, b: Claim): boolean {
+  if (a.mode === 'exclusive' || b.mode === 'exclusive') return true;
+  for (const pa of a.paths) {
+    for (const pb of b.paths) {
+      if (within(pa, pb) || within(pb, pa)) return true;
+    }
+  }
+  return false;
+}
+
+function collidesWithAny(claim: Claim, others: Iterable<Claim>): boolean {
+  for (const other of others) {
+    if (collides(claim, other)) return true;
+  }
+  return false;
 }
 
 /**
@@ -119,6 +182,15 @@ interface Slot {
  * releases — thousands of retried-and-503'd requests piled up as live
  * promises behind one stuck holder. A waiter that gives up is deleted
  * from its key's set and nothing in the queue references it afterwards.
+ *
+ * Two modes (#20): the single slot made I/O queue behind I/O — a 25.5s
+ * writeFiles held every readFile and exec on the same sandbox for 25.5s
+ * (G3: wait(n+1) ≈ hold(n), Case#26). Shared tasks now hold the key side
+ * by side when their paths do not collide; exclusive tasks still hold it
+ * alone. The line stays strictly FIFO: a waiter is granted only when it
+ * collides with no holder AND no waiter ahead of it, so a shared stream
+ * never starves a queued destroy, and two writes to one path still land
+ * in arrival order.
  */
 export class KeyedQueue {
   /** Per-key state; an entry exists exactly while the key is held. */
@@ -136,16 +208,20 @@ export class KeyedQueue {
   }
 
   /**
-   * Queues `task` behind everything already running under `key` and returns
-   * its result. Rejections propagate to the caller and never block the
-   * queue for the next task.
+   * Queues `task` behind everything already running under `key` that it
+   * collides with (everything, for an exclusive task) and returns its
+   * result. Rejections propagate to the caller and never block the queue
+   * for the next task.
    *
    * Two lines per run (#18, #21): `locks.acquire` the moment the slot opens
    * and `locks.run` when it is released, both carrying the caller's label.
    * A held slot is therefore visible in the journal while it is held — the
    * last acquire for a key with no run after it names the holder. waitMs
    * runs from entering `run` to the slot opening, holdMs is the hold; both
-   * lines carry the logger's `seq` like every other line.
+   * lines carry the logger's `seq` like every other line. A shared task's
+   * two lines also carry `mode: 'shared'` (#20) — an exclusive task's lines
+   * are unchanged, so several open acquires on one key read as concurrent
+   * shared holders, never as a lost run line.
    *
    * A task still waiting after maxWaitMs rejects with LockQueueTimeout and
    * never runs — whether its timer fired or the slot reached it late (an
@@ -160,31 +236,45 @@ export class KeyedQueue {
   ): Promise<T> {
     const label = opts?.label ?? UNLABELED;
     const maxWaitMs = opts?.maxWaitMs ?? this.maxWaitMs;
+    const mode = opts?.mode ?? 'exclusive';
+    const claim: Claim = {
+      mode,
+      paths: mode === 'shared' ? (opts?.paths ?? []) : [],
+    };
     const entered = this.now();
     const slot = this.slots.get(key);
+    let holder: Holder;
     if (slot === undefined) {
       // An empty slot is taken at once, synchronously: nothing can slip in
       // between this check and the take.
-      this.slots.set(key, {
-        holder: { label, since: entered },
-        waiters: new Set(),
-      });
+      holder = { ...claim, label, since: entered };
+      this.slots.set(key, { holders: new Set([holder]), waiters: new Set() });
+    } else if (
+      slot.waiters.size === 0 &&
+      !collidesWithAny(claim, slot.holders)
+    ) {
+      // Joins compatible shared holders at once — but only with nobody in
+      // line: a waiter ahead (a queued destroy) keeps its turn.
+      holder = { ...claim, label, since: entered };
+      slot.holders.add(holder);
     } else {
-      await this.wait(key, slot, label, entered, maxWaitMs);
+      holder = await this.wait(key, slot, claim, label, entered, maxWaitMs);
     }
-    return this.hold(key, label, entered, task);
+    return this.hold(key, holder, entered, task);
   }
 
   /** Parks a task in `slot`'s line until it is handed the slot or gives up. */
   private wait(
     key: string,
     slot: Slot,
+    claim: Claim,
     label: string,
     entered: number,
     maxWaitMs: number,
-  ): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
+  ): Promise<Holder> {
+    return new Promise<Holder>((resolve, reject) => {
       const waiter: Waiter = {
+        ...claim,
         label,
         entered,
         maxWaitMs,
@@ -196,6 +286,9 @@ export class KeyedQueue {
       if (Number.isFinite(maxWaitMs)) {
         waiter.timer = setTimeout(() => {
           this.giveUp(key, slot, waiter);
+          // The line moved: a shared waiter stuck behind this one may now
+          // join the shared holders.
+          this.dispatch(key, slot);
         }, maxWaitMs);
       }
     });
@@ -207,13 +300,14 @@ export class KeyedQueue {
     waiter.timer = undefined;
     const now = this.now();
     const waitMs = Math.round(now - waiter.entered);
-    const holder = slot.holder;
+    // The longest-standing holder names the slot's occupant.
+    const holder = slot.holders.values().next().value;
     const error = new LockQueueTimeout(
       key,
       waiter.label,
       waitMs,
-      // The holder, the waiters, this one (still in the set here).
-      (holder === undefined ? 0 : 1) + slot.waiters.size,
+      // The holders, the waiters, this one (still in the set here).
+      slot.holders.size + slot.waiters.size,
       holder?.label,
       holder === undefined ? undefined : Math.round(now - holder.since),
     );
@@ -232,59 +326,87 @@ export class KeyedQueue {
     waiter.fail(error);
   }
 
-  /** Runs `task` as the key's holder, then hands the slot on. */
+  /** Runs `task` as one of the key's holders, then hands the slot on. */
   private async hold<T>(
     key: string,
-    label: string,
+    holder: Holder,
     entered: number,
     task: () => Promise<T>,
   ): Promise<T> {
+    const { label } = holder;
+    const shared = holder.mode === 'shared' ? { mode: 'shared' } : {};
     const holdStarted = this.now();
     const waitMs = Math.round(holdStarted - entered);
-    this.log?.info({ key, label, waitMs }, 'locks.acquire');
+    this.log?.info({ key, label, waitMs, ...shared }, 'locks.acquire');
     try {
       return await task();
     } finally {
       const holdMs = Math.round(this.now() - holdStarted);
-      this.log?.info({ key, label, waitMs, holdMs }, 'locks.run');
+      this.log?.info({ key, label, waitMs, holdMs, ...shared }, 'locks.run');
       if (waitMs > this.waitWarnMs) {
-        this.log?.warn({ key, label, waitMs, holdMs }, 'locks.wait');
+        this.log?.warn({ key, label, waitMs, holdMs, ...shared }, 'locks.wait');
       }
-      this.release(key);
+      this.release(key, holder);
     }
   }
 
-  /**
-   * The holder is done: the slot goes to the first waiter still within its
-   * ceiling. One past it is failed here even if its timer has not fired —
-   * a blocked event loop can run this release first, and a task that
-   * waited longer than it agreed to must not start late (#21 r2).
-   */
-  private release(key: string): void {
+  /** A holder is done: it leaves the slot, and the line moves. */
+  private release(key: string, holder: Holder): void {
     const slot = this.slots.get(key);
     if (slot === undefined) return;
-    slot.holder = undefined;
+    slot.holders.delete(holder);
+    this.dispatch(key, slot);
+  }
+
+  /**
+   * Grants, in line order, every waiter that collides with no holder and
+   * no waiter still ahead of it; stops at the first exclusive waiter it
+   * cannot grant (everything behind collides with it). One past its
+   * ceiling is failed here even if its timer has not fired — a blocked
+   * event loop can run this first, and a task that waited longer than it
+   * agreed to must not start late (#21 r2). Drops the key once nothing
+   * holds or waits.
+   */
+  private dispatch(key: string, slot: Slot): void {
+    if (this.slots.get(key) !== slot) return;
+    const ahead: Waiter[] = [];
     for (const waiter of slot.waiters) {
       const now = this.now();
       if (now - waiter.entered >= waiter.maxWaitMs) {
         this.giveUp(key, slot, waiter);
         continue;
       }
-      if (waiter.timer !== undefined) clearTimeout(waiter.timer);
-      slot.waiters.delete(waiter);
-      // Taken now, synchronously — tryRun and new runs see it held.
-      slot.holder = { label: waiter.label, since: now };
-      waiter.grant();
-      return;
+      if (
+        !collidesWithAny(waiter, slot.holders) &&
+        !collidesWithAny(waiter, ahead)
+      ) {
+        if (waiter.timer !== undefined) clearTimeout(waiter.timer);
+        slot.waiters.delete(waiter);
+        // Taken now, synchronously — tryRun and new runs see it held.
+        const holder: Holder = {
+          mode: waiter.mode,
+          paths: waiter.paths,
+          label: waiter.label,
+          since: now,
+        };
+        slot.holders.add(holder);
+        waiter.grant(holder);
+        if (waiter.mode === 'exclusive') break;
+        continue;
+      }
+      if (waiter.mode === 'exclusive') break;
+      ahead.push(waiter);
     }
-    this.slots.delete(key);
+    if (slot.holders.size === 0 && slot.waiters.size === 0) {
+      this.slots.delete(key);
+    }
   }
 
-  /** Tasks on `key` right now: the holder plus its waiters (0 when free). */
+  /** Tasks on `key` right now: the holders plus the waiters (0 when free). */
   depth(key: string): number {
     const slot = this.slots.get(key);
     if (slot === undefined) return 0;
-    return (slot.holder === undefined ? 0 : 1) + slot.waiters.size;
+    return slot.holders.size + slot.waiters.size;
   }
 
   /**
@@ -305,7 +427,7 @@ export class KeyedQueue {
         {
           key,
           label: opts?.label ?? UNLABELED,
-          holder: slot.holder?.label,
+          holder: slot.holders.values().next().value?.label,
         },
         'locks.skipped',
       );
