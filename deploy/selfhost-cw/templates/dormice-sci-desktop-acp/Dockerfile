@@ -6,6 +6,8 @@
 #   v3 定稿：运行时自检（user 身份）claude-agent-acp 0.94.0 ✓ / claude 2.1.318 ✓。
 #   v4（Dormice#27，2026-12-11）：claude-agent-acp 升 0.114.0（= omA 引擎 pin）+ 烤
 #      omA#482 image marker（构建期自证三要素），引擎 install 快路径 0×node -e。
+#   v5（Dormice#28，2026-12-16）：烤 omA#484 image boot 声明（$HOME/.oma/image-boot
+#      四行 + 声明目录属主/权限构建期自证），引擎 outputs exec 短路。
 #
 # 版本 pin 纪律：与 opensandbox 车道镜像（22-bookworm-acp）保持一致，
 # 保证 benchmark 变量隔离——只比沙箱不比镜像。
@@ -66,6 +68,44 @@ RUN set -eux; \
     chown -R user: /home/user/.oma; \
     cat /home/user/.oma/image-agent/claude-acp
 
+# omA#484 image boot declaration（Dormice#28；契约事实源 = omA keke/open-managed-agents
+#   packages/sandbox-adapter-dormice/src/dormice.ts BOOT_DECLARATION_* 常量，
+#   BOOT_OUTPUTS_ROOT="/mnt/session/outputs" @ main 2e4907cf dormice.ts:545）：
+#   路径 $HOME/.oma/image-boot，四行：
+#     1. 格式版本 oma-image-boot/1（引擎逐字节比对，否则 version_mismatch）
+#     2. 镜像 user 的 <uid>:<gid>（引擎比 $(id -u):$(id -g)，否则 user_mismatch）
+#     3. 该 user 的 $HOME（引擎比 $HOME，否则 home_mismatch）
+#     4. 声明目录：/workspace <BOOT_OUTPUTS_ROOT> /mnt/session/uploads
+#        （引擎 v1 读前三行、目录集取自身 BOOT_DECLARED_DIRS 常量；本行为契约自述，
+#        与常量同序同值，常量变更须同批改此处）
+#   声明目录须存在 + 属镜像 user + 可写可执行（引擎以 user 身份 -d/-O/-w/-x 逐项查，
+#   任一不满足 dir_unusable）。任一断言失败 → 构建失败（不留坏声明）。
+#   ⚠️ 与 marker 同：只经 DORMICE_HOME_PREFILL_TEMPLATES 预填到达沙箱；absent 时引擎
+#   原路回落（多一次 outputs exec，行为不变）。运行时 /workspace、/mnt/session/outputs
+#   由 daemon 持久化 bind 覆盖（docker.ts PERSISTED_MOUNTS，新建目录 chown 1000）。
+RUN set -eux; \
+    BOOT_VERSION='oma-image-boot/1'; \
+    BOOT_UIDGID='1000:1000'; \
+    BOOT_HOME='/home/user'; \
+    BOOT_OUTPUTS_ROOT='/mnt/session/outputs'; \
+    BOOT_DIRS="/workspace $BOOT_OUTPUTS_ROOT /mnt/session/uploads"; \
+    test "$(id -u user):$(id -g user)" = "$BOOT_UIDGID"; \
+    test "$(getent passwd user | cut -d: -f6)" = "$BOOT_HOME"; \
+    for d in $BOOT_DIRS; do \
+      case "$d" in /*) ;; *) exit 1 ;; esac; \
+      mkdir -p "$d"; \
+      test -d "$d"; \
+      test ! -L "$d"; \
+      chown user:user "$d"; \
+      chmod u+rwx "$d"; \
+      test "$(stat -c '%u:%g' "$d")" = "$BOOT_UIDGID"; \
+    done; \
+    mkdir -p "$BOOT_HOME/.oma"; \
+    printf '%s\n' "$BOOT_VERSION" "$BOOT_UIDGID" "$BOOT_HOME" "$BOOT_DIRS" > "$BOOT_HOME/.oma/image-boot"; \
+    chown user:user "$BOOT_HOME/.oma" "$BOOT_HOME/.oma/image-boot"; \
+    test "$(wc -l < "$BOOT_HOME/.oma/image-boot")" -eq 4; \
+    cat "$BOOT_HOME/.oma/image-boot"
+
 # npm prefix -g 落在基础镜像的 node 安装目录（随底座 node 版本变化，重建前核对）
 ENV PATH="/opt/node-v24.18.0-linux-x64/bin:${PATH}"
 
@@ -82,3 +122,24 @@ RUN set -eux; \
     test "$l1" = '@agentclientprotocol/claude-agent-acp@0.114.0'; \
     case "$l2" in /*) test -f "$l2" ;; *) exit 1 ;; esac; \
     case "$l3" in /*) test -f "$l3" && test -x "$l3" ;; *) exit 1 ;; esac
+
+# image-boot 运行时自检（user 身份）：逐项复刻引擎 buildBootDeclarationProbe 的判定
+# （version → uid:gid → $HOME → 每声明目录 -d/-O/-w/-x），并核第 4 行逐字节。
+RUN set -eux; \
+    f="$HOME/.oma/image-boot"; \
+    test "$f" = /home/user/.oma/image-boot; \
+    test -f "$f"; \
+    test -r "$f"; \
+    { IFS= read -r v; IFS= read -r u; IFS= read -r h; IFS= read -r dirs; } < "$f"; \
+    test "$v" = 'oma-image-boot/1'; \
+    test "$u" = "$(id -u):$(id -g)"; \
+    test "$u" = '1000:1000'; \
+    test -n "$h"; \
+    test "$h" = "$HOME"; \
+    test "$dirs" = '/workspace /mnt/session/outputs /mnt/session/uploads'; \
+    for d in $dirs; do \
+      test -d "$d"; \
+      test -O "$d"; \
+      test -w "$d"; \
+      test -x "$d"; \
+    done
