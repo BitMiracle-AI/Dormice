@@ -25,7 +25,7 @@
 - 运行环境：**Claude Desktop**（start_session 派生 worker / SendMessage 点对点 / side-sessions-event 唤醒）
 - 派活：自包含简报四要素（目标范围 / 已知资产 / 纪律边界 / 完成标准与汇报条款），代码定位线索必须 supervisor 先 rg 核实（教训 36）
 - 汇报：worker 五触发点（状态变化 / 阻塞超 30 分钟 / 决策点 / 里程碑 / 不可行判定带证据），`<cross-session report>` 格式
-- **无人值守条款（2026-11-28 起生效）**：owner 睡眠时段，supervisor 独立处置常规流转；**重大/生产类决策（合并进 main、点 deploy 部署闸、模板指针操作）须先与 keke-science local supervisor 会话协商，协商一致方可执行**；协商无果或对方不可达 → 挂 blocked 留待 owner 醒后裁决，不抢跑
+- **无人值守条款（2026-11-28 起生效）**：owner 睡眠时段，supervisor 独立处置常规流转；**重大/生产类决策（合并进 main、点 deploy 部署闸、模板指针操作）须先与 keke-science / oma local supervisor 会话协商（owner 2026-12-17 令：必要时联动两线），协商一致方可执行**；协商无果或对方不可达 → 挂 blocked 留待 owner 醒后裁决，不抢跑
 - 巡检：定时任务 dormice-supervisor-patrol（每小时，无人值守轮值形态）+ 事件驱动（side-sessions-event / CI 绑定回报）双路；无人值守凭据：宿主托管（Desktop 会话免 setup-token，教训 [1] 仅适用 CLI --bg 通道）
 - **巡检四查（keke 2026-12-14 教训 [49]，每轮必做）**：一查状态 vs 实际 / 二查 verifying 认领与时长（无认领即滞留）/ 三查 blocked 语义合规 / 四查承诺台账（承诺必须带触发条件+单号登记台账，note 不算账）；巡检命令一律显式 -R 与 projects/ 路径，不依赖 cwd（教训 [44]）
 
