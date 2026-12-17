@@ -15,7 +15,7 @@
 
 | 角色 | 部署 | 命名约定 |
 | --- | --- | --- |
-| supervisor | 本会话（Desktop 主控会话） | dormice-supervisor |
+| supervisor | 主控会话（owner 在场）/ 每小时定时巡检轮值（无人值守，2026-12-17 接管轮） | dormice-supervisor |
 | worker | 按需：一 issue 一会话一 worktree（start_session） | worker-<issue号> |
 | verifier | 按需：一验一会，积压才并行 | verifier-<issue号> |
 | reflector | 事件触发，复盘完即退 | 一次性派发 |
@@ -26,7 +26,8 @@
 - 派活：自包含简报四要素（目标范围 / 已知资产 / 纪律边界 / 完成标准与汇报条款），代码定位线索必须 supervisor 先 rg 核实（教训 36）
 - 汇报：worker 五触发点（状态变化 / 阻塞超 30 分钟 / 决策点 / 里程碑 / 不可行判定带证据），`<cross-session report>` 格式
 - **无人值守条款（2026-11-28 起生效）**：owner 睡眠时段，supervisor 独立处置常规流转；**重大/生产类决策（合并进 main、点 deploy 部署闸、模板指针操作）须先与 keke-science local supervisor 会话协商，协商一致方可执行**；协商无果或对方不可达 → 挂 blocked 留待 owner 醒后裁决，不抢跑
-- 巡检：定时任务（每小时 supervisor 巡检）+ 事件驱动（side-sessions-event / CI 绑定回报）双路；无人值守凭据：宿主托管（Desktop 会话免 setup-token）
+- 巡检：定时任务 dormice-supervisor-patrol（每小时，无人值守轮值形态）+ 事件驱动（side-sessions-event / CI 绑定回报）双路；无人值守凭据：宿主托管（Desktop 会话免 setup-token，教训 [1] 仅适用 CLI --bg 通道）
+- **巡检四查（keke 2026-12-14 教训 [49]，每轮必做）**：一查状态 vs 实际 / 二查 verifying 认领与时长（无认领即滞留）/ 三查 blocked 语义合规 / 四查承诺台账（承诺必须带触发条件+单号登记台账，note 不算账）；巡检命令一律显式 -R 与 projects/ 路径，不依赖 cwd（教训 [44]）
 
 ## 4. 状态机写权（谁写哪个状态）
 
@@ -37,7 +38,7 @@
 | doing | worker | 领取（标签+assignee 同一调用，认领回帖署会话名） |
 | in-review | worker | 自我验证通过 |
 | verifying | supervisor | 送验 |
-| blocked | worker | 阻塞超 30 分钟必报 |
+| blocked | worker / supervisor（巡检纠偏） | 阻塞超 30 分钟必报 / 巡检发现单据实际受阻当轮转入（教训 [49]） |
 | done | verifier（唯一） | 验收通过，原子调用同时挂 done+关单 |
 
 - Git 合并权：supervisor（owner 授权或无人值守段与 keke-science 协商一致后执行）；拒收条件：冲突、偏离基准分支 main、issue 无验收记录关联

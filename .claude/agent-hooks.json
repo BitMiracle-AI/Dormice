@@ -2,7 +2,7 @@
   "host": "gitlab.fanmikeji.cn",
   "project": "wuzhiguo/Dormice",
   "status_prefix": "status::",
-  "stale": ["status::doing=48h", "status::blocked=72h"],
+  "stale": ["status::doing=48h", "status::blocked=72h", "status::verifying=24h"],
   "ignore_labels": [],
   "verifying_label": null,
   "sign_regex": null,
