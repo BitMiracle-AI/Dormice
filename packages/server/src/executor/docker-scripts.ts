@@ -45,6 +45,49 @@ export const TOO_LARGE_EXIT = 46;
 export const NOT_A_DIR_EXIT = 47;
 export const ALREADY_EXISTS_EXIT = 48;
 export const PERMISSION_DENIED_EXIT = 49;
+/** The alias guard's refusal (aliasGuarded, #20 r2) -> AliasedPathError. */
+export const ALIASED_PATH_EXIT = 50;
+
+/**
+ * The alias guard (#20 r2) as one bash function: `canonical PATH [c]`
+ * succeeds only when PATH is its own realpath, so no component of it is a
+ * symlink. With the second argument (the content verbs), an existing
+ * regular file must also have a single hard link. Any failure counts as
+ * "may alias": realpath missing or not GNU (no -m), a symlink loop, a
+ * component the user cannot traverse. The caller then takes the exclusive
+ * slot, the pre-#20 behavior, so the guard can only cost concurrency,
+ * never safety. `realpath -m` because the path may not exist yet (a
+ * write); it still resolves every symlink in the existing prefix.
+ * GNU-only, like the find/stat scripts below.
+ */
+const CANONICAL_FN = [
+  'canonical() {',
+  '  [ "$(realpath -m -- "$1" 2>/dev/null)" = "$1" ] || return 1',
+  '  [ -z "$2" ] || [ ! -f "$1" ] || [ "$(stat -c %h -- "$1" 2>/dev/null)" = 1 ]',
+  '}',
+].join('\n');
+
+/**
+ * `script` with the alias guard in front (#20 r2): each of `params` (the
+ * script's positional parameters naming paths, e.g. '$1') must be
+ * canonical, or the script exits ALIASED_PATH_EXIT before its first line
+ * runs. `content` adds the single-hard-link demand (readFile). Same exec,
+ * same argv: the guard costs a realpath per path, not a round trip.
+ */
+export function aliasGuarded(
+  script: string,
+  params: readonly string[],
+  content = false,
+): string {
+  const flag = content ? ' c' : '';
+  return [
+    CANONICAL_FN,
+    ...params.map(
+      (param) => `canonical "${param}"${flag} || exit ${ALIASED_PATH_EXIT}`,
+    ),
+    script,
+  ].join('\n');
+}
 
 /**
  * $1 = absolute path. Refuses a target that exists but is not a regular
@@ -107,44 +150,60 @@ export const WRITE_FILE_SCRIPT = [
  * caller before it may claim success — a manifest line whose member never
  * unpacked cannot slip through as a silent zero exit.
  */
-export const WRITE_BATCH_SCRIPT = [
-  'w=$(mktemp -d) || exit 1',
-  "trap 'rm -rf -- \"$w\"' EXIT",
-  'mkdir -- "$w/p" || exit 1',
-  // --no-same-owner/--no-same-permissions: the archive's uid/gid/mode are
-  // packaging dust — extracted staging files get the running user's and
-  // the umask, and the real mode semantics stay with the target, decided
-  // by the `cat >` below exactly as the per-file channel decides them.
-  'tar -x -f - --no-same-owner --no-same-permissions -C "$w/p" || exit 1',
-  'm="$w/p/_m"',
-  '[ -f "$m" ] || exit 1',
-  'n=0',
-  "while IFS= read -r -d '' p; do",
-  '  src="$w/p/$n"',
-  // Member names are indices, so a repeated path unpacks twice — the
-  // second line simply copies the later member over the target again,
-  // and the last content wins, exactly what per-file writes would leave.
-  '  if [ -e "$src" ]; then',
-  `    [ ! -e "$p" ] || [ -f "$p" ] || { printf '%s\\n' "$n"; exit ${NOT_A_FILE_EXIT}; }`,
-  '    d="$p"; while [ ! -d "$d" ]; do d="$(dirname -- "$d")"; done',
-  `    [ -w "$d" ] || { printf '%s\\n' "$n"; exit ${PERMISSION_DENIED_EXIT}; }`,
-  `    [ ! -e "$p" ] || [ -w "$p" ] || { printf '%s\\n' "$n"; exit ${PERMISSION_DENIED_EXIT}; }`,
-  '    mkdir -p -- "$(dirname -- "$p")" || { printf \'%s\\n\' "$n"; exit 1; }',
-  // The landing itself is WRITE_FILE_SCRIPT's landing, byte for byte:
-  // `cat >` writes through a symlink and keeps an overwritten file's
-  // mode, where a rename would swap the link and re-stamp the mode.
-  '    cat > "$p" < "$src" || { printf \'%s\\n\' "$n"; exit 1; }',
-  '  fi',
-  '  n=$((n+1))',
-  'done < "$m"',
-  'v=0',
-  "while IFS= read -r -d '' p; do",
-  '  [ -f "$p" ] || { printf \'%s\\n\' "$v"; exit 1; }',
-  '  v=$((v+1))',
-  'done < "$m"',
-  '[ "$v" -eq "$n" ] || exit 1',
-  'exit 0',
-].join('\n');
+export function writeBatchScript(guard: boolean): string {
+  return [
+    ...(guard ? [CANONICAL_FN] : []),
+    'w=$(mktemp -d) || exit 1',
+    'trap \'rm -rf -- "$w"\' EXIT',
+    'mkdir -- "$w/p" || exit 1',
+    // --no-same-owner/--no-same-permissions: the archive's uid/gid/mode are
+    // packaging dust — extracted staging files get the running user's and
+    // the umask, and the real mode semantics stay with the target, decided
+    // by the `cat >` below exactly as the per-file channel decides them.
+    'tar -x -f - --no-same-owner --no-same-permissions -C "$w/p" || exit 1',
+    'm="$w/p/_m"',
+    '[ -f "$m" ] || exit 1',
+    // The alias guard (#20 r2) is a pass of its own, before the first
+    // landing: a refusal must leave nothing written, because the exclusive
+    // redo writes the whole batch again.
+    ...(guard
+      ? [
+          "while IFS= read -r -d '' p; do",
+          `  canonical "$p" c || exit ${ALIASED_PATH_EXIT}`,
+          'done < "$m"',
+        ]
+      : []),
+    'n=0',
+    "while IFS= read -r -d '' p; do",
+    '  src="$w/p/$n"',
+    // Member names are indices, so a repeated path unpacks twice — the
+    // second line simply copies the later member over the target again,
+    // and the last content wins, exactly what per-file writes would leave.
+    '  if [ -e "$src" ]; then',
+    `    [ ! -e "$p" ] || [ -f "$p" ] || { printf '%s\\n' "$n"; exit ${NOT_A_FILE_EXIT}; }`,
+    '    d="$p"; while [ ! -d "$d" ]; do d="$(dirname -- "$d")"; done',
+    `    [ -w "$d" ] || { printf '%s\\n' "$n"; exit ${PERMISSION_DENIED_EXIT}; }`,
+    `    [ ! -e "$p" ] || [ -w "$p" ] || { printf '%s\\n' "$n"; exit ${PERMISSION_DENIED_EXIT}; }`,
+    '    mkdir -p -- "$(dirname -- "$p")" || { printf \'%s\\n\' "$n"; exit 1; }',
+    // The landing itself is WRITE_FILE_SCRIPT's landing, byte for byte:
+    // `cat >` writes through a symlink and keeps an overwritten file's
+    // mode, where a rename would swap the link and re-stamp the mode.
+    '    cat > "$p" < "$src" || { printf \'%s\\n\' "$n"; exit 1; }',
+    '  fi',
+    '  n=$((n+1))',
+    'done < "$m"',
+    'v=0',
+    "while IFS= read -r -d '' p; do",
+    '  [ -f "$p" ] || { printf \'%s\\n\' "$v"; exit 1; }',
+    '  v=$((v+1))',
+    'done < "$m"',
+    '[ "$v" -eq "$n" ] || exit 1',
+    'exit 0',
+  ].join('\n');
+}
+
+/** writeBatchScript without the alias guard: the exclusive slot's batch. */
+export const WRITE_BATCH_SCRIPT = writeBatchScript(false);
 
 /**
  * The ustar writer behind WRITE_BATCH_SCRIPT. Streams — the whole batch

@@ -78,7 +78,12 @@ import {
 import { resolveBucketSeconds, resolveWindow } from '../history';
 import { httpError } from '../http-error';
 import type { KeyedQueue } from '../keyed-queue';
-import { destroySandbox, rebuildSandbox, wakeSandbox } from '../lifecycle';
+import {
+  destroySandbox,
+  probeAwake,
+  rebuildSandbox,
+  wakeSandbox,
+} from '../lifecycle';
 import {
   classifyLifecycleError,
   lifecycleMetrics,
@@ -86,6 +91,7 @@ import {
 } from '../lifecycle-metrics';
 import { logSandboxOperations } from '../operation-log';
 import { ArchiveDisabledError, resolvePolicy } from '../policy';
+import { runInUse } from '../sandbox-use';
 import { resolveSpec } from '../spec';
 
 export interface SandboxRoutesOptions {
@@ -299,12 +305,11 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     };
   }
 
-  // Shared by every verb that uses an existing sandbox (exec, file ops):
-  // 404 for an unknown key — these verbs are not creators, an unknown key
-  // is more likely a typo than an intent to build a sandbox as a side
-  // effect — then wake whatever cold state the sandbox is in and refresh
-  // its idle clock. Must be called while holding the key's queue slot.
-  async function wakeForUse(name: string): Promise<SandboxRow> {
+  // The gate every verb that uses an existing sandbox (exec, file ops)
+  // passes first: 404 for an unknown key — these verbs are not creators, an
+  // unknown key is more likely a typo than an intent to build a sandbox as
+  // a side effect — and 409 for one only acquire can bring back.
+  function usableRow(name: string): SandboxRow {
     const existing = findByName(db, name);
     if (!existing) {
       throw httpError(404, `no sandbox named "${name}" — acquire it first`);
@@ -317,8 +322,41 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
         `sandbox "${name}" is ${existing.state} — call acquireSandbox and poll until it is ready`,
       );
     }
-    const awake = await wakeSandbox(db, executor, existing, watchers);
+    return existing;
+  }
+
+  // Wakes whatever cold state the sandbox is in and refreshes its idle
+  // clock. Must be called while holding the key's slot EXCLUSIVELY.
+  async function wakeForUse(name: string): Promise<SandboxRow> {
+    const awake = await wakeSandbox(db, executor, usableRow(name), watchers);
     return touch(db, awake.id);
+  }
+
+  // Runs a use verb's `work` on the awake sandbox under runInUse's slot
+  // discipline (#20): SHARED with the sandbox's other I/O while it is
+  // already awake — colliding only on `paths` — and escalated to the
+  // exclusive slot (wakeForUse) when it needs a real wake. Lifecycle verbs
+  // hold the slot exclusively, so neither half ever overlaps a destroy,
+  // freeze or rebuild.
+  function inUse<T>(
+    name: string,
+    label: string,
+    paths: readonly string[],
+    work: (row: SandboxRow) => Promise<T>,
+  ): Promise<T> {
+    return runInUse(
+      locks,
+      name,
+      { label, paths },
+      {
+        probe: async () => {
+          const awake = await probeAwake(executor, usableRow(name), watchers);
+          return awake && touch(db, awake.id);
+        },
+        wake: () => wakeForUse(name),
+      },
+      work,
+    );
   }
 
   // Native API convention: RPC style — every operation is a POST to a
@@ -641,16 +679,16 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     async (request) => {
       const { name, command, timeoutSeconds, cwd, env } = request.body;
 
-      // Only the wake takes the key's queue slot — seconds of executor
-      // work, the same serialization story as acquire. The exec itself
-      // runs OUTSIDE the slot: a command may legally run for hours, and
-      // holding the slot would block destroy and every other verb for its
-      // whole duration. The heartbeat keeps the scanner away; a concurrent
-      // destroy mid-exec removes the container and this exec fails with
-      // the executor's honest error — accepted, not defended against.
-      const row = await locks.run(name, () => wakeForUse(name), {
-        label: 'execCommand',
-      });
+      // Only the wake takes the key's queue slot — shared while the
+      // sandbox is already awake (no file paths: it collides with no other
+      // I/O, #20), exclusive when it needs a real wake, the same
+      // serialization story as acquire. The exec itself runs OUTSIDE the
+      // slot: a command may legally run for hours, and holding the slot
+      // would block destroy and every other verb for its whole duration.
+      // The heartbeat keeps the scanner away; a concurrent destroy mid-exec
+      // removes the container and this exec fails with the executor's
+      // honest error — accepted, not defended against.
+      const row = await inUse(name, 'execCommand', [], async (awake) => awake);
 
       const stopHeartbeat = startExecHeartbeat(
         db,
@@ -694,7 +732,10 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
   // seconds at worst), so holding the slot is cheap and buys the same
   // guarantees acquire enjoys — the scanner cannot freeze the sandbox
   // mid-write and a concurrent destroy queues up behind us instead of
-  // removing the container under our feet. No heartbeat needed.
+  // removing the container under our feet. No heartbeat needed. The slot
+  // is held SHARED (inUse, #20): file verbs on other paths and exec's wake
+  // run alongside instead of queueing behind a long write; two verbs on one
+  // path — or a path and its ancestor — still run in arrival order.
   app.post(
     '/writeFiles',
     {
@@ -707,10 +748,11 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     },
     async (request) => {
       const { name, files } = request.body;
-      return locks.run(
+      return inUse(
         name,
-        async () => {
-          const row = await wakeForUse(name);
+        'writeFiles',
+        files.map((file) => resolveSandboxPath(file.path)),
+        async (row) => {
           try {
             await executor.writeFiles(
               row.id,
@@ -729,7 +771,6 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
             })),
           };
         },
-        { label: 'writeFiles' },
       );
     },
   );
@@ -748,10 +789,11 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     },
     async (request) => {
       const { name, path, contentBase64 } = request.body;
-      return locks.run(
+      return inUse(
         name,
-        async () => {
-          const row = await wakeForUse(name);
+        'writeFile',
+        [resolveSandboxPath(path)],
+        async (row) => {
           try {
             await executor.writeFiles(row.id, [
               { path, content: Buffer.from(contentBase64, 'base64') },
@@ -762,7 +804,6 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
           touch(db, row.id);
           return { path: resolveSandboxPath(path) };
         },
-        { label: 'writeFile' },
       );
     },
   );
@@ -777,10 +818,11 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     },
     async (request) => {
       const { name, path } = request.body;
-      return locks.run(
+      return inUse(
         name,
-        async () => {
-          const row = await wakeForUse(name);
+        'readFile',
+        [resolveSandboxPath(path)],
+        async (row) => {
           let content: Buffer;
           try {
             content = await executor.readFile(row.id, path);
@@ -793,7 +835,6 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
             contentBase64: content.toString('base64'),
           };
         },
-        { label: 'readFile' },
       );
     },
   );
@@ -811,10 +852,11 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     },
     async (request) => {
       const { name, paths } = request.body;
-      return locks.run(
+      return inUse(
         name,
-        async () => {
-          const row = await wakeForUse(name);
+        'readFiles',
+        paths.map((path) => resolveSandboxPath(path)),
+        async (row) => {
           const files: { path: string; contentBase64: string }[] = [];
           let totalBytes = 0;
           for (const path of paths) {
@@ -839,7 +881,6 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
           touch(db, row.id);
           return { files };
         },
-        { label: 'readFiles' },
       );
     },
   );

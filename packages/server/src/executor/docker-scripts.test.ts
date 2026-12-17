@@ -1,10 +1,12 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   chmod,
+  link,
   lstat,
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rm,
   stat,
   symlink,
@@ -12,9 +14,12 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { CappedBuffer } from './docker-streams';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import {
+  ALIASED_PATH_EXIT,
+  aliasGuarded,
+  buildWriteBatchTar,
+  failingIndex,
   NOT_A_FILE_EXIT,
   PERMISSION_DENIED_EXIT,
   READ_FILE_RANGE_SCRIPT,
@@ -22,13 +27,13 @@ import {
   READ_FILE_STREAM_SCRIPT,
   WRITE_BATCH_SCRIPT,
   WRITE_FILE_SCRIPT,
-  buildWriteBatchTar,
-  failingIndex,
   writeBatchError,
+  writeBatchScript,
   writtenBeforeFailure,
 } from './docker-scripts';
-import { NotAFileError, PermissionDeniedError } from './executor';
+import { CappedBuffer } from './docker-streams';
 import type { FileToWrite } from './executor';
+import { NotAFileError, PermissionDeniedError } from './executor';
 
 /**
  * The permission-refusal branch of the file-op scripts, run the way the
@@ -172,9 +177,7 @@ function runBatchScript(stdin: Buffer): Promise<BatchRun> {
 }
 
 /** Members of an ustar archive, read straight off the bytes. */
-function tarMembers(
-  archive: Buffer,
-): Array<{ name: string; data: Buffer }> {
+function tarMembers(archive: Buffer): Array<{ name: string; data: Buffer }> {
   const members: Array<{ name: string; data: Buffer }> = [];
   let offset = 0;
   while (offset + 512 <= archive.length) {
@@ -227,11 +230,23 @@ describe('the batch failure protocol: stdout index -> typed error', () => {
 
   it('the private exit codes map onto the typed per-file errors, path named', () => {
     const paths = ['/home/user/a.txt', '/home/user', '/home/user/c.txt'];
-    const notAFile = writeBatchError(NOT_A_FILE_EXIT, stdoutOf('1\n'), '', paths, 'box');
+    const notAFile = writeBatchError(
+      NOT_A_FILE_EXIT,
+      stdoutOf('1\n'),
+      '',
+      paths,
+      'box',
+    );
     expect(notAFile).toBeInstanceOf(NotAFileError);
     expect(notAFile.message).toBe('not a regular file: /home/user');
 
-    const denied = writeBatchError(PERMISSION_DENIED_EXIT, stdoutOf('2\n'), '', paths, 'box');
+    const denied = writeBatchError(
+      PERMISSION_DENIED_EXIT,
+      stdoutOf('2\n'),
+      '',
+      paths,
+      'box',
+    );
     expect(denied).toBeInstanceOf(PermissionDeniedError);
     expect(denied.message).toBe(
       'cannot write /home/user/c.txt: the sandbox user lacks write permission there — use a workspace-relative path (lands under /home/user) or another user-writable absolute path',
@@ -286,7 +301,9 @@ describe('buildWriteBatchTar: the manifest-and-index ustar shape', () => {
     ];
     const archive = await batchArchive(files, ['/a', '/b']);
     const listing = await new Promise<string>((resolve, reject) => {
-      const child = spawn('tar', ['-t', '-f', '-'], { stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = spawn('tar', ['-t', '-f', '-'], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
       const out: Buffer[] = [];
       child.stdout.on('data', (c: Buffer) => out.push(c));
       child.on('error', reject);
@@ -355,9 +372,9 @@ describe('WRITE_BATCH_SCRIPT against a live bash', () => {
     expect(run.exit).toBe(0);
     expect(run.stdout).toBe('');
     expect(await readFile(path.join(root, 'one.txt'), 'utf8')).toBe('first');
-    expect(
-      await readFile(path.join(root, 'made/up/deep/two.bin')),
-    ).toEqual(Buffer.from([1, 2, 3, 0, 255]));
+    expect(await readFile(path.join(root, 'made/up/deep/two.bin'))).toEqual(
+      Buffer.from([1, 2, 3, 0, 255]),
+    );
     expect(await readFile(path.join(root, 'old.txt'), 'utf8')).toBe('fresh');
   });
 
@@ -376,7 +393,10 @@ describe('WRITE_BATCH_SCRIPT against a live bash', () => {
       { path: link, content: Buffer.from('after') },
     ];
     const run = await runBatchScript(
-      await batchArchive(files, files.map((f) => f.path)),
+      await batchArchive(
+        files,
+        files.map((f) => f.path),
+      ),
     );
     expect(run.exit).toBe(0);
     // The link still links (lstat: stat would follow it); the pointed-to
@@ -396,7 +416,10 @@ describe('WRITE_BATCH_SCRIPT against a live bash', () => {
       { path: `${root}/after.txt`, content: Buffer.from('never') },
     ];
     const run = await runBatchScript(
-      await batchArchive(files, files.map((f) => f.path)),
+      await batchArchive(
+        files,
+        files.map((f) => f.path),
+      ),
     );
     expect(run.exit).toBe(NOT_A_FILE_EXIT);
     expect(run.stdout).toBe('1\n');
@@ -413,7 +436,10 @@ describe('WRITE_BATCH_SCRIPT against a live bash', () => {
       { path: `${root}/dup.txt`, content: Buffer.from('newer') },
     ];
     const run = await runBatchScript(
-      await batchArchive(files, files.map((f) => f.path)),
+      await batchArchive(
+        files,
+        files.map((f) => f.path),
+      ),
     );
     expect(run.exit).toBe(0);
     expect(await readFile(path.join(root, 'dup.txt'), 'utf8')).toBe('newer');
@@ -429,7 +455,10 @@ describe('WRITE_BATCH_SCRIPT against a live bash', () => {
       { path: target, content: Buffer.from('new') },
     ];
     const run = await runBatchScript(
-      await batchArchive(files, files.map((f) => f.path)),
+      await batchArchive(
+        files,
+        files.map((f) => f.path),
+      ),
     );
     expect(run.exit).toBe(0);
     expect((await stat(target)).mode & 0o777).toBe(0o640);
@@ -453,7 +482,11 @@ describe('WRITE_BATCH_SCRIPT against a live bash', () => {
     const members = tarMembers(archive);
     const truncated = archive.subarray(
       0,
-      archive.length - 512 - members[2]!.data.length - ((512 - (members[2]!.data.length % 512)) % 512) - 1024,
+      archive.length -
+        512 -
+        members[2]!.data.length -
+        ((512 - (members[2]!.data.length % 512)) % 512) -
+        1024,
     );
     const run = await runBatchScript(truncated);
     expect(run.exit).toBe(1);
@@ -473,7 +506,10 @@ describe('WRITE_BATCH_SCRIPT against a live bash', () => {
         { path: frozen, content: Buffer.from('new') },
       ];
       const run = await runBatchScript(
-        await batchArchive(files, files.map((f) => f.path)),
+        await batchArchive(
+          files,
+          files.map((f) => f.path),
+        ),
       );
       expect(run.exit).toBe(PERMISSION_DENIED_EXIT);
       expect(run.stdout).toBe('0\n');
@@ -498,11 +534,220 @@ describe('WRITE_BATCH_SCRIPT against a live bash', () => {
         },
       ];
       const run = await runBatchScript(
-        await batchArchive(files, files.map((f) => f.path)),
+        await batchArchive(
+          files,
+          files.map((f) => f.path),
+        ),
       );
       expect(run.exit).toBe(PERMISSION_DENIED_EXIT);
       expect(run.stdout).toBe('1\n');
       expect(await readFile(path.join(root, 'ok.txt'), 'utf8')).toBe('fine');
     },
   );
+});
+
+/**
+ * The alias guard (#20 r2), run on the host the way the executor runs it.
+ * It needs GNU realpath -m and stat -c, which are native on the Linux CI
+ * runner. On a Mac dev box the Homebrew coreutils (grealpath, gstat) are
+ * shimmed in front of PATH under their GNU names. Without either, only
+ * the fail-closed case runs.
+ */
+describe('alias guard scripts (#20 r2)', () => {
+  const roots: string[] = [];
+  let shimDir: string | undefined;
+
+  afterEach(async () => {
+    for (const root of roots.splice(0)) {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  afterAll(async () => {
+    if (shimDir !== undefined)
+      await rm(shimDir, { recursive: true, force: true });
+  });
+
+  function gnuWorks(env: NodeJS.ProcessEnv): boolean {
+    const probe = spawnSync(
+      'bash',
+      ['-c', 'realpath -m -- /x/y >/dev/null && stat -c %h -- / >/dev/null'],
+      { env, stdio: 'ignore' },
+    );
+    return probe.status === 0;
+  }
+
+  /** An env whose PATH resolves realpath/stat to the GNU tools, or undefined. */
+  function gnuEnv(): NodeJS.ProcessEnv | undefined {
+    if (gnuWorks(process.env)) return process.env;
+    const g = spawnSync(
+      'bash',
+      ['-c', 'command -v grealpath && command -v gstat'],
+      {
+        encoding: 'utf8',
+      },
+    );
+    if (g.status !== 0) return undefined;
+    const [grealpath, gstat] = g.stdout.trim().split('\n');
+    if (!grealpath || !gstat) return undefined;
+    shimDir ??= (() => {
+      const dir = spawnSync('mktemp', ['-d'], {
+        encoding: 'utf8',
+      }).stdout.trim();
+      spawnSync('ln', ['-s', grealpath, `${dir}/realpath`]);
+      spawnSync('ln', ['-s', gstat, `${dir}/stat`]);
+      return dir;
+    })();
+    const env = { ...process.env, PATH: `${shimDir}:${process.env.PATH}` };
+    return gnuWorks(env) ? env : undefined;
+  }
+
+  const env = gnuEnv();
+
+  function run(
+    script: string,
+    args: string[],
+    opts: { env?: NodeJS.ProcessEnv; stdin?: Buffer } = {},
+  ): Promise<{ exit: number; stdout: string }> {
+    return new Promise((resolve, reject) => {
+      const child = spawn('bash', ['-c', script, 'bash', ...args], {
+        env: opts.env ?? env,
+        stdio: ['pipe', 'pipe', 'ignore'],
+      });
+      const chunks: Buffer[] = [];
+      child.stdout.on('data', (c: Buffer) => chunks.push(c));
+      child.on('error', reject);
+      child.on('exit', (code) =>
+        resolve({
+          exit: code ?? -1,
+          stdout: Buffer.concat(chunks).toString('utf8'),
+        }),
+      );
+      child.stdin.end(opts.stdin ?? Buffer.alloc(0));
+    });
+  }
+
+  /** A canonical scratch root (macOS tmpdir is itself behind /var -> /private/var). */
+  async function scratch(): Promise<string> {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), 'alias-')));
+    roots.push(root);
+    return root;
+  }
+
+  it.skipIf(env === undefined)(
+    'a canonical path passes: the script body runs',
+    async () => {
+      const root = await scratch();
+      await writeFile(path.join(root, 'f.txt'), 'x');
+      const guarded = aliasGuarded('echo ran', ['$1'], true);
+      expect(await run(guarded, [path.join(root, 'f.txt')])).toEqual({
+        exit: 0,
+        stdout: 'ran\n',
+      });
+      // Not yet existing (a write's target) is canonical too.
+      expect((await run(guarded, [path.join(root, 'new', 'g.txt')])).exit).toBe(
+        0,
+      );
+    },
+  );
+
+  it.skipIf(env === undefined)(
+    'a symlink anywhere in the path refuses before the body runs',
+    async () => {
+      const root = await scratch();
+      await mkdir(path.join(root, 'real'));
+      await writeFile(path.join(root, 'real', 'f.txt'), 'x');
+      await symlink(
+        path.join(root, 'real', 'f.txt'),
+        path.join(root, 'link.txt'),
+      );
+      await symlink(path.join(root, 'real'), path.join(root, 'dirlink'));
+      const guarded = aliasGuarded('echo ran', ['$1']);
+      for (const alias of [
+        path.join(root, 'link.txt'),
+        path.join(root, 'dirlink', 'f.txt'),
+        // A write's target under a symlinked directory, not existing yet.
+        path.join(root, 'dirlink', 'new.txt'),
+      ]) {
+        expect(await run(guarded, [alias])).toEqual({
+          exit: ALIASED_PATH_EXIT,
+          stdout: '',
+        });
+      }
+      // Every named parameter is checked: move's destination too.
+      const move = aliasGuarded('echo ran', ['$1', '$2']);
+      expect(
+        (
+          await run(move, [
+            path.join(root, 'real', 'f.txt'),
+            path.join(root, 'dirlink', 'g'),
+          ])
+        ).exit,
+      ).toBe(ALIASED_PATH_EXIT);
+    },
+  );
+
+  it.skipIf(env === undefined)(
+    'a hard-linked file refuses for the content verbs only',
+    async () => {
+      const root = await scratch();
+      await writeFile(path.join(root, 'a.txt'), 'x');
+      await link(path.join(root, 'a.txt'), path.join(root, 'b.txt'));
+      const content = aliasGuarded('echo ran', ['$1'], true);
+      expect((await run(content, [path.join(root, 'b.txt')])).exit).toBe(
+        ALIASED_PATH_EXIT,
+      );
+      const meta = aliasGuarded('echo ran', ['$1']);
+      expect((await run(meta, [path.join(root, 'b.txt')])).exit).toBe(0);
+    },
+  );
+
+  it.skipIf(env === undefined)(
+    'the guarded batch refuses an aliased manifest path before landing anything',
+    async () => {
+      const root = await scratch();
+      await mkdir(path.join(root, 'real'));
+      await symlink(path.join(root, 'real'), path.join(root, 'dirlink'));
+      const files: FileToWrite[] = [
+        { path: 'ok.txt', content: Buffer.from('first') },
+        { path: 'aliased.txt', content: Buffer.from('second') },
+      ];
+      const paths = [
+        path.join(root, 'ok.txt'),
+        path.join(root, 'dirlink', 'aliased.txt'),
+      ];
+      const archive = await batchArchive(files, paths);
+      const guarded = await run(writeBatchScript(true), [], { stdin: archive });
+      expect(guarded.exit).toBe(ALIASED_PATH_EXIT);
+      // Nothing landed — not even the canonical file ahead of the alias.
+      await expect(lstat(path.join(root, 'ok.txt'))).rejects.toThrow();
+      // Unguarded (the exclusive redo), the same batch writes through.
+      const plain = await run(writeBatchScript(false), [], { stdin: archive });
+      expect(plain.exit).toBe(0);
+      expect(
+        await readFile(path.join(root, 'real', 'aliased.txt'), 'utf8'),
+      ).toBe('second');
+      expect(writeBatchScript(false)).toBe(WRITE_BATCH_SCRIPT);
+    },
+  );
+
+  it('fails closed without GNU realpath: refused, never treated as canonical', async () => {
+    const root = await scratch();
+    const empty = await mkdtemp(path.join(tmpdir(), 'nopath-'));
+    roots.push(empty);
+    // bash by absolute path; nothing else resolvable on PATH.
+    const bash = spawnSync('bash', ['-c', 'command -v bash'], {
+      encoding: 'utf8',
+    }).stdout.trim();
+    const result = await new Promise<number>((resolve, reject) => {
+      const child = spawn(
+        bash,
+        ['-c', aliasGuarded('echo ran', ['$1']), 'bash', path.join(root, 'f')],
+        { env: { PATH: empty }, stdio: 'ignore' },
+      );
+      child.on('exit', (code) => resolve(code ?? -1));
+      child.on('error', reject);
+    });
+    expect(result).toBe(ALIASED_PATH_EXIT);
+  });
 });

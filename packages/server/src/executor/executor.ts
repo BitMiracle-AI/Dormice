@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 /**
  * What a container runtime can observe about a container. Coarser than the
  * ledger's five lifecycle states on purpose: reality knows nothing about
@@ -244,6 +246,55 @@ export class PermissionDeniedError extends Error {}
  * taxonomy its message is not contract-pinned.
  */
 export class DiskFullError extends Error {}
+
+/**
+ * The alias guard's refusal (#20 r2), thrown before the verb has touched
+ * anything. A path named under withAliasGuard is not canonical: some
+ * component of it is a symlink, so the path is not its own realpath. Or,
+ * for the content verbs (readFile, writeFiles), it names an existing
+ * regular file with more than one hard link. Never an answer to a
+ * caller: the use-verb layer (sandbox-use.runInUse) treats it as "this
+ * path may alias another" and redoes the verb under the exclusive slot,
+ * where no guard applies.
+ */
+export class AliasedPathError extends Error {}
+
+const aliasGuard = new AsyncLocalStorage<boolean>();
+
+/**
+ * Runs `fn` with the alias guard on (#20 r2): the path verbs the shared
+ * slot claims paths for (writeFiles, readFile, listDir, statEntry,
+ * makeDir, move, remove), called inside it, refuse a non-canonical path
+ * with AliasedPathError before touching anything (see AliasedPathError
+ * for what counts). This is how
+ * the shared slot's path collisions stay honest. The daemon keys them on
+ * path strings, and two different strings (a symlink and its target, or
+ * two hard links) can name one file. Under the guard, any operation that
+ * got its shared slot from a string naming a file by an alias steps back
+ * to the exclusive slot, which collides with everything. Two canonical
+ * strings that name one file must be equal. The check happens inside the
+ * verb's own in-container script, the one place that sees the sandbox's
+ * filesystem as the verb will, so it costs no extra exec (each gVisor
+ * exec costs about 2.5s, #22). An ambient context rather than a parameter
+ * on every file verb: only the use-verb layer turns it on, and the
+ * executors read it at the single point where they build the script.
+ */
+export function withAliasGuard<T>(fn: () => Promise<T>): Promise<T> {
+  return aliasGuard.run(true, fn);
+}
+
+/**
+ * Runs `fn` with the alias guard off: for an executor's internal follow-up
+ * reads (move's closing stat) that are not part of the claim.
+ */
+export function withoutAliasGuard<T>(fn: () => Promise<T>): Promise<T> {
+  return aliasGuard.run(false, fn);
+}
+
+/** Whether the calling verb runs under withAliasGuard. */
+export function aliasGuardActive(): boolean {
+  return aliasGuard.getStore() === true;
+}
 
 /**
  * A template image could not be pulled at a cold wake: the registry

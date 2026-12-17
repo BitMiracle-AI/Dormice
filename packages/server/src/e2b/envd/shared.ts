@@ -10,7 +10,8 @@ import {
   NotAFileError,
 } from '../../executor/executor';
 import { LockQueueTimeout } from '../../keyed-queue';
-import { wakeSandbox } from '../../lifecycle';
+import { probeAwake, wakeSandbox } from '../../lifecycle';
+import { runInUse } from '../../sandbox-use';
 import type { E2bDeps } from '../deps';
 import { connectError, E2bError, envelope, FLAG_END_STREAM } from '../protocol';
 import { e2bView } from '../view';
@@ -190,13 +191,19 @@ export interface EnvdContext extends E2bDeps {
   requireRunningRow(sandboxId: string): SandboxRow;
   /** Current ledger state says the container can receive a cleanup signal. */
   isRunnable(sandboxId: string): boolean;
-  /** Wake under the key's slot, like every native verb. */
+  /** Wake under the key's slot, like every native verb (shared when already awake, #20). */
   wakeForUse(sandboxId: string, label: string): Promise<SandboxRow>;
-  /** Unary filesystem RPCs run entirely in the key's slot, like native file verbs. */
+  /**
+   * Unary filesystem RPCs run entirely in the key's slot, like native file
+   * verbs. With `paths` (normalized, resolveSandboxPath) the slot is held
+   * shared like theirs (#20); without, exclusively — for work that is not
+   * plain file I/O (a watcher registration).
+   */
   inSlot<T>(
     sandboxId: string,
     label: string,
     work: (row: SandboxRow) => Promise<T>,
+    opts?: { paths: readonly string[] },
   ): Promise<T>;
   /** Serializes daemon-memory work without waking or touching the sandbox. */
   withoutWake<T>(
@@ -313,39 +320,74 @@ export function createEnvdContext(deps: E2bDeps): EnvdContext {
     return findById(db, sandboxId)?.state === 'active';
   }
 
-  async function wakeForUse(
+  /** Under the exclusive slot: the full wake of a logically-running sandbox. */
+  async function wakeRunning(sandboxId: string): Promise<SandboxRow> {
+    const fresh = requireRunningRow(sandboxId);
+    const awake = await wakeSandbox(db, executor, fresh, deps.watchers);
+    return touch(db, awake.id);
+  }
+
+  /**
+   * runInUse in this surface's dialect (#20): shared while the sandbox is
+   * already awake, colliding only on `paths`; escalated to the exclusive
+   * slot for a real wake. A queue wait past the ceiling is busyError's 429.
+   */
+  async function inUse<T>(
     sandboxId: string,
     label: string,
-  ): Promise<SandboxRow> {
+    paths: readonly string[],
+    work: (row: SandboxRow) => Promise<T>,
+  ): Promise<T> {
     // The logical gate first: a paused-by-deadline sandbox answers 502
     // whether it is frozen or archived — restoring it for a request that
     // will be refused anyway would waste a whole restore.
     const before = requireRunningRow(sandboxId);
     await joinRestore(sandboxId);
-    return slot(before.name, label, async () => {
-      const fresh = requireRunningRow(sandboxId);
-      const awake = await wakeSandbox(db, executor, fresh, deps.watchers);
-      return touch(db, awake.id);
-    });
+    try {
+      return await runInUse(
+        locks,
+        before.name,
+        { label, paths },
+        {
+          probe: async () => {
+            const fresh = requireRunningRow(sandboxId);
+            const awake = await probeAwake(executor, fresh, deps.watchers);
+            return awake && touch(db, awake.id);
+          },
+          wake: () => wakeRunning(sandboxId),
+        },
+        work,
+      );
+    } catch (error) {
+      throw busyError(error);
+    }
+  }
+
+  function wakeForUse(sandboxId: string, label: string): Promise<SandboxRow> {
+    return inUse(sandboxId, label, [], async (row) => row);
   }
 
   async function inSlot<T>(
     sandboxId: string,
     label: string,
     work: (row: SandboxRow) => Promise<T>,
+    opts?: { paths: readonly string[] },
   ): Promise<T> {
-    const before = requireRunningRow(sandboxId);
-    await joinRestore(sandboxId);
-    return slot(before.name, label, async () => {
-      const fresh = requireRunningRow(sandboxId);
-      const awake = await wakeSandbox(db, executor, fresh, deps.watchers);
-      const row = touch(db, awake.id);
+    const guarded = async (row: SandboxRow) => {
       try {
         return await work(row);
       } catch (error) {
         throw toConnectError(error);
       }
-    });
+    };
+    if (opts !== undefined) {
+      return inUse(sandboxId, label, opts.paths, guarded);
+    }
+    const before = requireRunningRow(sandboxId);
+    await joinRestore(sandboxId);
+    return slot(before.name, label, async () =>
+      guarded(await wakeRunning(sandboxId)),
+    );
   }
 
   async function withoutWake<T>(

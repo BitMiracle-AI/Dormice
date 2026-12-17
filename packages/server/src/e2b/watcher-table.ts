@@ -257,6 +257,24 @@ export class WatcherTable {
     return true;
   }
 
+  /**
+   * Whether a wake still owes this sandbox deferred cleanup (#20): the
+   * shared fast path of the use verbs (lifecycle.probeAwake) reaps nothing
+   * — two concurrent reapers would stop one record twice — so a sandbox
+   * with retired records takes the exclusive wake, which reaps them. A
+   * cleanup that keeps failing keeps its record retired, and that sandbox's
+   * use verbs keep taking the exclusive slot: the pre-#20 behavior, never
+   * worse.
+   */
+  hasDeferred(sandboxId: string): boolean {
+    for (const record of this.records.values()) {
+      if (record.sandboxId === sandboxId && record.state === 'retired') {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Reaps all deferred polling and streaming cleanup after a legitimate wake. */
   async reapDeferred(sandboxId: string): Promise<void> {
     const retired = [...this.records.values()].filter(

@@ -8,6 +8,8 @@ import {
   resolveSandboxPath,
 } from '@dormice/shared';
 import {
+  AliasedPathError,
+  aliasGuardActive,
   type ByteRange,
   type ContainerState,
   type CreateOptions,
@@ -349,6 +351,57 @@ export class FakeExecutor implements Executor {
    * ends it even though the files it watched survive.
    */
   private readonly watchers = new Map<string, Set<FakeWatcher>>();
+  /**
+   * Symlinks per sandbox, link -> target (both normalized, absolute): the
+   * model of `ln -s` run by the sandbox's own processes (#20 r2). They exist
+   * for path resolution only. A path through a link reads and writes the
+   * target, and under withAliasGuard the path verbs refuse it with
+   * AliasedPathError, as the docker executor's guard does. Links are not
+   * disk nodes (listings do not show them) and hard links are not modeled.
+   */
+  private readonly links = new Map<string, Map<string, string>>();
+
+  /** Test hook: plant a symlink `link` -> `target` in the sandbox (#20 r2). */
+  symlink(sandboxId: string, link: string, target: string): void {
+    const links = this.links.get(sandboxId) ?? new Map<string, string>();
+    links.set(resolveSandboxPath(link), resolveSandboxPath(target));
+    this.links.set(sandboxId, links);
+  }
+
+  /** `resolved` with every symlink in it followed: the fake's realpath. */
+  private realpathOf(sandboxId: string, resolved: string): string {
+    const links = this.links.get(sandboxId);
+    if (links === undefined) return resolved;
+    let path = resolved;
+    // 40: the kernel's ELOOP bound; a loop past it just stops resolving.
+    for (let hops = 0; hops < 40; hops++) {
+      let next: string | undefined;
+      for (const [link, target] of links) {
+        if (path === link || path.startsWith(`${link}/`)) {
+          next = target + path.slice(link.length);
+          break;
+        }
+      }
+      if (next === undefined) return path;
+      path = next;
+    }
+    return path;
+  }
+
+  /**
+   * A path verb's path: normalized, symlinks followed, and under
+   * withAliasGuard refused when it is not its own realpath (#20 r2).
+   */
+  protected pathOf(sandboxId: string, path: string): string {
+    const resolved = resolveSandboxPath(path);
+    const real = this.realpathOf(sandboxId, resolved);
+    if (real !== resolved && aliasGuardActive()) {
+      throw new AliasedPathError(
+        `not canonical (symlink or hard link): ${resolved}`,
+      );
+    }
+    return real;
+  }
 
   /** Test hook: what does "reality" say about this sandbox? */
   stateOf(sandboxId: string): ContainerState | undefined {
@@ -943,19 +996,21 @@ export class FakeExecutor implements Executor {
   async writeFiles(sandboxId: string, files: FileToWrite[]): Promise<void> {
     this.expect(sandboxId, 'running');
     const disk = this.disk(sandboxId);
-    for (const file of files) {
+    // Every path first: a guard refusal lands nothing, like the script's.
+    const paths = files.map((file) => this.pathOf(sandboxId, file.path));
+    files.forEach((file, i) => {
       // Copy on the way in: the caller's buffer is theirs to reuse.
       this.writeNode(
         sandboxId,
         disk,
-        resolveSandboxPath(file.path),
+        paths[i] as string,
         Buffer.from(file.content),
       );
-    }
+    });
   }
 
   async readFile(sandboxId: string, path: string): Promise<Buffer> {
-    const node = this.fileNode(sandboxId, resolveSandboxPath(path));
+    const node = this.fileNode(sandboxId, this.pathOf(sandboxId, path));
     if (node.content.length > FILE_SIZE_LIMIT_BYTES) {
       throw new FileTooLargeError(
         `file too large: ${resolveSandboxPath(path)} is ${node.content.length} bytes, limit ${FILE_SIZE_LIMIT_BYTES}`,
@@ -1003,7 +1058,7 @@ export class FakeExecutor implements Executor {
   ): Promise<SandboxEntry[]> {
     this.expect(sandboxId, 'running');
     const disk = this.disk(sandboxId);
-    const base = resolveSandboxPath(path);
+    const base = this.pathOf(sandboxId, path);
     const node = disk.get(base);
     if (!node) throw new FileNotFoundError(`no such file: ${base}`);
     if (node.type !== 'dir') {
@@ -1023,7 +1078,7 @@ export class FakeExecutor implements Executor {
 
   async statEntry(sandboxId: string, path: string): Promise<SandboxEntry> {
     this.expect(sandboxId, 'running');
-    const resolved = resolveSandboxPath(path);
+    const resolved = this.pathOf(sandboxId, path);
     const node = this.disk(sandboxId).get(resolved);
     if (!node) throw new FileNotFoundError(`no such file: ${resolved}`);
     return entryFor(resolved, node);
@@ -1032,7 +1087,7 @@ export class FakeExecutor implements Executor {
   async makeDir(sandboxId: string, path: string): Promise<boolean> {
     this.expect(sandboxId, 'running');
     const disk = this.disk(sandboxId);
-    const resolved = resolveSandboxPath(path);
+    const resolved = this.pathOf(sandboxId, path);
     if (disk.has(resolved)) return false;
     const now = new Date().toISOString();
     this.ensureParents(sandboxId, disk, resolved);
@@ -1048,8 +1103,8 @@ export class FakeExecutor implements Executor {
   ): Promise<SandboxEntry> {
     this.expect(sandboxId, 'running');
     const disk = this.disk(sandboxId);
-    const source = resolveSandboxPath(from);
-    const destination = resolveSandboxPath(to);
+    const source = this.pathOf(sandboxId, from);
+    const destination = this.pathOf(sandboxId, to);
     const node = disk.get(source);
     if (!node) throw new FileNotFoundError(`no such file: ${source}`);
     if (BUILTIN_DIRS[source]) {
@@ -1081,7 +1136,7 @@ export class FakeExecutor implements Executor {
   async remove(sandboxId: string, path: string): Promise<void> {
     this.expect(sandboxId, 'running');
     const disk = this.disk(sandboxId);
-    const resolved = resolveSandboxPath(path);
+    const resolved = this.pathOf(sandboxId, path);
     const node = disk.get(resolved);
     if (!node) throw new FileNotFoundError(`no such file: ${resolved}`);
     if (BUILTIN_DIRS[resolved]) {

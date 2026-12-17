@@ -247,6 +247,31 @@ export async function rebuildSandbox(
 }
 
 /**
+ * The active arm of wakeSandbox minus every state change (#20): the row
+ * back, logged as the same `sandbox.wake` active line, when the sandbox is
+ * awake and owes nothing — ledger active, container alive (one exitOf
+ * inspect), no deferred watcher cleanup. Anything else answers undefined
+ * and the caller takes the exclusive slot for the real wakeSandbox, which
+ * records the death, cold-starts or reaps. Safe under a SHARED slot because
+ * it only reads: shared holders never coexist with a freeze, stop, destroy
+ * or rebuild, so the row it checked stays true for the shared hold.
+ */
+export async function probeAwake(
+  executor: Executor,
+  row: SandboxRow,
+  watchers?: WatcherTable,
+): Promise<SandboxRow | undefined> {
+  if (row.state !== 'active') return undefined;
+  if (watchers?.hasDeferred(row.id)) return undefined;
+  const started = Date.now();
+  const exit = await executor.exitOf(row.id);
+  if (exit !== null) return undefined;
+  const exitOfMs = Date.now() - started;
+  logWake(row.id, 'active', { exitOf: exitOfMs }, exitOfMs);
+  return row;
+}
+
+/**
  * Brings a sandbox in any cold state back to active. No-op when already
  * active.
  *

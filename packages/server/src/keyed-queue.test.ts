@@ -2,6 +2,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  ESCALATE,
   KeyedQueue,
   LOCK_MAX_WAIT_MS,
   LockQueueTimeout,
@@ -427,11 +428,13 @@ describe('KeyedQueue keeps no dead waiters (#21 r2)', () => {
     for (let batch = 0; batch < 3; batch++) {
       await Promise.all(
         Array.from({ length: 1000 }, () =>
-          queue.run('k', async () => 'never').catch((error: object) => {
-            // The rejection reason is what a promise-chain link holding the
-            // dead task would keep alive; the caller drops it right here.
-            refs.push(new WeakRef(error));
-          }),
+          queue
+            .run('k', async () => 'never')
+            .catch((error: object) => {
+              // The rejection reason is what a promise-chain link holding the
+              // dead task would keep alive; the caller drops it right here.
+              refs.push(new WeakRef(error));
+            }),
         ),
       );
     }
@@ -506,5 +509,507 @@ describe('KeyedQueue re-checks the ceiling at grant time (#21 r2)', () => {
     held.open();
     await holder;
     await expect(waiter).resolves.toBe('served');
+  });
+});
+
+describe('KeyedQueue shared mode (#20)', () => {
+  /** Yields enough microtask turns for granted waiters to start. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  /** A task that records it started and holds until its gate opens. */
+  function held(started: string[], name: string) {
+    const g = gate();
+    return {
+      ...g,
+      task: async () => {
+        started.push(name);
+        await g.opened;
+        return name;
+      },
+    };
+  }
+
+  it('shared tasks without paths hold the key side by side', async () => {
+    const queue = new KeyedQueue();
+    const started: string[] = [];
+    const a = held(started, 'a');
+    const b = held(started, 'b');
+    const pa = queue.run('k', a.task, { mode: 'shared', label: 'exec' });
+    const pb = queue.run('k', b.task, { mode: 'shared', label: 'readFile' });
+    await settle();
+    expect(started).toEqual(['a', 'b']);
+    expect(queue.depth('k')).toBe(2);
+    a.open();
+    b.open();
+    await expect(Promise.all([pa, pb])).resolves.toEqual(['a', 'b']);
+    expect(queue.depth('k')).toBe(0);
+  });
+
+  it('the Case#26 shape: a long writeFiles no longer holds a readFile of another path', async () => {
+    const queue = new KeyedQueue();
+    const started: string[] = [];
+    const write = held(started, 'write');
+    const pw = queue.run('oma-4c5a7d', write.task, {
+      mode: 'shared',
+      label: 'writeFiles',
+      paths: ['/home/user/a.txt', '/home/user/b.txt'],
+    });
+    const read = await queue.run('oma-4c5a7d', async () => 'read', {
+      mode: 'shared',
+      label: 'readFile',
+      paths: ['/home/user/c.txt'],
+    });
+    expect(read).toBe('read');
+    expect(started).toEqual(['write']);
+    write.open();
+    await pw;
+  });
+
+  it('shared tasks on one path — or a path and its ancestor — run in arrival order', async () => {
+    const queue = new KeyedQueue();
+    const started: string[] = [];
+    const first = held(started, 'first');
+    const second = held(started, 'second');
+    const third = held(started, 'third');
+    const p1 = queue.run('k', first.task, {
+      mode: 'shared',
+      paths: ['/home/user/x'],
+    });
+    const p2 = queue.run('k', second.task, {
+      mode: 'shared',
+      paths: ['/home/user/x'],
+    });
+    // An ancestor directory collides with everything beneath it.
+    const p3 = queue.run('k', third.task, {
+      mode: 'shared',
+      paths: ['/home'],
+    });
+    await settle();
+    expect(started).toEqual(['first']);
+    first.open();
+    await p1;
+    await settle();
+    expect(started).toEqual(['first', 'second']);
+    second.open();
+    await p2;
+    await settle();
+    expect(started).toEqual(['first', 'second', 'third']);
+    third.open();
+    await p3;
+  });
+
+  it('a sibling path that only shares a name prefix does not collide', async () => {
+    const queue = new KeyedQueue();
+    const started: string[] = [];
+    const a = held(started, 'a');
+    const pa = queue.run('k', a.task, {
+      mode: 'shared',
+      paths: ['/home/user/a'],
+    });
+    await queue.run('k', async () => started.push('ab'), {
+      mode: 'shared',
+      paths: ['/home/user/ab'],
+    });
+    expect(started).toEqual(['a', 'ab']);
+    a.open();
+    await pa;
+  });
+
+  it('an exclusive task waits for every shared holder, then holds the key alone', async () => {
+    const queue = new KeyedQueue();
+    const started: string[] = [];
+    const a = held(started, 'a');
+    const b = held(started, 'b');
+    const pa = queue.run('k', a.task, { mode: 'shared' });
+    const pb = queue.run('k', b.task, { mode: 'shared' });
+    let destroyRan = false;
+    const destroy = queue.run(
+      'k',
+      async () => {
+        destroyRan = true;
+      },
+      { label: 'destroySandbox' },
+    );
+    await settle();
+    a.open();
+    await pa;
+    await settle();
+    // One shared holder left: still not alone.
+    expect(destroyRan).toBe(false);
+    b.open();
+    await pb;
+    await destroy;
+    expect(destroyRan).toBe(true);
+  });
+
+  it('a shared task arriving behind a queued exclusive one waits its turn — no starvation', async () => {
+    const queue = new KeyedQueue();
+    const order: string[] = [];
+    const a = held(order, 'shared-1');
+    const pa = queue.run('k', a.task, { mode: 'shared' });
+    const destroy = queue.run('k', async () => {
+      order.push('destroy');
+    });
+    // Compatible with the holder, but the destroy is ahead in line.
+    const late = queue.run('k', async () => order.push('shared-2'), {
+      mode: 'shared',
+    });
+    await settle();
+    expect(order).toEqual(['shared-1']);
+    a.open();
+    await Promise.all([pa, destroy, late]);
+    expect(order).toEqual(['shared-1', 'destroy', 'shared-2']);
+  });
+
+  it('shared tasks wait behind an exclusive holder, then are granted together', async () => {
+    const queue = new KeyedQueue();
+    const started: string[] = [];
+    const lifecycle = gate();
+    const pl = queue.run('k', () => lifecycle.opened, {
+      label: 'acquireSandbox',
+    });
+    const r1 = held(started, 'r1');
+    const r2 = held(started, 'r2');
+    const p1 = queue.run('k', r1.task, { mode: 'shared', paths: ['/a'] });
+    const p2 = queue.run('k', r2.task, { mode: 'shared', paths: ['/b'] });
+    await settle();
+    expect(started).toEqual([]);
+    lifecycle.open();
+    await pl;
+    await settle();
+    expect(started).toEqual(['r1', 'r2']);
+    r1.open();
+    r2.open();
+    await Promise.all([p1, p2]);
+  });
+
+  it('tryRun skips while a shared task holds the key', async () => {
+    const queue = new KeyedQueue();
+    const g = gate();
+    const p = queue.run('k', () => g.opened, { mode: 'shared' });
+    await expect(queue.tryRun('k', async () => 'ran')).resolves.toBe(SKIPPED);
+    g.open();
+    await p;
+    await expect(queue.tryRun('k', async () => 'ran')).resolves.toBe('ran');
+  });
+
+  it('a timed-out exclusive waiter lets the shared waiters behind it join the holders', async () => {
+    vi.useFakeTimers();
+    try {
+      const queue = new KeyedQueue({ maxWaitMs: 1_000 });
+      const g = gate();
+      const holder = queue.run('k', () => g.opened, { mode: 'shared' });
+      const destroy = queue
+        .run('k', async () => 'destroyed')
+        .catch((error: unknown) => error);
+      let joined = false;
+      const reader = queue.run(
+        'k',
+        async () => {
+          joined = true;
+        },
+        { mode: 'shared', maxWaitMs: Number.POSITIVE_INFINITY },
+      );
+      await vi.advanceTimersByTimeAsync(999);
+      expect(joined).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await destroy).toBeInstanceOf(LockQueueTimeout);
+      await reader;
+      // Joined while the first shared holder still holds.
+      expect(joined).toBe(true);
+      expect(queue.depth('k')).toBe(1);
+      g.open();
+      await holder;
+      expect(queue.depth('k')).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a timeout behind shared holders names the longest-standing one', async () => {
+    vi.useFakeTimers();
+    try {
+      const queue = new KeyedQueue({ maxWaitMs: 1_000 });
+      const g = gate();
+      const h1 = queue.run('k', () => g.opened, {
+        mode: 'shared',
+        label: 'writeFiles',
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      const h2 = queue.run('k', () => g.opened, {
+        mode: 'shared',
+        label: 'readFile',
+      });
+      const destroy = queue
+        .run('k', async () => undefined, { label: 'destroySandbox' })
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await destroy).toMatchObject({
+        label: 'destroySandbox',
+        holder: 'writeFiles',
+        queueDepth: 3,
+      });
+      g.open();
+      await Promise.all([h1, h2]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shared lock lines carry mode: shared; exclusive lines keep their #21 shape', async () => {
+    const lines: Array<{ obj: Record<string, unknown>; msg?: string }> = [];
+    const queue = new KeyedQueue({
+      log: {
+        info: (obj, msg) =>
+          lines.push({ obj: obj as Record<string, unknown>, msg }),
+        warn: () => {},
+      },
+    });
+    await queue.run('k', async () => undefined, {
+      label: 'readFile',
+      mode: 'shared',
+      paths: ['/x'],
+    });
+    await queue.run('k', async () => undefined, { label: 'destroySandbox' });
+    expect(lines.map((l) => [l.msg, l.obj.label, l.obj.mode])).toEqual([
+      ['locks.acquire', 'readFile', 'shared'],
+      ['locks.run', 'readFile', 'shared'],
+      ['locks.acquire', 'destroySandbox', undefined],
+      ['locks.run', 'destroySandbox', undefined],
+    ]);
+    // Byte-identical field set for the exclusive pair.
+    expect(Object.keys(lines[2]?.obj ?? {})).toEqual([
+      'key',
+      'label',
+      'waitMs',
+    ]);
+    expect(Object.keys(lines[3]?.obj ?? {})).toEqual([
+      'key',
+      'label',
+      'waitMs',
+      'holdMs',
+    ]);
+  });
+
+  it('paths on an exclusive task are ignored: it still holds the key alone', async () => {
+    const queue = new KeyedQueue();
+    const started: string[] = [];
+    const ex = held(started, 'ex');
+    const pe = queue.run('k', ex.task, { paths: ['/a'] });
+    const ps = queue.run('k', async () => started.push('s'), {
+      mode: 'shared',
+      paths: ['/b'],
+    });
+    await settle();
+    expect(started).toEqual(['ex']);
+    ex.open();
+    await Promise.all([pe, ps]);
+    expect(started).toEqual(['ex', 's']);
+  });
+});
+
+describe('KeyedQueue.runEscalating (#20 r2)', () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  function held(started: string[], name: string) {
+    const g = gate();
+    return {
+      ...g,
+      task: async () => {
+        started.push(name);
+        await g.opened;
+        return name;
+      },
+    };
+  }
+
+  it('without ESCALATE it is a shared run: the result, one shared pair of lines', async () => {
+    const lines: { msg?: string; mode?: unknown }[] = [];
+    const record = (obj: object, msg?: string) =>
+      lines.push({ msg, mode: (obj as { mode?: unknown }).mode });
+    const queue = new KeyedQueue({ log: { info: record, warn: record } });
+    const value = await queue.runEscalating(
+      'k',
+      async () => 'fast',
+      async () => 'slow',
+      { label: 'readFile', paths: ['/a'] },
+    );
+    expect(value).toBe('fast');
+    expect(lines).toEqual([
+      { msg: 'locks.acquire', mode: 'shared' },
+      { msg: 'locks.run', mode: 'shared' },
+    ]);
+    expect(queue.depth('k')).toBe(0);
+  });
+
+  it('a throwing shared step propagates and frees the key', async () => {
+    const queue = new KeyedQueue();
+    await expect(
+      queue.runEscalating(
+        'k',
+        async () => {
+          throw new Error('boom');
+        },
+        async () => 'slow',
+      ),
+    ).rejects.toThrow('boom');
+    expect(queue.depth('k')).toBe(0);
+    await expect(queue.run('k', async () => 'next')).resolves.toBe('next');
+  });
+
+  it('ESCALATE alone on the key: the exclusive step runs at once, shared lines then exclusive lines', async () => {
+    const lines: { msg?: string; mode?: unknown }[] = [];
+    const record = (obj: object, msg?: string) =>
+      lines.push({ msg, mode: (obj as { mode?: unknown }).mode });
+    const queue = new KeyedQueue({ log: { info: record, warn: record } });
+    const value = await queue.runEscalating(
+      'k',
+      async () => ESCALATE,
+      async () => 'slow',
+      { label: 'writeFile', paths: ['/a'] },
+    );
+    expect(value).toBe('slow');
+    expect(lines).toEqual([
+      { msg: 'locks.acquire', mode: 'shared' },
+      { msg: 'locks.run', mode: 'shared' },
+      { msg: 'locks.acquire', mode: undefined },
+      { msg: 'locks.run', mode: undefined },
+    ]);
+    expect(queue.depth('k')).toBe(0);
+  });
+
+  it('the review reorder: a same-path write queued behind an exclusive never overtakes the escalation', async () => {
+    // A (shared, /f) is probing when an exclusive X (an acquire) and then a
+    // same-path write B queue up. A escalates. Releasing and re-queueing
+    // would put A's exclusive claim BEHIND B: X, then B writes /f, then A
+    // writes /f — two writes to one file landing out of arrival order. The
+    // hand-over keeps A's seq, so A's exclusive step goes first.
+    const queue = new KeyedQueue();
+    const order: string[] = [];
+    const probe = gate();
+    const pa = queue.runEscalating(
+      'k',
+      async () => {
+        await probe.opened;
+        return ESCALATE;
+      },
+      async () => {
+        order.push('A:write /f');
+        return 'A';
+      },
+      { label: 'writeFile', paths: ['/f'] },
+    );
+    await settle();
+    const px = queue.run('k', async () => {
+      order.push('X:acquire');
+    });
+    const pb = queue.run(
+      'k',
+      async () => {
+        order.push('B:write /f');
+      },
+      { mode: 'shared', paths: ['/f'] },
+    );
+    await settle();
+    expect(order).toEqual([]);
+    probe.open();
+    await Promise.all([pa, px, pb]);
+    expect(order).toEqual(['A:write /f', 'X:acquire', 'B:write /f']);
+  });
+
+  it('a later arrival granted beside the escalating task runs first; the exclusive step then holds the key alone', async () => {
+    const queue = new KeyedQueue();
+    const started: string[] = [];
+    const probe = gate();
+    const pa = queue.runEscalating(
+      'k',
+      async () => {
+        await probe.opened;
+        return ESCALATE;
+      },
+      async () => {
+        started.push('A:slow');
+        return 'A';
+      },
+      { paths: ['/a'] },
+    );
+    // Another path, arrived later: joins A as a shared holder at once.
+    const other = held(started, 'other');
+    const po = queue.run('k', other.task, { mode: 'shared', paths: ['/b'] });
+    await settle();
+    probe.open();
+    await settle();
+    // A's exclusive claim waits for the shared holder still in flight...
+    expect(started).toEqual(['other']);
+    // ...and nothing that arrives now overtakes it, not even a free path.
+    const late: string[] = [];
+    const pl = queue.run('k', async () => late.push('late'), {
+      mode: 'shared',
+      paths: ['/c'],
+    });
+    await settle();
+    expect(late).toEqual([]);
+    other.open();
+    await Promise.all([pa, po, pl]);
+    expect(started).toEqual(['other', 'A:slow']);
+    expect(late).toEqual(['late']);
+  });
+
+  it('an earlier arrival still waiting on a path collision keeps its place ahead of the escalation', async () => {
+    const queue = new KeyedQueue();
+    const order: string[] = [];
+    const h1 = held(order, 'H1:/x');
+    const h2 = held(order, 'H2:/z');
+    const p1 = queue.run('k', h1.task, { mode: 'shared', paths: ['/x'] });
+    const p2 = queue.run('k', h2.task, { mode: 'shared', paths: ['/z'] });
+    // W (/x) waits on H1; A (/y) queues behind W.
+    const pw = queue.run('k', async () => order.push('W:/x'), {
+      mode: 'shared',
+      paths: ['/x'],
+    });
+    const probe = gate();
+    const pa = queue.runEscalating(
+      'k',
+      async () => {
+        order.push('A:probe');
+        await probe.opened;
+        return ESCALATE;
+      },
+      async () => {
+        order.push('A:slow');
+        return 'A';
+      },
+      { paths: ['/y'] },
+    );
+    await settle();
+    // H2 leaves: A (no collision) is granted past W (still blocked by H1).
+    h2.open();
+    await p2;
+    await settle();
+    expect(order).toEqual(['H1:/x', 'H2:/z', 'A:probe']);
+    probe.open();
+    await settle();
+    // A's exclusive claim re-entered BEHIND W, its elder.
+    h1.open();
+    await Promise.all([p1, pw, pa]);
+    expect(order).toEqual(['H1:/x', 'H2:/z', 'A:probe', 'W:/x', 'A:slow']);
+  });
+
+  it('the escalated claim times out like any waiter, and frees its place', async () => {
+    const queue = new KeyedQueue({ maxWaitMs: 20 });
+    const started: string[] = [];
+    const other = held(started, 'other');
+    const po = queue.run('k', other.task, { mode: 'shared', paths: ['/b'] });
+    const pa = queue.runEscalating(
+      'k',
+      async () => ESCALATE,
+      async () => 'slow',
+      { label: 'writeFile', paths: ['/a'] },
+    );
+    await expect(pa).rejects.toBeInstanceOf(LockQueueTimeout);
+    expect(queue.depth('k')).toBe(1);
+    other.open();
+    await po;
+    expect(queue.depth('k')).toBe(0);
   });
 });

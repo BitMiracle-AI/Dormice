@@ -37,7 +37,9 @@ import {
   WAIT_DEADLINE_SECONDS,
 } from './deadline';
 import {
+  ALIASED_PATH_EXIT,
   ALREADY_EXISTS_EXIT,
+  aliasGuarded,
   entryFromFindRecord,
   entryFromStatLine,
   execStreamWrapper,
@@ -62,11 +64,11 @@ import {
   TOO_LARGE_EXIT,
   WATCH_BACKSTOP_SECONDS,
   WATCH_SCRIPT,
-  WRITE_BATCH_SCRIPT,
   WRITE_FILE_SCRIPT,
   buildWriteBatchTar,
   cannotWriteMessage,
   writeBatchError,
+  writeBatchScript,
   writtenBeforeFailure,
 } from './docker-scripts';
 import {
@@ -77,6 +79,8 @@ import {
   pumpRawStream,
 } from './docker-streams';
 import {
+  AliasedPathError,
+  aliasGuardActive,
   type ByteRange,
   type ContainerState,
   type CreateOptions,
@@ -105,6 +109,7 @@ import {
   type ShellOptions,
   type WatchDirHandle,
   type WatchDirOptions,
+  withoutAliasGuard,
 } from './executor';
 import { WatchProcessLifecycle } from './watch-lifecycle';
 
@@ -330,6 +335,13 @@ export { namesRegistry };
 
 // cannotWriteMessage moved next to the scripts and their parsers it
 // belongs with (docker-scripts.ts) — the batch error parser composes it.
+
+/** The guarded script's ALIASED_PATH_EXIT, as the typed refusal (#20 r2). */
+function aliasedPath(paths: readonly string[]): AliasedPathError {
+  return new AliasedPathError(
+    `not canonical (symlink or hard link): ${paths.join(', ')}`,
+  );
+}
 
 function cannotReadMessage(path: string): string {
   return `cannot read ${path}: the sandbox user lacks read permission there — read a file the sandbox user can access`;
@@ -2254,14 +2266,18 @@ export class DockerExecutor implements Executor {
     // files already written, and those stay written: the batch saves
     // round-trips, it is not a transaction, as the protocol documents.
     const paths = files.map((file) => resolveSandboxPath(file.path));
+    const guard = aliasGuardActive();
     try {
       const run = await this.runInContainer(container, sandboxId, {
-        cmd: ['bash', '-c', WRITE_BATCH_SCRIPT],
+        cmd: ['bash', '-c', writeBatchScript(guard)],
         timeoutSeconds: FILE_OP_TIMEOUT_SECONDS,
         outputCap: EXEC_OUTPUT_LIMIT_BYTES,
         stdin: buildWriteBatchTar(files, paths),
         user,
       });
+      if (guard && run.exitCode === ALIASED_PATH_EXIT) {
+        throw aliasedPath(paths);
+      }
       if (run.exitCode !== 0) {
         written = writtenBeforeFailure(run.stdout, files.length);
         throw writeBatchError(
@@ -2294,11 +2310,12 @@ export class DockerExecutor implements Executor {
     const resolved = resolveSandboxPath(path);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
+    const guard = aliasGuardActive();
     const run = await this.runInContainer(container, sandboxId, {
       cmd: [
         'bash',
         '-c',
-        READ_FILE_SCRIPT,
+        guard ? aliasGuarded(READ_FILE_SCRIPT, ['$1'], true) : READ_FILE_SCRIPT,
         'bash',
         resolved,
         String(FILE_SIZE_LIMIT_BYTES),
@@ -2307,6 +2324,9 @@ export class DockerExecutor implements Executor {
       outputCap: FILE_SIZE_LIMIT_BYTES,
       user,
     });
+    if (guard && run.exitCode === ALIASED_PATH_EXIT) {
+      throw aliasedPath([resolved]);
+    }
     if (run.exitCode === NO_SUCH_FILE_EXIT) {
       throw new FileNotFoundError(`no such file: ${resolved}`);
     }
@@ -2424,12 +2444,23 @@ export class DockerExecutor implements Executor {
     const resolved = resolveSandboxPath(path);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
+    const guard = aliasGuardActive();
     const run = await this.runInContainer(container, sandboxId, {
-      cmd: ['bash', '-c', LIST_DIR_SCRIPT, 'bash', resolved, String(depth)],
+      cmd: [
+        'bash',
+        '-c',
+        guard ? aliasGuarded(LIST_DIR_SCRIPT, ['$1']) : LIST_DIR_SCRIPT,
+        'bash',
+        resolved,
+        String(depth),
+      ],
       timeoutSeconds: FILE_OP_TIMEOUT_SECONDS,
       outputCap: LIST_OUTPUT_LIMIT_BYTES,
       user,
     });
+    if (guard && run.exitCode === ALIASED_PATH_EXIT) {
+      throw aliasedPath([resolved]);
+    }
     if (run.exitCode === NO_SUCH_FILE_EXIT) {
       throw new FileNotFoundError(`no such file: ${resolved}`);
     }
@@ -2464,12 +2495,22 @@ export class DockerExecutor implements Executor {
     const resolved = resolveSandboxPath(path);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
+    const guard = aliasGuardActive();
     const run = await this.runInContainer(container, sandboxId, {
-      cmd: ['bash', '-c', STAT_SCRIPT, 'bash', resolved],
+      cmd: [
+        'bash',
+        '-c',
+        guard ? aliasGuarded(STAT_SCRIPT, ['$1']) : STAT_SCRIPT,
+        'bash',
+        resolved,
+      ],
       timeoutSeconds: FILE_OP_TIMEOUT_SECONDS,
       outputCap: EXEC_OUTPUT_LIMIT_BYTES,
       user,
     });
+    if (guard && run.exitCode === ALIASED_PATH_EXIT) {
+      throw aliasedPath([resolved]);
+    }
     if (run.exitCode === NO_SUCH_FILE_EXIT) {
       throw new FileNotFoundError(`no such file: ${resolved}`);
     }
@@ -2489,12 +2530,22 @@ export class DockerExecutor implements Executor {
     const resolved = resolveSandboxPath(path);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
+    const guard = aliasGuardActive();
     const run = await this.runInContainer(container, sandboxId, {
-      cmd: ['bash', '-c', MAKE_DIR_SCRIPT, 'bash', resolved],
+      cmd: [
+        'bash',
+        '-c',
+        guard ? aliasGuarded(MAKE_DIR_SCRIPT, ['$1']) : MAKE_DIR_SCRIPT,
+        'bash',
+        resolved,
+      ],
       timeoutSeconds: FILE_OP_TIMEOUT_SECONDS,
       outputCap: EXEC_OUTPUT_LIMIT_BYTES,
       user,
     });
+    if (guard && run.exitCode === ALIASED_PATH_EXIT) {
+      throw aliasedPath([resolved]);
+    }
     if (run.exitCode === ALREADY_EXISTS_EXIT) {
       return false;
     }
@@ -2516,12 +2567,23 @@ export class DockerExecutor implements Executor {
     const destination = resolveSandboxPath(to);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
+    const guard = aliasGuardActive();
     const run = await this.runInContainer(container, sandboxId, {
-      cmd: ['bash', '-c', MOVE_SCRIPT, 'bash', source, destination],
+      cmd: [
+        'bash',
+        '-c',
+        guard ? aliasGuarded(MOVE_SCRIPT, ['$1', '$2']) : MOVE_SCRIPT,
+        'bash',
+        source,
+        destination,
+      ],
       timeoutSeconds: FILE_OP_TIMEOUT_SECONDS,
       outputCap: EXEC_OUTPUT_LIMIT_BYTES,
       user,
     });
+    if (guard && run.exitCode === ALIASED_PATH_EXIT) {
+      throw aliasedPath([source, destination]);
+    }
     if (run.exitCode === NO_SUCH_FILE_EXIT) {
       throw new FileNotFoundError(`no such file: ${source}`);
     }
@@ -2530,19 +2592,34 @@ export class DockerExecutor implements Executor {
         `moving ${source} to ${destination} in ${sandboxId} failed (exit ${run.exitCode}): ${run.stderr.text().trim()}`,
       );
     }
-    return this.statEntry(sandboxId, destination, user);
+    // The closing stat is not part of the claim: the guard passed both
+    // paths before the move, and the redo-under-exclusive it could trigger
+    // would find the source already gone.
+    return withoutAliasGuard(() =>
+      this.statEntry(sandboxId, destination, user),
+    );
   }
 
   async remove(sandboxId: string, path: string, user?: string): Promise<void> {
     const resolved = resolveSandboxPath(path);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
+    const guard = aliasGuardActive();
     const run = await this.runInContainer(container, sandboxId, {
-      cmd: ['bash', '-c', REMOVE_SCRIPT, 'bash', resolved],
+      cmd: [
+        'bash',
+        '-c',
+        guard ? aliasGuarded(REMOVE_SCRIPT, ['$1']) : REMOVE_SCRIPT,
+        'bash',
+        resolved,
+      ],
       timeoutSeconds: FILE_OP_TIMEOUT_SECONDS,
       outputCap: EXEC_OUTPUT_LIMIT_BYTES,
       user,
     });
+    if (guard && run.exitCode === ALIASED_PATH_EXIT) {
+      throw aliasedPath([resolved]);
+    }
     if (run.exitCode === NO_SUCH_FILE_EXIT) {
       throw new FileNotFoundError(`no such file: ${resolved}`);
     }
