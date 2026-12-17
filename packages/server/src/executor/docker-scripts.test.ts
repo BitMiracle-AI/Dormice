@@ -702,6 +702,129 @@ describe('alias guard scripts (#20 r2)', () => {
     },
   );
 
+  /** GNU `realpath -m PATH`, exit status and stdout, under the shimmed env. */
+  function realpathM(p: string): { status: number | null; out: string } {
+    const r = spawnSync('bash', ['-c', 'realpath -m -- "$1"', 'bash', p], {
+      env,
+      encoding: 'utf8',
+    });
+    return { status: r.status, out: r.stdout.replace(/\n$/, '') };
+  }
+
+  it.skipIf(env === undefined)(
+    'a symlink loop refuses, though realpath -m hands it back unchanged (#30)',
+    async () => {
+      const root = await scratch();
+      await symlink('l', path.join(root, 'l'));
+      await symlink('b', path.join(root, 'a'));
+      await symlink('a', path.join(root, 'b'));
+      const loops = [
+        path.join(root, 'l'),
+        path.join(root, 'l', 'x.txt'),
+        path.join(root, 'a'),
+        path.join(root, 'b'),
+        path.join(root, 'a', 'x.txt'),
+      ];
+      // The verification probe's form: GNU -m answers a loop with the input
+      // itself and exit 0, so a bare equality test let it through.
+      for (const p of loops)
+        expect(realpathM(p)).toEqual({ status: 0, out: p });
+      for (const content of [false, true]) {
+        const guarded = aliasGuarded('echo ran', ['$1'], content);
+        for (const p of loops) {
+          expect(await run(guarded, [p])).toEqual({
+            exit: ALIASED_PATH_EXIT,
+            stdout: '',
+          });
+        }
+      }
+      // Two literal loop paths, as move names them: refused, not shared.
+      expect(
+        (
+          await run(aliasGuarded('echo ran', ['$1', '$2']), [
+            path.join(root, 'a'),
+            path.join(root, 'b'),
+          ])
+        ).exit,
+      ).toBe(ALIASED_PATH_EXIT);
+      // The batch pre-pass too: nothing lands.
+      const archive = await batchArchive(
+        [
+          { path: 'ok.txt', content: Buffer.from('first') },
+          { path: 'loop.txt', content: Buffer.from('second') },
+        ],
+        [path.join(root, 'ok.txt'), path.join(root, 'b')],
+      );
+      expect(
+        (await run(writeBatchScript(true), [], { stdin: archive })).exit,
+      ).toBe(ALIASED_PATH_EXIT);
+      await expect(lstat(path.join(root, 'ok.txt'))).rejects.toThrow();
+    },
+  );
+
+  it.skipIf(env === undefined || isRoot)(
+    'a path under a directory the caller cannot search refuses (#30)',
+    async () => {
+      const root = await scratch();
+      const locked = path.join(root, 'locked');
+      await mkdir(locked);
+      await writeFile(path.join(root, 'real.txt'), 'x');
+      await symlink(path.join(root, 'real.txt'), path.join(locked, 'link'));
+      await writeFile(path.join(locked, 'f.txt'), 'y');
+      await chmod(locked, 0o000);
+      try {
+        const hidden = [
+          // A symlink the caller cannot see: an alias of real.txt.
+          path.join(locked, 'link'),
+          path.join(locked, 'link', 'x'),
+          path.join(locked, 'f.txt'),
+          path.join(locked, 'missing', 'deep.txt'),
+        ];
+        // The probe's form again: EACCES reads as "missing" under -m.
+        for (const p of hidden) {
+          expect(realpathM(p)).toEqual({ status: 0, out: p });
+        }
+        for (const content of [false, true]) {
+          const guarded = aliasGuarded('echo ran', ['$1'], content);
+          for (const p of hidden) {
+            expect((await run(guarded, [p])).exit).toBe(ALIASED_PATH_EXIT);
+          }
+        }
+        // The directory itself is fully visible from its searchable parent.
+        expect(
+          (await run(aliasGuarded('echo ran', ['$1']), [locked])).exit,
+        ).toBe(0);
+      } finally {
+        await chmod(locked, 0o700);
+      }
+    },
+  );
+
+  it.skipIf(env === undefined)(
+    'the walk stays out of the way of canonical paths (#30)',
+    async () => {
+      const root = await scratch();
+      await mkdir(path.join(root, 'a', 'b'), { recursive: true });
+      await writeFile(path.join(root, 'a', 'b', 'f.txt'), 'x');
+      await writeFile(path.join(root, 'file'), 'x');
+      const guarded = aliasGuarded('echo ran', ['$1'], true);
+      for (const p of [
+        '/',
+        root,
+        path.join(root, 'a', 'b', 'f.txt'),
+        path.join(root, 'a', 'b', 'new', 'deeper', 'g.txt'),
+        // Under a regular file: nothing there exists, nothing can alias.
+        path.join(root, 'file', 'x'),
+      ]) {
+        expect(await run(guarded, [p])).toEqual({ exit: 0, stdout: 'ran\n' });
+      }
+      // Not lexically canonical (a trailing slash, a dot): refused as before.
+      for (const p of [`${root}/a/`, `${root}/./a`, 'relative.txt']) {
+        expect((await run(guarded, [p])).exit).toBe(ALIASED_PATH_EXIT);
+      }
+    },
+  );
+
   it.skipIf(env === undefined)(
     'the guarded batch refuses an aliased manifest path before landing anything',
     async () => {
