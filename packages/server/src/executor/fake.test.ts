@@ -94,3 +94,57 @@ describe('FakeExecutor symlinks and the alias guard (#20 r2)', () => {
     ).resolves.toEqual(Buffer.from('through'));
   });
 });
+
+describe('FakeExecutor alias guard boundary forms (#30)', () => {
+  it('a symlink loop refuses under the guard even where it resolves back onto itself', async () => {
+    const executor = new FakeExecutor();
+    await executor.create('s');
+    // a -> b -> a: the 40-hop bound lands back on the input (even hops),
+    // as GNU realpath -m hands a loop back unchanged.
+    executor.symlink('s', '/home/user/a', '/home/user/b');
+    executor.symlink('s', '/home/user/b', '/home/user/a');
+    executor.symlink('s', '/home/user/l', '/home/user/l');
+    for (const p of ['a', 'b', 'l', 'a/x.txt', 'l/x.txt']) {
+      await expect(
+        withAliasGuard(() =>
+          executor.writeFiles('s', [{ path: p, content: Buffer.from('x') }]),
+        ),
+      ).rejects.toBeInstanceOf(AliasedPathError);
+      await expect(
+        withAliasGuard(() => executor.statEntry('s', p)),
+      ).rejects.toBeInstanceOf(AliasedPathError);
+    }
+    // A sibling that merely shares a prefix string is not under the link.
+    await expect(
+      withAliasGuard(() =>
+        executor.writeFiles('s', [
+          { path: 'ab.txt', content: Buffer.from('y') },
+        ]),
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it('a path below an unsearchable directory refuses under the guard; the directory itself does not', async () => {
+    const executor = new FakeExecutor();
+    await executor.create('s');
+    await executor.makeDir('s', 'locked');
+    executor.unsearchable('s', '/home/user/locked');
+    for (const p of ['locked/f.txt', 'locked/deep/g.txt']) {
+      await expect(
+        withAliasGuard(() =>
+          executor.writeFiles('s', [{ path: p, content: Buffer.from('x') }]),
+        ),
+      ).rejects.toBeInstanceOf(AliasedPathError);
+    }
+    await expect(
+      withAliasGuard(() => executor.statEntry('s', 'locked')),
+    ).resolves.toMatchObject({ type: 'dir' });
+    await expect(
+      withAliasGuard(() =>
+        executor.writeFiles('s', [
+          { path: 'lockedx.txt', content: Buffer.from('y') },
+        ]),
+      ),
+    ).resolves.toBeUndefined();
+  });
+});

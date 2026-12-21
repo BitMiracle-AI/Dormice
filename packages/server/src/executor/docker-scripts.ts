@@ -59,10 +59,48 @@ export const ALIASED_PATH_EXIT = 50;
  * never safety. `realpath -m` because the path may not exist yet (a
  * write); it still resolves every symlink in the existing prefix.
  * GNU-only, like the find/stat scripts below.
+ *
+ * Why the walk after the realpath check (#30): `realpath -m` does NOT
+ * fail where it cannot resolve. GNU coreutils (gnulib canonicalize,
+ * CAN_MISSING) answers two shapes with the input itself and exit 0:
+ *   - a symlink loop (`l -> l`, `a -> b -> a`, and anything under one):
+ *     the loop is detected and the link kept as a literal component;
+ *   - a path under a directory the caller cannot search (mode 000): the
+ *     lstat fails with EACCES, which -m reads as "missing", so a symlink
+ *     in there is never seen.
+ * Both pass a bare equality test, and two literal paths in such a place
+ * held shared slots side by side (issue 20 verification, FAIL item 2).
+ * The guard takes these forms the conservative way: the realpath exit
+ * status is checked on its own, and the existing prefix is then walked
+ * one component at a time. Every directory passed through must be
+ * searchable (`-x`), so each lstat below it is a real answer, and no
+ * component may be a symlink (`-L`, which a loop or a dangling link
+ * still is). A walk that cannot see the whole path refuses, and the verb
+ * redoes in the exclusive slot. The walk stops at the first component
+ * that is not a directory (missing, or a file): nothing below it exists,
+ * so nothing below it can alias. It runs only bash builtins, one test
+ * per component, with no fork and no extra exec.
+ *
+ * The channel is GNU realpath(1) inside the container, not Node: the
+ * runsc rootfs is invisible to the host. Node's fs.realpath and
+ * fs.realpath.native (libc realpath(3)) differ here: they throw ELOOP,
+ * EACCES or ENOENT where `realpath -m` answers the input with exit 0. So
+ * GNU -m's silence was never proof that the path is canonical. The walk
+ * checks for the failure that -m hides.
  */
 const CANONICAL_FN = [
   'canonical() {',
-  '  [ "$(realpath -m -- "$1" 2>/dev/null)" = "$1" ] || return 1',
+  '  local _r _q _t _c',
+  '  _r=$(realpath -m -- "$1" 2>/dev/null) || return 1',
+  '  [ "$_r" = "$1" ] || return 1',
+  '  _q=/ _t=${1#/}',
+  '  while [ -n "$_t" ] && [ -d "$_q" ]; do',
+  '    [ -x "$_q" ] || return 1',
+  '    _c=${_t%%/*}',
+  '    if [ "$_c" = "$_t" ]; then _t=; else _t=${_t#*/}; fi',
+  '    _q=${_q%/}/$_c',
+  '    [ ! -L "$_q" ] || return 1',
+  '  done',
   '  [ -z "$2" ] || [ ! -f "$1" ] || [ "$(stat -c %h -- "$1" 2>/dev/null)" = 1 ]',
   '}',
 ].join('\n');

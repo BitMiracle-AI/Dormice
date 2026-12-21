@@ -368,6 +368,22 @@ export class FakeExecutor implements Executor {
     this.links.set(sandboxId, links);
   }
 
+  /**
+   * Directories per sandbox that uid 1000 cannot search (mode 000), as the
+   * alias guard sees them (#30). Only the guard models them: under
+   * withAliasGuard a path strictly below one refuses, the way the docker
+   * guard's `-x` walk refuses. Outside the guard nothing changes, because
+   * the fake does not model permissions.
+   */
+  private readonly unsearchableDirs = new Map<string, Set<string>>();
+
+  /** Test hook: mark `dir` unsearchable for the alias guard (#30). */
+  unsearchable(sandboxId: string, dir: string): void {
+    const dirs = this.unsearchableDirs.get(sandboxId) ?? new Set<string>();
+    dirs.add(resolveSandboxPath(dir));
+    this.unsearchableDirs.set(sandboxId, dirs);
+  }
+
   /** `resolved` with every symlink in it followed: the fake's realpath. */
   private realpathOf(sandboxId: string, resolved: string): string {
     const links = this.links.get(sandboxId);
@@ -389,18 +405,36 @@ export class FakeExecutor implements Executor {
   }
 
   /**
+   * Whether the guard must take `resolved` as a possible alias (#20 r2,
+   * #30). That is so when the path goes through a symlink, or lies below an
+   * unsearchable directory. The test is "some component is a link", not
+   * "realpath differs". A loop (`a -> b -> a`) can resolve back onto its
+   * own input, as GNU `realpath -m` does, and must still refuse.
+   */
+  private mayAlias(sandboxId: string, resolved: string): boolean {
+    const under = (prefix: string) =>
+      resolved === prefix || resolved.startsWith(`${prefix}/`);
+    for (const link of this.links.get(sandboxId)?.keys() ?? []) {
+      if (under(link)) return true;
+    }
+    for (const dir of this.unsearchableDirs.get(sandboxId) ?? []) {
+      if (resolved !== dir && under(dir)) return true;
+    }
+    return false;
+  }
+
+  /**
    * A path verb's path: normalized, symlinks followed, and under
-   * withAliasGuard refused when it is not its own realpath (#20 r2).
+   * withAliasGuard refused when it may alias (#20 r2, #30).
    */
   protected pathOf(sandboxId: string, path: string): string {
     const resolved = resolveSandboxPath(path);
-    const real = this.realpathOf(sandboxId, resolved);
-    if (real !== resolved && aliasGuardActive()) {
+    if (aliasGuardActive() && this.mayAlias(sandboxId, resolved)) {
       throw new AliasedPathError(
         `not canonical (symlink or hard link): ${resolved}`,
       );
     }
-    return real;
+    return this.realpathOf(sandboxId, resolved);
   }
 
   /** Test hook: what does "reality" say about this sandbox? */

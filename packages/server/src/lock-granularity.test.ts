@@ -554,4 +554,74 @@ describe('lock granularity over HTTP (#20)', () => {
       'w',
     );
   });
+
+  /**
+   * #30, the two forms GNU `realpath -m` hands back unchanged with exit 0:
+   * two writes on different literal paths, the first held at the gate. A
+   * guard that let them through would hold two shared slots side by side,
+   * and the writes would interleave. Refused, each redoes exclusive, and
+   * the second waits for the first.
+   */
+  async function aliasedPairStaysSerial(
+    name: string,
+    plant: (t: T, id: string) => void,
+    paths: [string, string],
+  ) {
+    const t = await testApp();
+    const id = await acquire(t, name);
+    plant(t, id);
+    const held = gate();
+    t.executor.writeGate = held.opened;
+    t.executor.writeEntered = gate();
+    t.lines.length = 0;
+    const first = post(t, '/writeFile', {
+      name,
+      path: paths[0],
+      contentBase64: b64('first'),
+    });
+    await t.executor.writeEntered.opened;
+    const second = post(t, '/writeFile', {
+      name,
+      path: paths[1],
+      contentBase64: b64('second'),
+    });
+    await settle();
+    // The second write has not started beside the first.
+    expect(t.executor.events).toEqual(['write:start:first']);
+    held.open();
+    const [a, b] = await Promise.all([first, second]);
+    expect([a.statusCode, b.statusCode]).toEqual([200, 200]);
+    expect(t.executor.events).toEqual([
+      'write:start:first',
+      'write:end:first',
+      'write:start:second',
+      'write:end:second',
+    ]);
+    // Both ran exclusive: each a refused shared attempt, then the redo.
+    const journal = t.lines.filter((l) => l.label === 'writeFile');
+    const count = (msg: string, mode: unknown) =>
+      journal.filter((l) => l.msg === msg && l.mode === mode).length;
+    expect(count('locks.acquire', 'shared')).toBe(2);
+    expect(count('locks.acquire', undefined)).toBe(2);
+    expect(count('locks.run', undefined)).toBe(2);
+  }
+
+  it('symlink loop: two writes on the two literal paths of the loop stay mutually exclusive (#30)', async () => {
+    await aliasedPairStaysSerial(
+      'lg-symlink-loop',
+      (t, id) => {
+        t.executor.symlink(id, '/home/user/a', '/home/user/b');
+        t.executor.symlink(id, '/home/user/b', '/home/user/a');
+      },
+      ['a', 'b'],
+    );
+  });
+
+  it('unsearchable directory: two writes on different paths below it stay mutually exclusive (#30)', async () => {
+    await aliasedPairStaysSerial(
+      'lg-unsearchable',
+      (t, id) => t.executor.unsearchable(id, '/home/user/locked'),
+      ['locked/x.txt', 'locked/y.txt'],
+    );
+  });
 });
