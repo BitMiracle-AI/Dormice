@@ -978,9 +978,11 @@ function nameTooLong(mount: string, err: unknown): MountStageError | null {
  * answer is never the 4xx a refusal is. A MountPublishError (the routes'
  * 500 with both lists): nothing published but the files the target
  * already held byte for byte, every other one unpublished, and the
- * recovery spelled out — the next staging removes leftover temps before
- * its quota check, so the batch retried whole (or the unpublished ones)
- * needs no more room than this try did.
+ * recovery spelled out — the next staging tries again to remove leftover
+ * temps before its quota check, so once the host lets it the batch
+ * retried whole (or the unpublished ones) needs no more room than this
+ * try did; a temp the host still refuses stays counted (r6: never
+ * promised removed).
  */
 function notTakenBack(
   mount: string,
@@ -990,7 +992,7 @@ function notTakenBack(
   same: ReadonlySet<string>,
 ): MountPublishError {
   return new MountPublishError(
-    `mount ${mount}: staging failed before anything was published (${reasonOf(err)}), and ${left.length} temp(s) or directories it made could not be removed (logged sandbox.mount_cleanup_failed) — no file changed; the next staging into this sandbox removes leftover temps before its quota check: retry the batch whole or stage the unpublished ones`,
+    `mount ${mount}: staging failed before anything was published (${reasonOf(err)}), and ${left.length} temp(s) or directories it made could not be removed (logged sandbox.mount_cleanup_failed) — no file changed; the next staging into this sandbox tries again to remove leftover temps before its quota check (one the host still refuses stays counted): retry the batch whole or stage the unpublished ones`,
     [...same],
     [...batch.keys()].filter((rel) => !same.has(rel)),
   );
@@ -1058,11 +1060,14 @@ async function takeBack(
  * renamed over its target and each directory fsynced. Each rename is
  * atomic on its own (design §2.1: single-file atomic); a failure among
  * them removes every temp not yet renamed and throws MountPublishError
- * naming what was published and what was not (F5 part 2). ENAMETOOLONG
+ * naming what was published and what was not (F5 part 2); so does a
+ * directory fsync failing — then only the batch retried whole syncs
+ * every directory again (r6). ENAMETOOLONG
  * from the host (its own PATH_MAX shorter than MOUNT_PATH_MAX_BYTES)
  * anywhere before a first rename lands — source levels, quota scan,
  * directories, temps, that first rename — is MountStageError('invalid'),
- * the tree taken back to what it was (F5 part 1, r4) — only when the take-
+ * the tree taken back to what it was but for the earlier temps swept
+ * above (F5 part 1, r4; r6) — only when the take-
  * back succeeded (r5): one the host refused leaves the tree changed, so
  * any failure before a first rename lands is then a MountPublishError
  * naming nothing published, the leftovers counted in its message. Only regular files
@@ -1265,7 +1270,8 @@ export async function stagePrivateFiles(opts: {
     );
     // A host whose own PATH_MAX is shorter than MOUNT_PATH_MAX_BYTES
     // answers ENAMETOOLONG from any step above — the source's levels, the
-    // quota scan, a directory, a temp: the caller's 400, tree as it was.
+    // quota scan, a directory, a temp: the caller's 400, tree as it was
+    // but for an earlier staging's temps the sweep already removed (r6).
     // Only when it IS as it was (review F5 part 1, r5): a take-back the
     // host refused is ours, a 500 that says so — never a 4xx.
     if (left.length === 0) throw nameTooLong(mount, err) ?? err;
@@ -1304,7 +1310,8 @@ export async function stagePrivateFiles(opts: {
       { sandboxId, mount },
     );
     // Nothing published and everything taken back: the batch failed as a
-    // whole, the tree as it was — ENAMETOOLONG there (a temp that fit, a
+    // whole, the tree as it was (less swept earlier temps, r6) —
+    // ENAMETOOLONG there (a temp that fit, a
     // target that does not on this host) is the caller's 400 like any
     // refusal (F5 part 1). A take-back the host refused (r5) is not that:
     // a 500 saying no file changed but leftovers remain.
@@ -1314,7 +1321,8 @@ export async function stagePrivateFiles(opts: {
       if (refused !== null) throw refused;
     }
     // The published ones made durable as far as the host lets us; a
-    // failure here is reported with the rest, never swallowed (r4).
+    // failure here is reported with the rest, never swallowed (r4), and
+    // narrows the recovery to the batch whole (r6).
     const syncFailed = await syncDirs().then(
       () => null,
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -1332,13 +1340,21 @@ export async function stagePrivateFiles(opts: {
     const cleanup =
       left.length === 0
         ? 'every unpublished temp is removed'
-        : `${left.length} leftover temp(s) or directories could not be removed (logged sandbox.mount_cleanup_failed; the next staging into this sandbox removes leftover temps before its quota check)`;
+        : `${left.length} leftover temp(s) or directories could not be removed (logged sandbox.mount_cleanup_failed; the next staging into this sandbox tries again to remove leftover temps before its quota check — one the host still refuses stays counted)`;
+    // Recovery (r6): staging only the unpublished ones syncs only THEIR
+    // directories — enough when the published ones' directories were
+    // synced here, not when that failed too: then the batch whole, which
+    // syncs every directory it lands in again, is the only way offered.
     const durable =
       syncFailed === null
         ? ''
         : `; making the published ones durable failed too (${syncFailed})`;
+    const recovery =
+      syncFailed === null
+        ? 'retry the batch whole (already-published files are not rewritten and cost no quota) or stage the unpublished ones'
+        : 'retry the batch whole (already-published files are not rewritten and cost no quota; every directory it lands in is synced again) — staging only the unpublished ones would not sync the published ones again';
     throw new MountPublishError(
-      `mount ${mount}: publishing failed after ${published.length} of ${published.length + same.size + unpublished.length} files (${reason}); each file holds its old or its new bytes, ${cleanup}${durable} — retry the batch whole (already-published files are not rewritten and cost no quota) or stage the unpublished ones`,
+      `mount ${mount}: publishing failed after ${published.length} of ${published.length + same.size + unpublished.length} files (${reason}); each file holds its old or its new bytes, ${cleanup}${durable} — ${recovery}`,
       [...same, ...published],
       unpublished.map((w) => w.rel),
     );
@@ -1355,7 +1371,7 @@ export async function stagePrivateFiles(opts: {
       reason,
     });
     throw new MountPublishError(
-      `mount ${mount}: all ${published.length + same.size} files published, but making them durable failed (${reason}) — retry the batch whole (nothing is rewritten; its directories are synced again)`,
+      `mount ${mount}: all ${published.length + same.size} files published, but making them durable failed (${reason}) — retry the batch whole (nothing is rewritten; its directories are synced again); nothing is unpublished, so there is no subset to stage`,
       [...same, ...published],
       [],
     );

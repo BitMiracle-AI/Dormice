@@ -1554,7 +1554,9 @@ describe('stageMountFiles (host side)', () => {
     await expect(failed).rejects.toMatchObject({
       published: ['a', 'sub/b'],
       unpublished: [],
-      message: expect.stringMatching(/durable failed.*retry the batch whole/),
+      message: expect.stringMatching(
+        /durable failed.*retry the batch whole.*no subset to stage/,
+      ),
     });
     expect(
       lines.find((l) => l.msg === 'sandbox.mount_publish_failed')?.fields,
@@ -1578,6 +1580,59 @@ describe('stageMountFiles (host side)', () => {
     expect(
       lines.filter((l) => l.msg === 'sandbox.mount_staged').at(-1)?.fields,
     ).toMatchObject({ files: 2, unchanged: 2, bytes: 0, stagedBytes: 4 });
+  });
+
+  it('r6: a rename failing and then a directory fsync failing too offers the batch whole alone — the unpublished ones land elsewhere and would not sync the published one again', async () => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    const fs = await actualFs();
+    vi.mocked(rename)
+      .mockImplementationOnce(fs.rename)
+      .mockImplementationOnce(async () => {
+        throw errno('EIO');
+      });
+    let dirOpens: string[] = [];
+    let failSync = true;
+    vi.mocked(open).mockImplementation((async (
+      p: Parameters<typeof fs.open>[0],
+      flags?: unknown,
+      ...rest: unknown[]
+    ) => {
+      if (flags === 'r') {
+        dirOpens.push(String(p));
+        if (failSync && String(p) === source) throw errno('EIO');
+      }
+      return (fs.open as (...a: unknown[]) => unknown)(p, flags, ...rest);
+    }) as typeof fs.open);
+    const batch = [
+      { path: 'a', content: Buffer.from('a') },
+      { path: 'sub/b', content: Buffer.from('b') },
+    ];
+    const failed = executor.stageMountFiles('sb1', 'attachments', batch);
+    await expect(failed).rejects.toMatchObject({
+      published: ['a'],
+      unpublished: ['sub/b'],
+      message: expect.stringMatching(
+        /durable failed too.*retry the batch whole.*staging only the unpublished ones would not sync the published ones again$/,
+      ),
+    });
+    await expect(failed).rejects.not.toMatchObject({
+      message: expect.stringMatching(/or stage the unpublished ones/),
+    });
+    failSync = false;
+    // The unpublished one alone syncs only its own directory…
+    dirOpens = [];
+    await executor.stageMountFiles('sb1', 'attachments', [
+      batch[1] as (typeof batch)[1],
+    ]);
+    expect(dirOpens).toEqual([path.join(source, 'sub')]);
+    // …the batch whole syncs every directory it lands in.
+    dirOpens = [];
+    expect(await executor.stageMountFiles('sb1', 'attachments', batch)).toEqual(
+      { stagedBytes: 2 },
+    );
+    expect(dirOpens.sort()).toEqual([source, path.join(source, 'sub')]);
   });
 
   it('review F5 part 2 (r4): a temp or directory the cleanup cannot remove is logged and named in the 500, never swallowed', async () => {
@@ -1661,7 +1716,7 @@ describe('stageMountFiles (host side)', () => {
       published: ['a'],
       unpublished: ['b'],
       message: expect.stringMatching(
-        /1 leftover.*the next staging into this sandbox removes leftover temps before its quota check/,
+        /1 leftover.*the next staging into this sandbox tries again to remove leftover temps before its quota check — one the host still refuses stays counted.*or stage the unpublished ones/,
       ),
     });
     // What the failure left: `a` published, b's temp still there — held

@@ -753,6 +753,42 @@ describe('POST /stageMountFiles', () => {
     expect(res.json().unpublished).toEqual(['b']);
   });
 
+  it('r6: a directory fsync failing after every rename is a 500 with nothing unpublished — no subset exists to stage (an empty batch is a 400); the batch whole is the retry', async () => {
+    const { app, executor } = testApp();
+    await acquire(app, { name: 'alice', mounts: ATTACHMENTS });
+    vi.spyOn(executor, 'stageMountFiles').mockRejectedValueOnce(
+      new MountPublishError(
+        'mount attachments: all 2 files published, but making them durable failed (EIO) — retry the batch whole (nothing is rewritten; its directories are synced again); nothing is unpublished, so there is no subset to stage',
+        ['a', 'b'],
+        [],
+      ),
+    );
+    const files = ['a', 'b'].map((p) => ({ path: p, contentBase64: b64(p) }));
+    const res = await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files,
+    });
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toEqual({
+      message: expect.stringMatching(/retry the batch whole/),
+      published: ['a', 'b'],
+      unpublished: [],
+    });
+    const subset = await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files: [],
+    });
+    expect(subset.statusCode).toBe(400);
+    const whole = await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files,
+    });
+    expect(whole.statusCode).toBe(200);
+  });
+
   it('r4 F5 part 2: any other 5xx keeps the message-only body', async () => {
     const { app, executor } = testApp();
     await acquire(app, { name: 'alice', mounts: ATTACHMENTS });

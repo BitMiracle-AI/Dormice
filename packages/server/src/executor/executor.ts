@@ -409,8 +409,10 @@ export interface StagedFile {
  * ('conflict'), a path the host cannot spell (past PATH_MAX once rooted
  * under the node's data dir — 'invalid', review F5), or a batch that would
  * push the sandbox's private sources past MOUNT_PRIVATE_QUOTA_BYTES /
- * MOUNT_PRIVATE_MAX_ENTRIES ('quota'). Refused before anything is made or
- * written. Routes map it to a 4xx.
+ * MOUNT_PRIVATE_MAX_ENTRIES ('quota'). Refused before anything of the
+ * batch is made or written — but the temps an earlier failed staging of
+ * the sandbox left behind may already have been swept (r5), so the tree
+ * is as it was less those (r6). Routes map it to a 4xx.
  */
 export class MountStageError extends Error {
   constructor(
@@ -431,17 +433,23 @@ export class MountStageError extends Error {
  * and `unpublished` ones their old (or none). Every temp not renamed and
  * every directory the call made is removed, best-effort: one that cannot
  * be is logged sandbox.mount_cleanup_failed and counted in the message
- * (r4). A directory fsync failing after every rename leaves `unpublished`
- * empty: all published, durability unconfirmed. Both lists are paths
- * relative to the mount, as the batch gave them; a file the target
- * already held byte for byte counts as published. Retrying the batch
- * whole — or the unpublished ones — converges, at the quota's edge too:
- * such files cost nothing and are not rewritten (r4), and a temp a failed
- * cleanup left is removed by the next staging before its quota check
- * (r5). The bound: a leftover the host keeps refusing to remove stays
- * counted (logged each time) until it can be removed, an archive or a
- * destroy; a leftover empty directory stays one entry until the source is
- * reclaimed. Routes map it to a 500 whose body carries both lists.
+ * (r4). Both lists are paths relative to the mount, as the batch gave
+ * them; a file the target already held byte for byte counts as
+ * published. Retrying the batch WHOLE always converges, at the quota's
+ * edge too: such files cost nothing and are not rewritten (r4), every
+ * directory the batch lands in is synced again, and a temp a failed
+ * cleanup left is tried again for removal by the next staging before its
+ * quota check (r5). Staging only the `unpublished` ones converges too —
+ * but only when it is non-empty AND the published ones' directories were
+ * synced (r6): a directory fsync failing after every rename leaves
+ * `unpublished` empty (all published, durability unconfirmed — the batch
+ * whole is the only retry), and one failing after a rename failed is
+ * named in the message, which then offers the batch whole alone (the
+ * unpublished ones may land in other directories). The bound: a leftover
+ * the host keeps refusing to remove stays counted (logged each time)
+ * until it can be removed, an archive or a destroy; a leftover empty
+ * directory stays one entry until the source is reclaimed. Routes map it
+ * to a 500 whose body carries both lists.
  */
 export class MountPublishError extends Error {
   constructor(

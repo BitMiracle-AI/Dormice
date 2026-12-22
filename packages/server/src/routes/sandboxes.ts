@@ -1314,9 +1314,12 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
               // with a take-back the host refused (r5) — is ours (5xx).
               // Each file holds its old or its new bytes, never torn; the
               // body names which, path by path as the request gave them
-              // (r4), and the batch retried whole (or its unpublished
-              // paths) converges: leftover temps are removed before the
-              // retry's quota check (r5).
+              // (r4), and the batch retried whole converges: leftover
+              // temps are tried again for removal before the retry's quota
+              // check (r5). Its unpublished paths alone only when the
+              // message offers them (r6): not when `unpublished` is empty
+              // (a directory fsync failed after every rename) nor when a
+              // directory fsync failed too.
               request.log.error(
                 {
                   err: error,

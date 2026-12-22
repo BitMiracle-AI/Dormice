@@ -577,12 +577,16 @@ export class Dormice {
    * segment spelled like a staging temp (`.stage-<16 hex>.tmp`, reserved).
    * A host failure mid-publish — or before it, with a cleanup the host
    * refused — is a 500 whose DormiceApiError.body lists `published` and
-   * `unpublished` paths; retrying the same batch whole, or just the
-   * `unpublished` ones, converges — files already holding their bytes are
-   * left alone and cost no quota, and temps a failed cleanup left are
-   * removed before the retry's quota check. A leftover the host still
-   * refuses to remove keeps counting (413 at the quota's edge) until it
-   * can be.
+   * `unpublished` paths; retrying the same batch whole converges — files
+   * already holding their bytes are left alone and cost no quota, their
+   * directories are synced again, and temps a failed cleanup left are
+   * tried again for removal before the retry's quota check. Retrying just
+   * the `unpublished` ones converges only when that list is non-empty and
+   * the message offers it: an empty list (a directory fsync failed after
+   * every file was published) or a failed directory fsync named in the
+   * message leaves the batch whole as the one retry. A leftover the host
+   * still refuses to remove keeps counting (413 at the quota's edge) until
+   * it can be.
    */
   async stageMountFiles(
     name: string,
