@@ -3,8 +3,8 @@ import { lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {
   L0_MOUNT_ROOT,
-  SESSIONS_MOUNT_TARGET,
   type SandboxMounts,
+  SESSIONS_MOUNT_TARGET,
 } from '@dormice/shared';
 import { parseMounts, serializeMounts } from '../mounts';
 import { MountStageError, type ShellMounts, type StagedFile } from './executor';
@@ -276,7 +276,10 @@ export async function stagePrivateFiles(opts: {
     const target = path.join(mountDir, rel);
     const dir = path.dirname(target);
     await mkdir(dir, { recursive: true, mode: 0o755 });
-    const tmp = path.join(dir, `.${path.basename(target)}.stage-${randomUUID()}`);
+    const tmp = path.join(
+      dir,
+      `.${path.basename(target)}.stage-${randomUUID()}`,
+    );
     const fh = await open(tmp, 'wx', 0o644);
     try {
       await fh.writeFile(content);

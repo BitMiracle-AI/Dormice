@@ -2,9 +2,9 @@ import {
   L0_MOUNT_ROOT,
   type MountState,
   type ReadonlyMount,
-  SESSIONS_MOUNT_TARGET,
   type SandboxMounts,
   type SandboxMountsView,
+  SESSIONS_MOUNT_TARGET,
   sandboxMountsSchema,
 } from '@dormice/shared';
 import type { SandboxRow } from './db/schema';
@@ -59,7 +59,9 @@ export function isEmptyMounts(
 }
 
 /** Canonical JSON — the ledger column's and the shell label's one spelling. */
-export function serializeMounts(mounts: SandboxMounts | null | undefined): string {
+export function serializeMounts(
+  mounts: SandboxMounts | null | undefined,
+): string {
   return JSON.stringify(canonicalMounts(mounts));
 }
 
@@ -67,7 +69,9 @@ export function serializeMounts(mounts: SandboxMounts | null | undefined): strin
  * Column (or label) text back to a declaration; NULL stays null. A value
  * that does not parse is a bug worth hearing, not a silent "no mounts".
  */
-export function parseMounts(text: string | null | undefined): SandboxMounts | null {
+export function parseMounts(
+  text: string | null | undefined,
+): SandboxMounts | null {
   if (text === null || text === undefined) return null;
   return canonicalMounts(sandboxMountsSchema.parse(JSON.parse(text)));
 }
@@ -104,7 +108,9 @@ export function l0Target(name: string): string {
  * schema, this check and the executor's snapshot hook are the stable
  * interface the registration will fill in.
  */
-export function unknownDatasets(mounts: SandboxMounts | null | undefined): string[] {
+export function unknownDatasets(
+  mounts: SandboxMounts | null | undefined,
+): string[] {
   return (mounts?.readonly ?? []).flatMap((m) =>
     m.source.kind === 'dataset' ? [m.source.dataset] : [],
   );
@@ -165,5 +171,7 @@ export function mountsStale(
   row: SandboxRow,
   shell: ShellMounts | null,
 ): boolean {
-  return shell !== null && !mountsEqual(shell.declared, parseMounts(row.mounts));
+  return (
+    shell !== null && !mountsEqual(shell.declared, parseMounts(row.mounts))
+  );
 }

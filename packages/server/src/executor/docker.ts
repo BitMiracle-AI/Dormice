@@ -38,6 +38,15 @@ import {
   WAIT_DEADLINE_SECONDS,
 } from './deadline';
 import {
+  declaredBinds,
+  declaredLabels,
+  isDeclaredTarget,
+  MOUNTS_LABEL,
+  removePrivateMounts,
+  shellMountsFrom,
+  stagePrivateFiles,
+} from './docker-mounts';
+import {
   ALIASED_PATH_EXIT,
   ALREADY_EXISTS_EXIT,
   aliasGuarded,
@@ -72,15 +81,6 @@ import {
   writeBatchScript,
   writtenBeforeFailure,
 } from './docker-scripts';
-import {
-  declaredBinds,
-  declaredLabels,
-  isDeclaredTarget,
-  MOUNTS_LABEL,
-  removePrivateMounts,
-  shellMountsFrom,
-  stagePrivateFiles,
-} from './docker-mounts';
 import {
   CallbackSink,
   CappedBuffer,

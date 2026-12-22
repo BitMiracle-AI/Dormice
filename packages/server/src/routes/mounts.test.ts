@@ -1,0 +1,527 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { buildApp } from '../app';
+import { Archiver } from '../archive/archiver';
+import { MemStore } from '../archive/mem-store';
+import { loadConfig } from '../config';
+import { migrateDb, openDb } from '../db/db';
+import { findByName } from '../db/ledger';
+import { FakeExecutor } from '../executor/fake';
+import { KeyedQueue } from '../keyed-queue';
+import { setLifecycleLogger } from '../lifecycle';
+import { scanOnce } from '../scanner';
+import { configureNode, TEST_S3 } from '../testing';
+
+const MIGRATIONS = fileURLToPath(new URL('../../drizzle', import.meta.url));
+const TOKEN = 'test-token-test-token-test-token';
+
+/**
+ * Declared mounts end to end against the fake executor (Dormice#33, design
+ * scripts/audit/31-s3-mount-binds-design.md §1): schema 400s → ledger →
+ * the shell born with the declaration → updateMounts → the cold wake's
+ * convergence swaps the shell → staging into a private source; plus the
+ * P5 guarantee that a sandbox without a declaration walks exactly the
+ * paths it always did. The docker half (Binds strings, labels, host
+ * directories) is docker-mounts.test.ts.
+ */
+
+function testApp(executor: FakeExecutor = new FakeExecutor(), s3 = false) {
+  const db = openDb(':memory:');
+  migrateDb(db, MIGRATIONS);
+  const config = loadConfig({
+    DORMICE_DB_PATH: ':memory:',
+    DORMICE_NODE_ID: 'node-test',
+    DORMICE_API_TOKEN: TOKEN,
+  });
+  configureNode(db, s3 ? { s3: TEST_S3 } : {});
+  const locks = new KeyedQueue();
+  const archiver = s3
+    ? new Archiver({
+        db,
+        executor,
+        locks,
+        store: new MemStore(),
+        tmpDir: mkdtempSync(path.join(tmpdir(), 'dormice-mounts-')),
+      })
+    : undefined;
+  const app = buildApp({
+    config,
+    db,
+    executor,
+    locks,
+    logger: false,
+    ...(archiver ? { archiver } : {}),
+  });
+  return { app, db, executor, locks, archiver };
+}
+
+type App = ReturnType<typeof testApp>['app'];
+
+function rpc(app: App, url: string, payload: Record<string, unknown> = {}) {
+  return app.inject({
+    method: 'POST',
+    url,
+    headers: { authorization: `Bearer ${TOKEN}` },
+    payload,
+  });
+}
+
+const acquire = (app: App, payload: Record<string, unknown>) =>
+  rpc(app, '/acquireSandbox', payload);
+
+function after(iso: string, seconds: number): Date {
+  return new Date(Date.parse(iso) + seconds * 1000);
+}
+
+const b64 = (s: string) => Buffer.from(s).toString('base64');
+
+const ATTACHMENTS = {
+  readonly: [{ name: 'attachments', source: { kind: 'private' } }],
+};
+
+/** Captures the wake lines' step names (lifecycle.ts logWake). */
+function captureWakes(): Array<Record<string, number>> {
+  const steps: Array<Record<string, number>> = [];
+  setLifecycleLogger({
+    info: (fields, msg) => {
+      if (msg === 'sandbox.wake') {
+        steps.push((fields as { steps: Record<string, number> }).steps);
+      }
+    },
+  });
+  return steps;
+}
+
+afterEach(() => setLifecycleLogger(undefined));
+
+/** Freeze by idleness through the scanner — the cold half a wake converges on. */
+async function freeze(
+  ctx: ReturnType<typeof testApp>,
+  seconds = 1,
+): Promise<void> {
+  const { lastActiveAt } = (await rpc(ctx.app, '/listSandboxes')).json()
+    .sandboxes[0];
+  await scanOnce(
+    ctx.db,
+    ctx.executor,
+    ctx.locks,
+    after(lastActiveAt, seconds),
+    ctx.archiver,
+  );
+}
+
+describe('acquireSandbox mounts', () => {
+  it('births the shell with the declaration, stores it, and reports every mount mounted', async () => {
+    const { app, db, executor } = testApp();
+    const res = await acquire(app, {
+      name: 'alice',
+      mounts: { ...ATTACHMENTS, sessions: true },
+    });
+    expect(res.statusCode).toBe(200);
+    const { sandbox } = res.json();
+    expect(sandbox.mounts).toEqual({
+      readonly: [
+        {
+          name: 'attachments',
+          target: '/mnt/l0/attachments',
+          kind: 'private',
+          state: 'mounted',
+        },
+      ],
+      sessions: 'mounted',
+    });
+    expect(await executor.mountsOf(sandbox.id)).toEqual({
+      declared: { ...ATTACHMENTS, sessions: true },
+      mounted: ['/mnt/l0/attachments', '/mnt/session/sessions'],
+    });
+    expect(JSON.parse(findByName(db, 'alice')?.mounts ?? 'null')).toEqual({
+      ...ATTACHMENTS,
+      sessions: true,
+    });
+  });
+
+  it('P5: no declaration — NULL column, a shell born without one, an "absent" view', async () => {
+    const { app, db, executor } = testApp();
+    const { sandbox } = (await acquire(app, { name: 'alice' })).json();
+    expect(findByName(db, 'alice')?.mounts).toBeNull();
+    expect(await executor.mountsOf(sandbox.id)).toEqual({
+      declared: null,
+      mounted: [],
+    });
+    expect(sandbox.mounts).toEqual({ readonly: [], sessions: 'absent' });
+  });
+
+  it('an empty declaration is no declaration: NULL, nothing passed to the shell', async () => {
+    const { app, db, executor } = testApp();
+    const { sandbox } = (
+      await acquire(app, {
+        name: 'alice',
+        mounts: { readonly: [], sessions: false },
+      })
+    ).json();
+    expect(findByName(db, 'alice')?.mounts).toBeNull();
+    expect((await executor.mountsOf(sandbox.id))?.declared).toBeNull();
+  });
+
+  it.each([
+    [
+      'a name outside [a-z0-9-]',
+      { readonly: [{ name: 'Bad/..', source: { kind: 'private' } }] },
+    ],
+    [
+      'a name with a colon',
+      { readonly: [{ name: 'a:b', source: { kind: 'private' } }] },
+    ],
+    [
+      'a duplicate name',
+      { readonly: [ATTACHMENTS.readonly[0], ATTACHMENTS.readonly[0]] },
+    ],
+    [
+      'more than 8 readonly mounts',
+      {
+        readonly: Array.from({ length: 9 }, (_, i) => ({
+          name: `m${i}`,
+          source: { kind: 'private' },
+        })),
+      },
+    ],
+    [
+      'an unknown source kind',
+      { readonly: [{ name: 'a', source: { kind: 'host', path: '/etc' } }] },
+    ],
+    ['a non-boolean sessions', { sessions: 'yes' }],
+  ])('a declaration with %s is a 400 and creates nothing', async (_, mounts) => {
+    const { app, db } = testApp();
+    const res = await acquire(app, { name: 'alice', mounts });
+    expect(res.statusCode).toBe(400);
+    expect(findByName(db, 'alice')).toBeUndefined();
+  });
+
+  it('a dataset mount is a 400 until datasets can be registered (stage 1b stub)', async () => {
+    const { app, db } = testApp();
+    const res = await acquire(app, {
+      name: 'alice',
+      mounts: {
+        readonly: [
+          { name: 'skills', source: { kind: 'dataset', dataset: 'skills-v1' } },
+        ],
+      },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().message).toMatch(/unknown dataset 'skills-v1'/);
+    expect(findByName(db, 'alice')).toBeUndefined();
+  });
+
+  it('an existing sandbox keeps its declaration — acquire is not an update verb', async () => {
+    const { app, db } = testApp();
+    await acquire(app, { name: 'alice', mounts: ATTACHMENTS });
+    const second = (
+      await acquire(app, { name: 'alice', mounts: { sessions: true } })
+    ).json();
+    expect(second.created).toBe(false);
+    expect(second.sandbox.mounts.sessions).toBe('absent');
+    expect(JSON.parse(findByName(db, 'alice')?.mounts ?? 'null')).toEqual(
+      ATTACHMENTS,
+    );
+  });
+});
+
+describe('POST /updateMounts and the cold-wake convergence', () => {
+  it('a pure ledger write; the next cold wake swaps the shell, a matching shell keeps the fast path', async () => {
+    const ctx = testApp();
+    const { app, db, executor } = ctx;
+    const created = (
+      await acquire(app, {
+        name: 'alice',
+        policy: { freezeAfterSeconds: 1 },
+        mounts: ATTACHMENTS,
+      })
+    ).json();
+    const id = created.sandbox.id;
+    const before = findByName(db, 'alice');
+
+    const res = await rpc(app, '/updateMounts', {
+      name: 'alice',
+      mounts: { ...ATTACHMENTS, sessions: true },
+    });
+    expect(res.statusCode).toBe(200);
+    // Ledger only: state and idle clock untouched, the shell still the old one.
+    expect(res.json().sandbox.state).toBe('active');
+    expect(res.json().sandbox.lastActiveAt).toBe(before?.lastActiveAt);
+    expect(res.json().sandbox.mounts.sessions).toBe('pending');
+    expect((await executor.mountsOf(id))?.declared).toEqual(ATTACHMENTS);
+
+    const wakes = captureWakes();
+    await freeze(ctx);
+    expect(executor.stateOf(id)).toBe('paused');
+    const woken = (await acquire(app, { name: 'alice' })).json();
+    expect(woken.sandbox.state).toBe('active');
+    expect(executor.removedShells).toEqual([id]);
+    expect((await executor.mountsOf(id))?.declared).toEqual({
+      ...ATTACHMENTS,
+      sessions: true,
+    });
+    expect(woken.sandbox.mounts.sessions).toBe('mounted');
+    expect(Object.keys(wakes[0] ?? {})).toContain('mountsOf');
+
+    // Unchanged declaration: the millisecond unpause path, no rebuild.
+    await freeze(ctx);
+    await acquire(app, { name: 'alice' });
+    expect(executor.removedShells).toEqual([id]);
+  });
+
+  it('P5: a never-declared sandbox wakes without asking the shell about mounts', async () => {
+    const ctx = testApp();
+    await acquire(ctx.app, {
+      name: 'alice',
+      policy: { freezeAfterSeconds: 1 },
+    });
+    const wakes = captureWakes();
+    await freeze(ctx);
+    await acquire(ctx.app, { name: 'alice' });
+    expect(wakes).toHaveLength(1);
+    expect(Object.keys(wakes[0] ?? {}).sort()).toEqual([
+      'imageOf',
+      'limitsOf',
+      'unfreeze',
+    ]);
+    expect(ctx.executor.removedShells).toEqual([]);
+  });
+
+  it('clearing a declaration stores "{}" so the next wake swaps the declared binds away', async () => {
+    const ctx = testApp();
+    const { app, db, executor } = ctx;
+    const { sandbox } = (
+      await acquire(app, {
+        name: 'alice',
+        policy: { freezeAfterSeconds: 1 },
+        mounts: ATTACHMENTS,
+      })
+    ).json();
+    await rpc(app, '/updateMounts', { name: 'alice', mounts: null });
+    expect(findByName(db, 'alice')?.mounts).toBe('{}');
+    await freeze(ctx);
+    const woken = (await acquire(app, { name: 'alice' })).json();
+    expect(executor.removedShells).toEqual([sandbox.id]);
+    expect((await executor.mountsOf(sandbox.id))?.declared).toBeNull();
+    expect(woken.sandbox.mounts).toEqual({ readonly: [], sessions: 'absent' });
+  });
+
+  it('a no-op update writes nothing; null on a never-declared row stays NULL', async () => {
+    const { app, db } = testApp();
+    await acquire(app, { name: 'alice', mounts: ATTACHMENTS });
+    await acquire(app, { name: 'bob' });
+    const alice = findByName(db, 'alice');
+    expect(
+      (await rpc(app, '/updateMounts', { name: 'alice', mounts: ATTACHMENTS }))
+        .statusCode,
+    ).toBe(200);
+    expect(findByName(db, 'alice')).toEqual(alice);
+    await rpc(app, '/updateMounts', { name: 'bob', mounts: null });
+    expect(findByName(db, 'bob')?.mounts).toBeNull();
+  });
+
+  it('answers 404 for an unknown key, 400 for an unknown dataset', async () => {
+    const { app } = testApp();
+    expect(
+      (await rpc(app, '/updateMounts', { name: 'ghost', mounts: ATTACHMENTS }))
+        .statusCode,
+    ).toBe(404);
+    await acquire(app, { name: 'alice' });
+    const res = await rpc(app, '/updateMounts', {
+      name: 'alice',
+      mounts: {
+        readonly: [{ name: 'x', source: { kind: 'dataset', dataset: 'nope' } }],
+      },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('rebuildSandbox is the "now" door: the declaration applies immediately', async () => {
+    const { app, executor } = testApp();
+    const { sandbox } = (await acquire(app, { name: 'alice' })).json();
+    await rpc(app, '/updateMounts', {
+      name: 'alice',
+      mounts: { sessions: true },
+    });
+    expect(
+      (await rpc(app, '/rebuildSandbox', { name: 'alice' })).statusCode,
+    ).toBe(200);
+    // rebuild drops the shell; the next use builds it from the row.
+    await acquire(app, { name: 'alice' });
+    expect((await executor.mountsOf(sandbox.id))?.declared).toEqual({
+      sessions: true,
+    });
+  });
+
+  it('the restore path births the shell with the declaration too', async () => {
+    const ctx = testApp(new FakeExecutor(), true);
+    const { app, executor } = ctx;
+    const { sandbox } = (
+      await acquire(app, {
+        name: 'alice',
+        policy: {
+          freezeAfterSeconds: 1,
+          stopAfterSeconds: 2,
+          archiveAfterSeconds: 3,
+        },
+        mounts: ATTACHMENTS,
+      })
+    ).json();
+    await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files: [{ path: 'a.txt', contentBase64: b64('cached') }],
+    });
+    await freeze(ctx, 1);
+    await freeze(ctx, 2);
+    await freeze(ctx, 3);
+    expect((await rpc(app, '/listSandboxes')).json().sandboxes[0].state).toBe(
+      'archived',
+    );
+    // Cache semantics (design §2.1): private sources do not ride the archive.
+    expect(
+      executor.mountFileOf(sandbox.id, 'attachments', 'a.txt'),
+    ).toBeUndefined();
+    const deadline = Date.now() + 5_000;
+    let body = (await acquire(app, { name: 'alice' })).json();
+    while (body.status !== 'ready' && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+      body = (await acquire(app, { name: 'alice' })).json();
+    }
+    expect(body.status).toBe('ready');
+    expect((await executor.mountsOf(sandbox.id))?.declared).toEqual(
+      ATTACHMENTS,
+    );
+    expect(body.sandbox.mounts.readonly[0].state).toBe('mounted');
+  });
+});
+
+describe('POST /stageMountFiles', () => {
+  it('stages host-side without waking or touching, and answers the in-sandbox paths', async () => {
+    const ctx = testApp();
+    const { app, db, executor } = ctx;
+    const { sandbox } = (
+      await acquire(app, {
+        name: 'alice',
+        policy: { freezeAfterSeconds: 1 },
+        mounts: ATTACHMENTS,
+      })
+    ).json();
+    await freeze(ctx);
+    const before = findByName(db, 'alice');
+    const res = await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files: [
+        { path: 'report.pdf', contentBase64: b64('pdf bytes') },
+        { path: 'nested/dir/notes.md', contentBase64: b64('# hi') },
+      ],
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      files: [
+        { path: '/mnt/l0/attachments/report.pdf' },
+        { path: '/mnt/l0/attachments/nested/dir/notes.md' },
+      ],
+      stagedBytes: 13,
+    });
+    // Never a wake, never activity.
+    expect(executor.stateOf(sandbox.id)).toBe('paused');
+    expect(findByName(db, 'alice')).toEqual(before);
+    expect(
+      executor
+        .mountFileOf(sandbox.id, 'attachments', 'nested/dir/notes.md')
+        ?.toString(),
+    ).toBe('# hi');
+  });
+
+  it('refuses a mount the sandbox does not declare as private read-only (400) and an unknown key (404)', async () => {
+    const { app } = testApp();
+    await acquire(app, { name: 'alice', mounts: { sessions: true } });
+    const files = [{ path: 'a', contentBase64: b64('x') }];
+    expect(
+      (
+        await rpc(app, '/stageMountFiles', {
+          name: 'alice',
+          mount: 'attachments',
+          files,
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await rpc(app, '/stageMountFiles', {
+          name: 'ghost',
+          mount: 'attachments',
+          files,
+        })
+      ).statusCode,
+    ).toBe(404);
+  });
+
+  it.each([
+    ['an absolute path', '/etc/passwd'],
+    ['a dot-dot segment', 'a/../../b'],
+    ['an empty segment', 'a//b'],
+  ])('refuses %s with a 400', async (_, p) => {
+    const { app } = testApp();
+    await acquire(app, { name: 'alice', mounts: ATTACHMENTS });
+    const res = await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files: [{ path: p, contentBase64: b64('x') }],
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('a path running through a staged file is a 400 conflict; the quota is a 413', async () => {
+    const executor = new FakeExecutor();
+    const { app } = testApp(executor);
+    const { sandbox } = (
+      await acquire(app, { name: 'alice', mounts: ATTACHMENTS })
+    ).json();
+    await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files: [{ path: 'a', contentBase64: b64('x') }],
+    });
+    const conflict = await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files: [{ path: 'a/b', contentBase64: b64('x') }],
+    });
+    expect(conflict.statusCode).toBe(400);
+    executor.mountQuotaBytes = 4;
+    const quota = await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files: [{ path: 'big', contentBase64: b64('12345') }],
+    });
+    expect(quota.statusCode).toBe(413);
+    expect(
+      executor.mountFileOf(sandbox.id, 'attachments', 'big'),
+    ).toBeUndefined();
+  });
+
+  it('destroy takes the private sources with the disk', async () => {
+    const { app, executor } = testApp();
+    const { sandbox } = (
+      await acquire(app, { name: 'alice', mounts: ATTACHMENTS })
+    ).json();
+    await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files: [{ path: 'a', contentBase64: b64('x') }],
+    });
+    expect(
+      (await rpc(app, '/destroySandbox', { name: 'alice' })).statusCode,
+    ).toBe(200);
+    expect(
+      executor.mountFileOf(sandbox.id, 'attachments', 'a'),
+    ).toBeUndefined();
+  });
+});

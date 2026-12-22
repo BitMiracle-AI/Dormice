@@ -26,14 +26,14 @@ import {
   readFilesResponseSchema,
   rebuildSandboxRequestSchema,
   rebuildSandboxResponseSchema,
-  stageMountFilesRequestSchema,
-  stageMountFilesResponseSchema,
   resolveSandboxPath,
   type Sandbox,
   type SandboxMetadata,
   type SandboxMounts,
   type SandboxResourceDefaults,
   type SandboxSpecOverride,
+  stageMountFilesRequestSchema,
+  stageMountFilesResponseSchema,
   updateMetadataRequestSchema,
   updateMetadataResponseSchema,
   updateMountsRequestSchema,
@@ -1194,7 +1194,11 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
           // stays NULL (caught above); one that did and is cleared keeps a
           // non-NULL "{}", so its next wake still asks the shell and swaps
           // the declared binds away.
-          const updated = updateMounts(db, existing.id, serializeMounts(mounts));
+          const updated = updateMounts(
+            db,
+            existing.id,
+            serializeMounts(mounts),
+          );
           request.log.info(
             {
               sandbox: name,
@@ -1241,7 +1245,7 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
           const existing = usableRow(name);
           const declared = parseMounts(existing.mounts);
           const entry = declared?.readonly?.find((m) => m.name === mount);
-          if (!entry || entry.source.kind !== 'private') {
+          if (entry?.source.kind !== 'private') {
             throw httpError(
               400,
               `sandbox "${name}" declares no private read-only mount "${mount}" — declare it (acquire or updateMounts) first`,

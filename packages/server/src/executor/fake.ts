@@ -6,10 +6,10 @@ import {
   FILE_SIZE_LIMIT_BYTES,
   L0_MOUNT_ROOT,
   MOUNT_PRIVATE_QUOTA_BYTES,
-  type SandboxMounts,
-  SESSIONS_MOUNT_TARGET,
   ROOTFS_LIMIT_GB,
   resolveSandboxPath,
+  type SandboxMounts,
+  SESSIONS_MOUNT_TARGET,
 } from '@dormice/shared';
 import {
   AliasedPathError,
@@ -322,7 +322,10 @@ export class FakeExecutor implements Executor {
    * per relative path — the docker executor's dataDir/mounts/<id>/l0 tree.
    * Keyed like disks: the sources are sandbox state, gone with the disk.
    */
-  private readonly mountFiles = new Map<string, Map<string, Map<string, Buffer>>>();
+  private readonly mountFiles = new Map<
+    string,
+    Map<string, Map<string, Buffer>>
+  >();
   /**
    * The private-source quota stageMountFiles enforces — the constant by
    * default; a suite lowers it to exercise the refusal without staging
@@ -547,7 +550,11 @@ export class FakeExecutor implements Executor {
   }
 
   /** Test hook: the bytes staged at a path of a private mount, or undefined. */
-  mountFileOf(sandboxId: string, mount: string, path: string): Buffer | undefined {
+  mountFileOf(
+    sandboxId: string,
+    mount: string,
+    path: string,
+  ): Buffer | undefined {
     return this.mountFiles.get(sandboxId)?.get(mount)?.get(path);
   }
 

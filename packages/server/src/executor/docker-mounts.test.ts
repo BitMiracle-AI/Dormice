@@ -1,0 +1,399 @@
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { SandboxMounts } from '@dormice/shared';
+import type Docker from 'dockerode';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { migrateDb, openDb } from '../db/db';
+import { createSandbox, updateMounts } from '../db/ledger';
+import { resolveBaseImage } from '../db/templates';
+import { freezeSandbox, setLifecycleLogger, wakeSandbox } from '../lifecycle';
+import { serializeMounts } from '../mounts';
+import { configureNode } from '../testing';
+import { DockerExecutor, SANDBOX_LABEL } from './docker';
+import { MOUNTS_LABEL, stagePrivateFiles } from './docker-mounts';
+import { MountStageError } from './executor';
+
+vi.mock('execa', () => ({
+  // Nothing is ever mounted here: mountpoint and losetup answer "no", so
+  // ensureMounted mounts (a no-op) and teardown finds plain directories.
+  execa: async (cmd: string) => ({
+    exitCode: cmd === 'mountpoint' || cmd === 'losetup' ? 1 : 0,
+    stdout: '',
+  }),
+}));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:fs/promises')>();
+  // Not root here: chown becomes a no-op instead of EPERM.
+  return { ...original, chown: vi.fn(async () => {}) };
+});
+
+/**
+ * Declared mounts, docker half (Dormice#33; design
+ * scripts/audit/31-s3-mount-binds-design.md §1.3–§1.6, §2.1) against a
+ * stub Docker: the exact Binds and Labels a birth hands createContainer,
+ * the P5 guarantee that a birth without a declaration hands over exactly
+ * what it always did, the wake convergence through the label, host-side
+ * staging and teardown. Visibility inside a real runsc sandbox is the
+ * Linux-only docker-real exam (docker-mounts.real.test.ts).
+ */
+
+const roots: string[] = [];
+afterEach(async () => {
+  setLifecycleLogger(undefined);
+  await Promise.all(
+    roots.splice(0).map((r) => rm(r, { recursive: true, force: true })),
+  );
+});
+
+const ATTACHMENTS: SandboxMounts = {
+  readonly: [{ name: 'attachments', source: { kind: 'private' } }],
+};
+
+async function harness() {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-mounts-'));
+  roots.push(dataDir);
+  const db = openDb(':memory:');
+  migrateDb(db, fileURLToPath(new URL('../../drizzle', import.meta.url)));
+  configureNode(db, { memoryGb: 1 });
+  const lines: Array<{ msg: string; fields?: object | undefined }> = [];
+  let status = 'absent';
+  let config: Docker.ContainerCreateOptions | undefined;
+  const created: Docker.ContainerCreateOptions[] = [];
+  const container = {
+    inspect: async () => {
+      if (status === 'absent' || config === undefined) {
+        throw Object.assign(new Error('missing'), { statusCode: 404 });
+      }
+      return {
+        Id: 'shell',
+        Config: { Image: config.Image, Labels: config.Labels },
+        State: { Status: status },
+        HostConfig: config.HostConfig,
+      };
+    },
+    pause: async () => {
+      status = 'paused';
+    },
+    unpause: async () => {
+      status = 'running';
+    },
+    kill: async () => {
+      status = 'exited';
+    },
+    wait: async () => ({}),
+    remove: async () => {
+      status = 'absent';
+    },
+  };
+  const docker = {
+    getContainer: () => container,
+    getImage: () => ({ inspect: async () => ({}) }),
+    createContainer: async (options: Docker.ContainerCreateOptions) => {
+      config = options;
+      created.push(options);
+      return {
+        id: 'shell',
+        start: async () => {
+          status = 'running';
+        },
+      };
+    },
+  } as unknown as Docker;
+  const executor = new DockerExecutor(
+    {
+      baseImage: () => resolveBaseImage(db, 'base'),
+      registry: { address: () => null, username: 'dormice', password: 'x' },
+      dataDir,
+      resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+      pidsLimit: () => 4096,
+      reclaimTimeoutSeconds: 1,
+      log: (msg, fields) => lines.push({ msg, fields }),
+    },
+    docker,
+    dataDir,
+  );
+  const mnt = path.join(dataDir, 'mnt', 'sb1');
+  const stock = [
+    `${mnt}:/home/user`,
+    `${mnt}/.dormice/workspace:/workspace`,
+    `${mnt}/.dormice/session-outputs:/mnt/session/outputs`,
+  ];
+  return { dataDir, db, executor, created, lines, mnt, stock };
+}
+
+describe('declared binds at birth', () => {
+  it('P5: no declaration — Binds and Labels exactly the stock set, no mounts directory', async () => {
+    const { executor, created, stock, dataDir } = await harness();
+    await executor.create('sb1');
+    expect(created).toHaveLength(1);
+    expect(created[0]?.HostConfig?.Binds).toEqual(stock);
+    expect(created[0]?.Labels).toEqual({ [SANDBOX_LABEL]: 'sb1' });
+    await expect(stat(path.join(dataDir, 'mounts'))).rejects.toThrow(/ENOENT/);
+    expect(await executor.mountsOf('sb1')).toEqual({
+      declared: null,
+      mounted: [],
+    });
+  });
+
+  it('appends private (:ro) and sessions (rw) after the stock binds, labelled with the canonical declaration', async () => {
+    const { executor, created, stock, dataDir, mnt, lines } = await harness();
+    const mounts: SandboxMounts = { sessions: true, ...ATTACHMENTS };
+    await executor.create('sb1', { mounts });
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    expect(created[0]?.HostConfig?.Binds).toEqual([
+      ...stock,
+      `${source}:/mnt/l0/attachments:ro`,
+      `${mnt}/.dormice/sessions:/mnt/session/sessions`,
+    ]);
+    expect(created[0]?.Labels).toEqual({
+      [SANDBOX_LABEL]: 'sb1',
+      [MOUNTS_LABEL]: serializeMounts(mounts),
+    });
+    expect((await lstat(source)).isDirectory()).toBe(true);
+    expect((await lstat(`${mnt}/.dormice/sessions`)).isDirectory()).toBe(true);
+    expect(await executor.mountsOf('sb1')).toEqual({
+      declared: { ...ATTACHMENTS, sessions: true },
+      mounted: ['/mnt/l0/attachments', '/mnt/session/sessions'],
+    });
+    // The journal lines themselves are pinned in 'journal under runsc'.
+    expect(lines.some((l) => l.msg === 'sandbox.mount_skipped')).toBe(false);
+  });
+
+  it('a planted sessions symlink skips that bind with a warning, never followed, never a failed birth', async () => {
+    const { executor, created, stock, mnt, lines } = await harness();
+    await mkdir(`${mnt}/.dormice`, { recursive: true });
+    const elsewhere = path.join(path.dirname(mnt), 'elsewhere');
+    await mkdir(elsewhere);
+    await symlink(elsewhere, `${mnt}/.dormice/sessions`);
+    await executor.create('sb1', { mounts: { sessions: true } });
+    expect(created[0]?.HostConfig?.Binds).toEqual(stock);
+    expect(await readdir(elsewhere)).toEqual([]);
+    expect(
+      lines.find((l) => l.msg === 'sandbox.mount_skipped')?.fields,
+    ).toMatchObject({
+      sandboxId: 'sb1',
+      mountPath: '/mnt/session/sessions',
+    });
+    // Born for sessions, not carrying it: the view reports skipped.
+    expect(await executor.mountsOf('sb1')).toEqual({
+      declared: { sessions: true },
+      mounted: [],
+    });
+  });
+
+  it('a dataset mount fails the birth loudly (stage 1b stub — the routes refuse it first)', async () => {
+    const { executor, created } = await harness();
+    await expect(
+      executor.create('sb1', {
+        mounts: {
+          readonly: [
+            {
+              name: 'skills',
+              source: { kind: 'dataset', dataset: 'skills-v1' },
+            },
+          ],
+        },
+      }),
+    ).rejects.toThrow(/dataset snapshots are not implemented/);
+    expect(created).toHaveLength(0);
+  });
+
+  it('mountsOf is null with no container object', async () => {
+    const { executor } = await harness();
+    expect(await executor.mountsOf('sb1')).toBeNull();
+  });
+});
+
+describe('journal under runsc', () => {
+  it('declared binds log as declared_bind with their mode; the stock line is unchanged', async () => {
+    // The harness leaves containerRuntime unset: runsc, the production default.
+    const { executor, lines } = await harness();
+    await executor.create('sb1', {
+      mounts: { ...ATTACHMENTS, sessions: true },
+    });
+    const mountLines = lines
+      .filter((l) => l.msg === 'sandbox.mount')
+      .map((l) => l.fields as Record<string, unknown>);
+    expect(mountLines.map((f) => [f.mountPath, f.source, f.mode])).toEqual([
+      ['/mnt/session/outputs', 'docker_bind', undefined],
+      ['/mnt/l0/attachments', 'declared_bind', 'ro'],
+      ['/mnt/session/sessions', 'declared_bind', 'rw'],
+    ]);
+    expect(Object.keys(mountLines[0] ?? {})).not.toContain('mode');
+  });
+});
+
+describe('the wake convergence through the label', () => {
+  it('a ledger change rebuilds the shell with the new binds; an unchanged one unpauses', async () => {
+    const { db, executor, created, dataDir, stock } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    createSandbox(db, {
+      id: 'sb1',
+      name: 'userbox',
+      nodeId: 'node-test',
+      policy: {
+        freezeAfterSeconds: 60,
+        stopAfterSeconds: 120,
+        archiveAfterSeconds: null,
+      },
+      mounts: serializeMounts(ATTACHMENTS),
+    });
+    let row = await freezeSandbox(db, executor, 'sb1', 'idle_reclaim');
+    row = await wakeSandbox(db, executor, row);
+    expect(created).toHaveLength(1);
+
+    updateMounts(db, 'sb1', serializeMounts({ sessions: true }));
+    row = await freezeSandbox(db, executor, 'sb1', 'idle_reclaim');
+    row = await wakeSandbox(db, executor, row);
+    expect(row.state).toBe('active');
+    expect(created).toHaveLength(2);
+    expect(created[1]?.HostConfig?.Binds).toEqual([
+      ...stock,
+      `${path.join(dataDir, 'mnt', 'sb1')}/.dormice/sessions:/mnt/session/sessions`,
+    ]);
+    expect(created[1]?.Labels?.[MOUNTS_LABEL]).toBe('{"sessions":true}');
+  });
+
+  it('P5: a never-declared row with a never-declared shell is never asked and never rebuilt', async () => {
+    const { db, executor, created } = await harness();
+    await executor.create('sb1');
+    createSandbox(db, {
+      id: 'sb1',
+      name: 'userbox',
+      nodeId: 'node-test',
+      policy: {
+        freezeAfterSeconds: 60,
+        stopAfterSeconds: 120,
+        archiveAfterSeconds: null,
+      },
+    });
+    const mountsOf = vi.spyOn(executor, 'mountsOf');
+    const row = await freezeSandbox(db, executor, 'sb1', 'idle_reclaim');
+    await wakeSandbox(db, executor, row);
+    expect(mountsOf).not.toHaveBeenCalled();
+    expect(created).toHaveLength(1);
+  });
+});
+
+describe('stageMountFiles (host side)', () => {
+  it('publishes regular files atomically under the private source, parents created, no temp left behind', async () => {
+    const { executor, dataDir, lines } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const result = await executor.stageMountFiles('sb1', 'attachments', [
+      { path: 'a.txt', content: Buffer.from('alpha') },
+      { path: 'deep/er/b.bin', content: Buffer.from([1, 2, 3]) },
+    ]);
+    expect(result).toEqual({ stagedBytes: 8 });
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    expect(await readFile(path.join(source, 'a.txt'), 'utf8')).toBe('alpha');
+    expect([...(await readFile(path.join(source, 'deep/er/b.bin')))]).toEqual([
+      1, 2, 3,
+    ]);
+    expect((await readdir(source)).sort()).toEqual(['a.txt', 'deep']);
+    // Overwrite counts the replaced bytes out, not twice.
+    expect(
+      await executor.stageMountFiles('sb1', 'attachments', [
+        { path: 'a.txt', content: Buffer.from('a') },
+      ]),
+    ).toEqual({ stagedBytes: 4 });
+    expect(lines.filter((l) => l.msg === 'sandbox.mount_staged')).toHaveLength(
+      2,
+    );
+  });
+
+  it('a path running through a file, onto a directory, or through a symlink is a conflict — nothing written', async () => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    await executor.stageMountFiles('sb1', 'attachments', [
+      { path: 'f', content: Buffer.from('x') },
+      { path: 'd/inner', content: Buffer.from('x') },
+    ]);
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    const outside = path.join(dataDir, 'outside');
+    await mkdir(outside);
+    await symlink(outside, path.join(source, 'link'));
+    for (const p of ['f/x', 'd', 'link/escape']) {
+      await expect(
+        executor.stageMountFiles('sb1', 'attachments', [
+          { path: 'ok-first', content: Buffer.from('x') },
+          { path: p, content: Buffer.from('x') },
+        ]),
+      ).rejects.toThrow(MountStageError);
+    }
+    expect(await readdir(outside)).toEqual([]);
+    await expect(stat(path.join(source, 'ok-first'))).rejects.toThrow(/ENOENT/);
+  });
+
+  it('a batch past the quota is refused whole; every private mount counts', async () => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const stage = (
+      mount: string,
+      p: string,
+      bytes: number,
+      quotaBytes: number,
+    ) =>
+      stagePrivateFiles({
+        dataDir,
+        sandboxId: 'sb1',
+        mount,
+        files: [{ path: p, content: Buffer.alloc(bytes) }],
+        quotaBytes,
+        assertInside: () => {},
+        log: () => {},
+      });
+    await stage('one', 'a', 6, 10);
+    const refused = stage('two', 'b', 5, 10);
+    await expect(refused).rejects.toThrow(MountStageError);
+    await expect(refused).rejects.toMatchObject({ reason: 'quota' });
+    expect(await stage('two', 'b', 4, 10)).toEqual({ stagedBytes: 10 });
+  });
+
+  it('refuses when the disk is gone', async () => {
+    const { executor } = await harness();
+    await expect(
+      executor.stageMountFiles('sb1', 'attachments', [
+        { path: 'a', content: Buffer.from('x') },
+      ]),
+    ).rejects.toThrow(/disk sb1 is absent, cannot stage/);
+  });
+});
+
+describe('teardown', () => {
+  it('removeDisk takes dataDir/mounts/<id> along and says so; a sandbox without sources logs nothing', async () => {
+    const { executor, dataDir, lines } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    await executor.stageMountFiles('sb1', 'attachments', [
+      { path: 'a', content: Buffer.from('x') },
+    ]);
+    await writeFile(path.join(dataDir, 'keep'), '');
+    await executor.removeDisk('sb1');
+    await expect(stat(path.join(dataDir, 'mounts', 'sb1'))).rejects.toThrow(
+      /ENOENT/,
+    );
+    expect(lines.filter((l) => l.msg === 'sandbox.mounts_removed')).toEqual([
+      {
+        msg: 'sandbox.mounts_removed',
+        fields: {
+          sandboxId: 'sb1',
+          backingDir: path.join(dataDir, 'mounts', 'sb1'),
+        },
+      },
+    ]);
+    lines.length = 0;
+    await executor.removeDisk('sb1');
+    expect(lines.some((l) => l.msg === 'sandbox.mounts_removed')).toBe(false);
+  });
+});
