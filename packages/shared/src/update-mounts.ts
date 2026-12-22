@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { fileContentSchema } from './files';
-import { mountNameSchema, sandboxMountsSchema } from './mounts';
+import {
+  MOUNT_PATH_SEGMENT_MAX_BYTES,
+  MOUNT_STAGE_MAX_FILES,
+  mountNameSchema,
+  sandboxMountsSchema,
+} from './mounts';
 import { sandboxNameSchema, sandboxSchema } from './sandbox';
 
 /**
@@ -32,8 +37,11 @@ export type UpdateMountsResponse = z.infer<typeof updateMountsResponseSchema>;
 
 /**
  * A file's path inside one private mount: relative, `/`-separated, no
- * empty, `.` or `..` segment, no NUL — it can only name something under
- * the mount's own directory.
+ * empty, `.` or `..` segment, no NUL, no segment longer than
+ * MOUNT_PATH_SEGMENT_MAX_BYTES — it can only name something under the
+ * mount's own directory, and the daemon applies exactly this rule again
+ * (review F5): a segment merely starting with dots, like `..notes`, is an
+ * ordinary name on both sides.
  */
 export const mountFilePathSchema = z
   .string()
@@ -48,7 +56,44 @@ export const mountFilePathSchema = z
       message:
         'mount file path must be relative, with no empty, "." or ".." segment',
     },
+  )
+  .refine(
+    (p) =>
+      p
+        .split('/')
+        .every(
+          (seg) =>
+            new TextEncoder().encode(seg).length <=
+            MOUNT_PATH_SEGMENT_MAX_BYTES,
+        ),
+    {
+      message: `mount file path segments must be at most ${MOUNT_PATH_SEGMENT_MAX_BYTES} bytes`,
+    },
   );
+
+/**
+ * Review F7, the batch contract: every path appears once, and no path runs
+ * through another path of the same batch (`a` and `a/b` cannot both be
+ * files). A batch is a set of files, not a sequence of writes — so the
+ * answer lists exactly what was published, one entry per input.
+ */
+function batchConflict(paths: string[]): string | null {
+  const seen = new Set<string>();
+  for (const p of paths) {
+    if (seen.has(p)) return `${p} appears more than once in the batch`;
+    seen.add(p);
+  }
+  for (const p of paths) {
+    const segs = p.split('/');
+    for (let i = 1; i < segs.length; i++) {
+      const parent = segs.slice(0, i).join('/');
+      if (seen.has(parent)) {
+        return `${p} runs through ${parent}, a file of the same batch`;
+      }
+    }
+  }
+  return null;
+}
 
 /**
  * stageMountFiles(name, mount, files) — fills one of the sandbox's
@@ -61,9 +106,17 @@ export const mountFilePathSchema = z
  * Each file is published atomically (same-directory temp file, fsync,
  * rename); parents are created; an existing file is replaced. Only regular
  * files are ever written: a path that runs into a directory or anything
- * else that is not a regular file is refused. Fail-fast in array order,
- * like writeFiles. The sandbox's private sources together are capped at
- * MOUNT_PRIVATE_QUOTA_BYTES.
+ * else that is not a regular file is refused. The batch is one
+ * set (review F7): each path at most once, none running through another
+ * of the batch — a 400 otherwise — and the answer lists every input, each
+ * published. Every file is written to a short same-directory temp first;
+ * only when all are written are they renamed into place, so a refusal or
+ * a failed write publishes nothing. The sandbox's private sources
+ * together are capped at MOUNT_PRIVATE_QUOTA_BYTES and
+ * MOUNT_PRIVATE_MAX_ENTRIES, both checked at the staging PEAK — an
+ * overwritten file and its replacement coexist until the rename, so
+ * replacing 3 GiB with 3 GiB needs 6 GiB of quota for that moment (413).
+ * At most MOUNT_STAGE_MAX_FILES files per batch.
  *
  * The mount must be a private readonly mount in the sandbox's declaration.
  * Private sources are cache, not state: they do not travel into an archive
@@ -81,7 +134,13 @@ export const stageMountFilesRequestSchema = z.object({
         contentBase64: fileContentSchema,
       }),
     )
-    .min(1),
+    .min(1)
+    .max(MOUNT_STAGE_MAX_FILES)
+    .superRefine((files, ctx) => {
+      const conflict = batchConflict(files.map((f) => f.path));
+      if (conflict !== null)
+        ctx.addIssue({ code: 'custom', message: conflict });
+    }),
 });
 
 export type StageMountFilesRequest = z.infer<

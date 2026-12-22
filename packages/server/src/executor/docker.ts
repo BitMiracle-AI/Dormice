@@ -1775,7 +1775,6 @@ export class DockerExecutor implements Executor {
       mount,
       files,
       quotaBytes: MOUNT_PRIVATE_QUOTA_BYTES,
-      assertInside,
       log: this.log,
     });
   }

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import {
   lstat,
   mkdir,
@@ -11,6 +11,8 @@ import {
 import path from 'node:path';
 import {
   L0_MOUNT_ROOT,
+  MOUNT_PATH_SEGMENT_MAX_BYTES,
+  MOUNT_PRIVATE_MAX_ENTRIES,
   type SandboxMounts,
   SESSIONS_MOUNT_TARGET,
 } from '@dormice/shared';
@@ -430,32 +432,59 @@ export async function readShellMounts(
   return { declared, targets };
 }
 
-/** Sum of regular-file bytes under dir (lstat: symlinks are never followed); 0 when absent. */
-async function treeBytes(dir: string): Promise<number> {
-  let entries: string[];
+/** What a private-source tree holds: regular-file bytes, and entries (files, directories, anything else) below the root. */
+export interface TreeUsage {
+  bytes: number;
+  entries: number;
+}
+
+/** Usage under dir (lstat: symlinks are never followed); zero when absent. */
+async function treeUsage(dir: string): Promise<TreeUsage> {
+  let names: string[];
   try {
-    entries = await readdir(dir);
+    names = await readdir(dir);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { bytes: 0, entries: 0 };
+    }
     throw err;
   }
-  let total = 0;
-  for (const name of entries) {
+  const total: TreeUsage = { bytes: 0, entries: names.length };
+  for (const name of names) {
     const p = path.join(dir, name);
     const st = await lstat(p);
-    if (st.isDirectory()) total += await treeBytes(p);
-    else if (st.isFile()) total += st.size;
+    if (st.isDirectory()) {
+      const sub = await treeUsage(p);
+      total.bytes += sub.bytes;
+      total.entries += sub.entries;
+    } else if (st.isFile()) {
+      total.bytes += st.size;
+    }
   }
   return total;
 }
 
-/** A relative mount path as segments; the schema already refused '', '.', '..' and absolutes — refused again here, the daemon runs as root. */
+/**
+ * A relative mount path as segments, by exactly mountFilePathSchema's rule
+ * (review F5): no '', '.' or '..' segment, no absolute, no NUL, no segment
+ * past NAME_MAX. Everything else — `..notes`, `...`, a leading dot — is an
+ * ordinary name, joined under a proven-real mount directory, so it cannot
+ * leave it. Refused again here (the daemon runs as root) and as a
+ * MountStageError, so a route answers 400, never 500.
+ */
 function segmentsOf(rel: string): string[] {
   const segs = rel.split('/');
   if (
+    rel === '' ||
     rel.startsWith('/') ||
     rel.includes('\0') ||
-    segs.some((s) => s === '' || s === '.' || s === '..')
+    segs.some(
+      (s) =>
+        s === '' ||
+        s === '.' ||
+        s === '..' ||
+        Buffer.byteLength(s) > MOUNT_PATH_SEGMENT_MAX_BYTES,
+    )
   ) {
     throw new MountStageError(`invalid mount path: ${rel}`, 'conflict');
   }
@@ -463,14 +492,29 @@ function segmentsOf(rel: string): string[] {
 }
 
 /**
+ * The temp a file is written to before its rename: same directory (rename
+ * stays atomic), short and fixed-length whatever the target's basename
+ * (review F5 — a 255-byte name plus a prefix would be ENAMETOOLONG).
+ */
+function stageTempName(): string {
+  return `.stage-${randomBytes(8).toString('hex')}.tmp`;
+}
+
+/**
  * Host-side staging into one private source (design §2.1 stage 1a). The
- * whole batch is checked before a byte is written — conflicts first, then
- * the quota — so a refusal leaves the source as it was. Every file is
- * published atomically: a same-directory temp file opened 'wx', fsynced,
- * renamed over the target, the directory fsynced. Only regular files are
- * ever created; a path that runs through anything that is not a real
- * directory, or ends on anything that is not a regular file, is a
- * conflict. Callers serialize per sandbox (the routes' keyed lock).
+ * batch is one set (review F7): a path given twice, or running through
+ * another path of the batch, is a conflict — the schema already refused
+ * both, refused again here. The whole batch is checked before a byte is
+ * written — conflicts first, then the quota at the staging PEAK (review
+ * F6): every replaced file and its replacement coexist until the renames,
+ * so the bytes held before plus every incoming byte must fit, and so must
+ * the entries held before plus every temp and every new directory. Then
+ * two phases: every file written to a short same-directory temp ('wx',
+ * fsynced) — any failure removes the temps and publishes nothing — then
+ * every temp renamed over its target and each directory fsynced. Only
+ * regular files are ever created; a path that runs through anything that
+ * is not a real directory, or ends on anything that is not a regular file,
+ * is a conflict. Callers serialize per sandbox (the routes' keyed lock).
  */
 export async function stagePrivateFiles(opts: {
   dataDir: string;
@@ -478,41 +522,55 @@ export async function stagePrivateFiles(opts: {
   mount: string;
   files: StagedFile[];
   quotaBytes: number;
-  assertInside: (base: string, target: string) => void;
+  maxEntries?: number;
   log: (msg: string, fields?: object) => void;
 }): Promise<{ stagedBytes: number }> {
   const { dataDir, sandboxId, mount, files, quotaBytes } = opts;
+  const maxEntries = opts.maxEntries ?? MOUNT_PRIVATE_MAX_ENTRIES;
   const root = privateMountsRoot(dataDir, sandboxId);
   // F2: the host-level chain dataDir/mounts/<id>/l0/<mount> is made and
   // proven real directories before a byte is counted or written.
   const mountDir = await ensurePrivateSource(dataDir, sandboxId, mount);
-  // Last write of a path wins within a batch, as sequential writes would.
   const batch = new Map<string, Buffer>();
   for (const f of files) {
     segmentsOf(f.path);
+    if (batch.has(f.path)) {
+      throw new MountStageError(
+        `mount ${mount}: ${f.path} appears more than once in the batch`,
+        'conflict',
+      );
+    }
     batch.set(f.path, f.content);
   }
-  const paths = [...batch.keys()];
-  for (const a of paths) {
-    for (const b of paths) {
-      if (b.startsWith(`${a}/`)) {
+  for (const rel of batch.keys()) {
+    const segs = rel.split('/');
+    for (let i = 1; i < segs.length; i++) {
+      const parent = segs.slice(0, i).join('/');
+      if (batch.has(parent)) {
         throw new MountStageError(
-          `mount ${mount}: ${b} runs through ${a}, a file of the same batch`,
+          `mount ${mount}: ${rel} runs through ${parent}, a file of the same batch`,
           'conflict',
         );
       }
     }
   }
   let replaced = 0;
-  for (const rel of paths) {
+  // Directories the batch will create, relative to the mount — each one
+  // more entry.
+  const newDirs = new Set<string>();
+  for (const rel of batch.keys()) {
     const segs = segmentsOf(rel);
     let cur = mountDir;
     for (let i = 0; i < segs.length; i++) {
       cur = path.join(cur, segs[i] as string);
-      opts.assertInside(mountDir, cur);
-      const st = await lstatOrNull(cur);
-      if (st === null) break;
       const last = i === segs.length - 1;
+      const st = await lstatOrNull(cur);
+      if (st === null) {
+        for (let j = i + 1; j < segs.length; j++) {
+          newDirs.add(segs.slice(0, j).join('/'));
+        }
+        break;
+      }
       if (last ? !st.isFile() : !st.isDirectory()) {
         throw new MountStageError(
           `mount ${mount}: ${rel} runs into ${path.relative(mountDir, cur)}, which is not a ${last ? 'regular file' : 'directory'}`,
@@ -524,33 +582,51 @@ export async function stagePrivateFiles(opts: {
   }
   let incoming = 0;
   for (const b of batch.values()) incoming += b.length;
-  const before = await treeBytes(root);
-  const after = before - replaced + incoming;
-  if (after > quotaBytes) {
+  const before = await treeUsage(root);
+  const peakBytes = before.bytes + incoming;
+  if (peakBytes > quotaBytes) {
     throw new MountStageError(
-      `staging would hold ${after} bytes in ${sandboxId}'s private mounts, quota ${quotaBytes}`,
+      `staging needs ${peakBytes} bytes at its peak in ${sandboxId}'s private mounts (${before.bytes} held, ${incoming} incoming, ${replaced} of them replaced only after the write), quota ${quotaBytes}`,
       'quota',
     );
   }
-  for (const [rel, content] of batch) {
-    const target = path.join(mountDir, rel);
-    const dir = path.dirname(target);
-    await mkdir(dir, { recursive: true, mode: 0o755 });
-    const tmp = path.join(
-      dir,
-      `.${path.basename(target)}.stage-${randomUUID()}`,
+  const peakEntries = before.entries + newDirs.size + batch.size;
+  if (peakEntries > maxEntries) {
+    throw new MountStageError(
+      `staging needs ${peakEntries} entries at its peak in ${sandboxId}'s private mounts, limit ${maxEntries}`,
+      'quota',
     );
-    const fh = await open(tmp, 'wx', 0o644);
-    try {
-      await fh.writeFile(content);
-      await fh.sync();
-    } catch (err) {
-      await fh.close().catch(() => {});
-      await rm(tmp, { force: true }).catch(() => {});
-      throw err;
+  }
+  // Phase 1: every file into its temp. Nothing is published yet.
+  const written: Array<{ tmp: string; target: string }> = [];
+  try {
+    for (const [rel, content] of batch) {
+      const target = path.join(mountDir, rel);
+      const dir = path.dirname(target);
+      await mkdir(dir, { recursive: true, mode: 0o755 });
+      const tmp = path.join(dir, stageTempName());
+      const fh = await open(tmp, 'wx', 0o644);
+      written.push({ tmp, target });
+      try {
+        await fh.writeFile(content);
+        await fh.sync();
+      } finally {
+        await fh.close();
+      }
     }
-    await fh.close();
+  } catch (err) {
+    await Promise.all(
+      written.map(({ tmp }) => rm(tmp, { force: true }).catch(() => {})),
+    );
+    throw err;
+  }
+  // Phase 2: the renames, then each touched directory made durable.
+  const dirs = new Set<string>();
+  for (const { tmp, target } of written) {
     await rename(tmp, target);
+    dirs.add(path.dirname(target));
+  }
+  for (const dir of dirs) {
     const dh = await open(dir, 'r');
     try {
       await dh.sync();
@@ -558,14 +634,15 @@ export async function stagePrivateFiles(opts: {
       await dh.close();
     }
   }
+  const stagedBytes = before.bytes - replaced + incoming;
   opts.log('sandbox.mount_staged', {
     sandboxId,
     mount,
     files: batch.size,
     bytes: incoming,
-    stagedBytes: after,
+    stagedBytes,
   });
-  return { stagedBytes: after };
+  return { stagedBytes };
 }
 
 /** Removes every private source of a sandbox — teardownDisk's tail; idempotent. */

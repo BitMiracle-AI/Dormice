@@ -5,6 +5,7 @@ import {
   EXEC_OUTPUT_LIMIT_BYTES,
   FILE_SIZE_LIMIT_BYTES,
   L0_MOUNT_ROOT,
+  MOUNT_PRIVATE_MAX_ENTRIES,
   MOUNT_PRIVATE_QUOTA_BYTES,
   ROOTFS_LIMIT_GB,
   resolveSandboxPath,
@@ -218,6 +219,21 @@ class FakeProcessIO {
 }
 
 /** The container targets a declaration names: /mnt/l0/<name> per readonly entry, then the sessions target. */
+/**
+ * The entries a fake private mount holds: its directory, every file and
+ * every directory the files imply — the docker tree's count minus `l0`.
+ */
+function fakeEntries(paths: Iterable<string>): number {
+  const dirs = new Set<string>();
+  let files = 0;
+  for (const p of paths) {
+    files++;
+    const segs = p.split('/');
+    for (let i = 1; i < segs.length; i++) dirs.add(segs.slice(0, i).join('/'));
+  }
+  return 1 + files + dirs.size;
+}
+
 function declaredTargets(declared: SandboxMounts | null): string[] {
   return [
     ...(declared?.readonly ?? []).map((m) => `${L0_MOUNT_ROOT}/${m.name}`),
@@ -342,6 +358,8 @@ export class FakeExecutor implements Executor {
    * gigabytes.
    */
   mountQuotaBytes = MOUNT_PRIVATE_QUOTA_BYTES;
+  /** Test knob: the private-sources entry limit (review F6). */
+  mountMaxEntries = MOUNT_PRIVATE_MAX_ENTRIES;
   /**
    * How each exited shell's processes ended — the docker executor's
    * State.ExitCode/OOMKilled. Written by the crashContainer hook alone: a
@@ -560,37 +578,73 @@ export class FakeExecutor implements Executor {
       this.mountFiles.set(sandboxId, byMount);
     }
     const current = byMount.get(mount) ?? new Map<string, Buffer>();
-    // The docker executor's conflict rule: a path that runs through a file
-    // (or a file where a directory already is) is refused, whole batch.
+    // The docker executor's batch contract (review F7): each path once,
+    // none running through another of the batch.
+    const batch = new Set<string>();
     for (const f of files) {
-      for (const existing of current.keys()) {
+      if (batch.has(f.path)) {
+        throw new MountStageError(
+          `mount ${mount}: ${f.path} appears more than once in the batch`,
+          'conflict',
+        );
+      }
+      batch.add(f.path);
+    }
+    // Its conflict rule: a path that runs through a file of the batch or
+    // of the source, or lands where a directory already is, is refused,
+    // whole batch.
+    for (const p of batch) {
+      for (const other of [...batch, ...current.keys()]) {
         if (
-          f.path.startsWith(`${existing}/`) ||
-          existing.startsWith(`${f.path}/`)
+          p.startsWith(`${other}/`) ||
+          (current.has(other) && other.startsWith(`${p}/`))
         ) {
           throw new MountStageError(
-            `mount ${mount}: ${f.path} conflicts with ${existing}`,
+            `mount ${mount}: ${p} conflicts with ${other}`,
             'conflict',
           );
         }
       }
     }
-    let total = 0;
-    for (const [name, m] of byMount) {
-      if (name === mount) continue;
-      for (const b of m.values()) total += b.length;
+    // Its quota, at the peak (review F6): replaced files and their
+    // replacements coexist until the renames.
+    let held = 0;
+    let entries = 0;
+    for (const m of byMount.values()) {
+      for (const b of m.values()) held += b.length;
+      entries += fakeEntries(m.keys());
+    }
+    let incoming = 0;
+    for (const f of files) incoming += f.content.length;
+    if (held + incoming > this.mountQuotaBytes) {
+      throw new MountStageError(
+        `staging needs ${held + incoming} bytes at its peak, quota ${this.mountQuotaBytes}`,
+        'quota',
+      );
     }
     const next = new Map(current);
     for (const f of files) next.set(f.path, f.content);
-    for (const b of next.values()) total += b.length;
-    if (total > this.mountQuotaBytes) {
+    const peakEntries =
+      entries -
+      (byMount.has(mount) ? fakeEntries(current.keys()) : 0) +
+      fakeEntries(next.keys()) +
+      files.filter((f) => current.has(f.path)).length;
+    if (peakEntries > this.mountMaxEntries) {
       throw new MountStageError(
-        `staging would hold ${total} bytes, quota ${this.mountQuotaBytes}`,
+        `staging needs ${peakEntries} entries at its peak, limit ${this.mountMaxEntries}`,
         'quota',
       );
     }
     byMount.set(mount, next);
-    return { stagedBytes: total };
+    return { stagedBytes: this.stagedBytesTotal(sandboxId) };
+  }
+
+  private stagedBytesTotal(sandboxId: string): number {
+    let total = 0;
+    for (const m of this.mountFiles.get(sandboxId)?.values() ?? []) {
+      for (const b of m.values()) total += b.length;
+    }
+    return total;
   }
 
   /** Test hook: the bytes staged at a path of a private mount, or undefined. */

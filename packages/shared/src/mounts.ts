@@ -64,6 +64,26 @@ export const MOUNT_READONLY_MAX = 8;
  */
 export const MOUNT_PRIVATE_QUOTA_BYTES = 4 * 1024 ** 3;
 
+/**
+ * At most this many entries (files and directories, every private mount
+ * of the sandbox together) in its private sources. The byte quota cannot
+ * see an empty file or a directory, but each costs the shared data disk an
+ * inode and a directory block; this bounds them (review F6). Checked at
+ * the staging peak: temp files and the files they replace both count.
+ */
+export const MOUNT_PRIVATE_MAX_ENTRIES = 16_384;
+
+/** At most this many files in one stageMountFiles batch (review F6). */
+export const MOUNT_STAGE_MAX_FILES = 1_024;
+
+/**
+ * The longest path segment a staged file may have, in UTF-8 bytes — the
+ * Linux NAME_MAX the source directory's filesystem enforces. Checked by
+ * the schema so an over-long name is a 400, never an ENAMETOOLONG 500
+ * halfway through a batch (review F5).
+ */
+export const MOUNT_PATH_SEGMENT_MAX_BYTES = 255;
+
 export const mountSourceSchema = z.discriminatedUnion('kind', [
   /** A per-sandbox directory the daemon fills host-side (stageMountFiles). */
   z.object({ kind: z.literal('private') }),

@@ -561,6 +561,96 @@ describe('POST /stageMountFiles', () => {
     ).toBeUndefined();
   });
 
+  it.each([
+    ['a path given twice (review F7)', ['a', 'b', 'a']],
+    ['a path running through another of the batch (review F7)', ['x', 'x/y']],
+    ['a segment past 255 bytes (review F5)', ['n'.repeat(256)]],
+    [
+      'more than MOUNT_STAGE_MAX_FILES files (review F6)',
+      Array.from({ length: 1025 }, (_, i) => `f${i}`),
+    ],
+  ])('refuses %s with a 400, nothing staged', async (_, paths) => {
+    const { app, executor } = testApp();
+    const { sandbox } = (
+      await acquire(app, { name: 'alice', mounts: ATTACHMENTS })
+    ).json();
+    const res = await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files: paths.map((p) => ({ path: p, contentBase64: b64('x') })),
+    });
+    expect(res.statusCode).toBe(400);
+    for (const p of paths) {
+      expect(
+        executor.mountFileOf(sandbox.id, 'attachments', p),
+      ).toBeUndefined();
+    }
+  });
+
+  it('review F5: names that merely start with dots, and a 255-byte segment, stage with a 200 — schema and daemon apply one rule', async () => {
+    const { app, executor } = testApp();
+    const { sandbox } = (
+      await acquire(app, { name: 'alice', mounts: ATTACHMENTS })
+    ).json();
+    const paths = ['..notes', '...', '.hidden/..x', 'n'.repeat(255)];
+    const res = await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files: paths.map((p) => ({ path: p, contentBase64: b64('x') })),
+    });
+    expect(res.statusCode).toBe(200);
+    // The answer is one published path per input (review F7).
+    expect(res.json().files).toEqual(
+      paths.map((p) => ({ path: `/mnt/l0/attachments/${p}` })),
+    );
+    for (const p of paths) {
+      expect(
+        executor.mountFileOf(sandbox.id, 'attachments', p)?.toString(),
+      ).toBe('x');
+    }
+  });
+
+  it('review F6: an overwrite is a 413 when old and new together pass the quota; MOUNT_STAGE_MAX_FILES files are accepted', async () => {
+    const executor = new FakeExecutor();
+    const { app } = testApp(executor);
+    const { sandbox } = (
+      await acquire(app, { name: 'alice', mounts: ATTACHMENTS })
+    ).json();
+    executor.mountQuotaBytes = 10;
+    const stage = (content: string) =>
+      rpc(app, '/stageMountFiles', {
+        name: 'alice',
+        mount: 'attachments',
+        files: [{ path: 'a', contentBase64: b64(content) }],
+      });
+    expect((await stage('123456')).statusCode).toBe(200);
+    expect((await stage('654321')).statusCode).toBe(413);
+    expect(
+      executor.mountFileOf(sandbox.id, 'attachments', 'a')?.toString(),
+    ).toBe('123456');
+    expect((await stage('1234')).json().stagedBytes).toBe(4);
+    executor.mountQuotaBytes = 1 << 20;
+    const many = await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files: Array.from({ length: 1024 }, (_, i) => ({
+        path: `many/f${i}`,
+        contentBase64: '',
+      })),
+    });
+    expect(many.statusCode).toBe(200);
+    executor.mountMaxEntries = 1030;
+    const entries = await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files: Array.from({ length: 10 }, (_, i) => ({
+        path: `more/f${i}`,
+        contentBase64: '',
+      })),
+    });
+    expect(entries.statusCode).toBe(413);
+  });
+
   it('destroy takes the private sources with the disk', async () => {
     const { app, executor } = testApp();
     const { sandbox } = (

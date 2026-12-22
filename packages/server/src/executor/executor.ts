@@ -698,11 +698,16 @@ export interface Executor {
    * sources, HOST-side (design §2.1 stage 1a): never through the
    * container, so it works in any container state — or with none — and
    * never wakes anything. Paths are relative to the mount; parents are
-   * created; every file is published atomically (same-directory temp,
-   * fsync, rename) and only ever as a regular file — a path running into
+   * created; the batch is one set — a path given twice or running through
+   * another of the batch is MountStageError('conflict') (review F7); every
+   * file is written to a short same-directory temp, fsynced, and only when
+   * all are written renamed into place — a failure publishes nothing
+   * (review F5) — and only ever as a regular file: a path running into
    * anything else throws MountStageError('conflict'). The batch is refused
-   * up front with MountStageError('quota') when it would push the
-   * sandbox's private sources past MOUNT_PRIVATE_QUOTA_BYTES. The disk must
+   * up front with MountStageError('quota') when, at its PEAK (replaced
+   * files and their temps coexist), it would push the sandbox's private
+   * sources past MOUNT_PRIVATE_QUOTA_BYTES or MOUNT_PRIVATE_MAX_ENTRIES
+   * (review F6). The disk must
    * exist ("disk ... is absent, cannot stage"). Answers the bytes held in
    * the sandbox's private sources afterwards, every mount summed.
    */

@@ -1,4 +1,5 @@
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
@@ -499,7 +500,6 @@ describe('stageMountFiles (host side)', () => {
         mount,
         files: [{ path: p, content: Buffer.alloc(bytes) }],
         quotaBytes,
-        assertInside: () => {},
         log: () => {},
       });
     await stage('one', 'a', 6, 10);
@@ -507,6 +507,130 @@ describe('stageMountFiles (host side)', () => {
     await expect(refused).rejects.toThrow(MountStageError);
     await expect(refused).rejects.toMatchObject({ reason: 'quota' });
     expect(await stage('two', 'b', 4, 10)).toEqual({ stagedBytes: 10 });
+  });
+
+  it('review F6: the quota holds at the staging peak — an overwrite needs room for old and new together', async () => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const stage = (bytes: number) =>
+      stagePrivateFiles({
+        dataDir,
+        sandboxId: 'sb1',
+        mount: 'attachments',
+        files: [{ path: 'a', content: Buffer.alloc(bytes) }],
+        quotaBytes: 10,
+        log: () => {},
+      });
+    expect(await stage(6)).toEqual({ stagedBytes: 6 });
+    // 6 held + 6 incoming = 12 at the moment before the rename.
+    const refused = stage(6);
+    await expect(refused).rejects.toMatchObject({ reason: 'quota' });
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    expect((await stat(path.join(source, 'a'))).size).toBe(6);
+    // 6 + 4 = 10 fits; afterwards only the 4 remain.
+    expect(await stage(4)).toEqual({ stagedBytes: 4 });
+    expect(await readdir(source)).toEqual(['a']);
+  });
+
+  it('review F6: entries are bounded too — empty files and directories cost no bytes but are counted, at the peak', async () => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const stage = (paths: string[], maxEntries: number) =>
+      stagePrivateFiles({
+        dataDir,
+        sandboxId: 'sb1',
+        mount: 'attachments',
+        files: paths.map((p) => ({ path: p, content: Buffer.alloc(0) })),
+        quotaBytes: 10,
+        maxEntries,
+        log: () => {},
+      });
+    // Held: l0, attachments = 2. Batch: 2 new directories + 2 files = 6.
+    await expect(stage(['d/e/f', 'g'], 5)).rejects.toMatchObject({
+      reason: 'quota',
+    });
+    expect(await stage(['d/e/f', 'g'], 6)).toEqual({ stagedBytes: 0 });
+    // Held 6; overwriting g needs its temp alongside: 7.
+    await expect(stage(['g'], 6)).rejects.toMatchObject({ reason: 'quota' });
+    expect(await stage(['g'], 7)).toEqual({ stagedBytes: 0 });
+  });
+
+  it('review F5: names that merely start with dots stage like any name; a NAME_MAX segment stages (the temp name is short); one byte more is a conflict, never ENAMETOOLONG', async () => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    const longest = 'n'.repeat(255);
+    await executor.stageMountFiles('sb1', 'attachments', [
+      { path: '..notes', content: Buffer.from('1') },
+      { path: '...', content: Buffer.from('2') },
+      { path: '.hidden/..x', content: Buffer.from('3') },
+      { path: longest, content: Buffer.from('4') },
+      // Multi-byte: 85 × 3 bytes = 255.
+      { path: `d/${'€'.repeat(85)}`, content: Buffer.from('5') },
+    ]);
+    expect(await readFile(path.join(source, '..notes'), 'utf8')).toBe('1');
+    expect(await readFile(path.join(source, '...'), 'utf8')).toBe('2');
+    expect(await readFile(path.join(source, '.hidden', '..x'), 'utf8')).toBe(
+      '3',
+    );
+    expect(await readFile(path.join(source, longest), 'utf8')).toBe('4');
+    expect((await readdir(source)).sort()).toEqual(
+      ['...', '..notes', '.hidden', 'd', longest].sort(),
+    );
+    for (const p of ['n'.repeat(256), `d/${'€'.repeat(85)}x`, 'a/../b']) {
+      const refused = executor.stageMountFiles('sb1', 'attachments', [
+        { path: p, content: Buffer.from('x') },
+      ]);
+      await expect(refused).rejects.toThrow(MountStageError);
+      await expect(refused).rejects.toMatchObject({ reason: 'conflict' });
+    }
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    'review F5: two phases — a write failing midway publishes nothing and leaves no temp behind',
+    async () => {
+      const { executor, dataDir } = await harness();
+      await executor.create('sb1', { mounts: ATTACHMENTS });
+      const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+      await executor.stageMountFiles('sb1', 'attachments', [
+        { path: 'keep', content: Buffer.from('old') },
+        { path: 'locked/seed', content: Buffer.from('s') },
+      ]);
+      await chmod(path.join(source, 'locked'), 0o555);
+      try {
+        await expect(
+          executor.stageMountFiles('sb1', 'attachments', [
+            { path: 'keep', content: Buffer.from('new') },
+            { path: 'fresh', content: Buffer.from('f') },
+            { path: 'locked/denied', content: Buffer.from('d') },
+          ]),
+        ).rejects.toThrow(/EACCES/);
+      } finally {
+        await chmod(path.join(source, 'locked'), 0o755);
+      }
+      expect(await readFile(path.join(source, 'keep'), 'utf8')).toBe('old');
+      expect((await readdir(source)).sort()).toEqual(['keep', 'locked']);
+      expect(await readdir(path.join(source, 'locked'))).toEqual(['seed']);
+    },
+  );
+
+  it('review F7: a path given twice, or running through another path of the same batch, is a conflict — nothing written', async () => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    for (const batch of [
+      ['a', 'b', 'a'],
+      ['x/y', 'x'],
+      ['x', 'x/y/z'],
+    ]) {
+      const refused = executor.stageMountFiles(
+        'sb1',
+        'attachments',
+        batch.map((p) => ({ path: p, content: Buffer.from(p) })),
+      );
+      await expect(refused).rejects.toMatchObject({ reason: 'conflict' });
+    }
+    expect(await readdir(source)).toEqual([]);
   });
 
   it('refuses when the disk is gone', async () => {
