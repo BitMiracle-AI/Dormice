@@ -254,6 +254,83 @@ export async function declaredBinds(
   return binds;
 }
 
+/** Where a declared target's source must be: the Binds string the daemon derives, and its chain under dataDir. */
+interface DerivedBind {
+  bind: string;
+  segs: string[];
+}
+
+/** The container-side spelling of a mount name that the daemon derives sources for. */
+const L0_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+/**
+ * The bind the daemon itself derives for a declared container target —
+ * `/mnt/l0/<name>` is a private source (dataset snapshots are stage 1b
+ * and never bound yet), `/mnt/session/sessions` the disk's sessions
+ * directory — or null for a target no derivation produces. Shared by the
+ * restart re-verification (F1) and the convergence's tuple check (F3), so
+ * both hold a shell to the very string a birth would write.
+ */
+async function derivedBind(
+  sandboxId: string,
+  target: string,
+  ctx: { dataDir: string; homeRoot: () => Promise<string> },
+): Promise<DerivedBind | null> {
+  if (target === SESSIONS_MOUNT_TARGET) {
+    const homeRoot = await ctx.homeRoot();
+    return {
+      bind: `${path.join(homeRoot, SESSIONS_SUBDIR)}:${target}`,
+      segs: [...homeSegs(ctx.dataDir, homeRoot), '.dormice', 'sessions'],
+    };
+  }
+  const name = target.startsWith(`${L0_MOUNT_ROOT}/`)
+    ? target.slice(L0_MOUNT_ROOT.length + 1)
+    : '';
+  if (!L0_NAME.test(name)) return null;
+  return {
+    bind: `${privateMountDir(ctx.dataDir, sandboxId, name)}:${target}:ro`,
+    segs: privateSegs(sandboxId, name),
+  };
+}
+
+/**
+ * Review F1: the declared binds of a surviving (exited) shell that cannot
+ * be proven safe right now. Docker re-resolves every bind source when it
+ * starts an existing container, so the lstat checks a birth made say
+ * nothing about a restart — the sandbox ran in between, and the sessions
+ * source sits on disk content it controls. Each declared bind must still
+ * be exactly the derived string, and its source a chain of real
+ * directories under dataDir; an absent source counts as unproven too
+ * (docker would conjure it root-owned). Stock binds are not this
+ * function's business: a shell without declared binds costs nothing here.
+ */
+export async function unprovenDeclaredBinds(
+  sandboxId: string,
+  binds: string[] | null | undefined,
+  ctx: { dataDir: string; homeRoot: () => Promise<string> },
+): Promise<Array<{ bind: string; reason: string }>> {
+  const unproven: Array<{ bind: string; reason: string }> = [];
+  for (const bind of binds ?? []) {
+    const target = bind.split(':')[1];
+    if (target === undefined || !isDeclaredTarget(target)) continue;
+    try {
+      const want = await derivedBind(sandboxId, target, ctx);
+      if (want === null || want.bind !== bind) {
+        unproven.push({
+          bind,
+          reason: `not the derived bind ${want?.bind ?? '(none)'}`,
+        });
+      } else if ((await realDirChain(ctx.dataDir, want.segs)) === 'absent') {
+        unproven.push({ bind, reason: 'source absent' });
+      }
+    } catch (err) {
+      if (!(err instanceof UnsafeMountSourceError)) throw err;
+      unproven.push({ bind, reason: err.message });
+    }
+  }
+  return unproven;
+}
+
 /** The labels a declaration adds to the createContainer call; none when nothing is declared. */
 export function declaredLabels(
   mounts: SandboxMounts | undefined,

@@ -98,6 +98,10 @@ async function harness() {
       status = 'exited';
     },
     wait: async () => ({}),
+    start: async () => {
+      status = 'running';
+    },
+    update: async () => ({}),
     remove: async () => {
       status = 'absent';
     },
@@ -135,7 +139,11 @@ async function harness() {
     `${mnt}/.dormice/workspace:/workspace`,
     `${mnt}/.dormice/session-outputs:/mnt/session/outputs`,
   ];
-  return { dataDir, db, executor, created, lines, mnt, stock };
+  /** The shell's processes died on their own (OOM, crash): an exited container survives. */
+  const crash = () => {
+    status = 'exited';
+  };
+  return { dataDir, db, executor, created, lines, mnt, stock, crash };
 }
 
 describe('declared binds at birth', () => {
@@ -373,6 +381,91 @@ describe('stageMountFiles (host side)', () => {
         { path: 'a', content: Buffer.from('x') },
       ]),
     ).rejects.toThrow(/disk sb1 is absent, cannot stage/);
+  });
+});
+
+describe('restart of an exited shell re-proves declared sources (review F1)', () => {
+  it('a sessions link planted while running: the old shell is never started — a fresh one is built without it, reported', async () => {
+    const { executor, created, stock, mnt, lines, crash, dataDir } =
+      await harness();
+    const mounts: SandboxMounts = { ...ATTACHMENTS, sessions: true };
+    await executor.create('sb1', { mounts });
+    // The sandbox, running, swaps its sessions directory for a link to a
+    // host path, then dies: Docker would re-resolve the bind at start.
+    const elsewhere = path.join(dataDir, 'host-secrets');
+    await mkdir(elsewhere);
+    await rm(`${mnt}/.dormice/sessions`, { recursive: true });
+    await symlink(elsewhere, `${mnt}/.dormice/sessions`);
+    crash();
+    lines.length = 0;
+    await executor.start('sb1', { mounts });
+    expect(created).toHaveLength(2);
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    expect(created[1]?.HostConfig?.Binds).toEqual([
+      ...stock,
+      `${source}:/mnt/l0/attachments:ro`,
+    ]);
+    expect(
+      lines.find((l) => l.msg === 'sandbox.mount_reverify_failed')?.fields,
+    ).toMatchObject({
+      sandboxId: 'sb1',
+      unproven: [
+        {
+          bind: `${mnt}/.dormice/sessions:/mnt/session/sessions`,
+          reason: expect.stringMatching(/symlink/),
+        },
+      ],
+    });
+    expect(
+      lines.find((l) => l.msg === 'sandbox.mount_skipped')?.fields,
+    ).toMatchObject({ mountPath: '/mnt/session/sessions' });
+    expect(await readdir(elsewhere)).toEqual([]);
+  });
+
+  it('a private source swapped for a link between exit and restart is refused the same way', async () => {
+    const { executor, created, stock, crash, dataDir, lines } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    const elsewhere = path.join(dataDir, 'elsewhere');
+    await mkdir(elsewhere);
+    await rm(source, { recursive: true });
+    await symlink(elsewhere, source);
+    crash();
+    await executor.start('sb1', { mounts: ATTACHMENTS });
+    expect(created).toHaveLength(2);
+    expect(created[1]?.HostConfig?.Binds).toEqual(stock);
+    expect(lines.some((l) => l.msg === 'sandbox.mount_reverify_failed')).toBe(
+      true,
+    );
+  });
+
+  it('sources still proven: the surviving shell is started as it is, nothing logged', async () => {
+    const { executor, created, crash, lines } = await harness();
+    await executor.create('sb1', {
+      mounts: { ...ATTACHMENTS, sessions: true },
+    });
+    crash();
+    await executor.start('sb1', {
+      mounts: { ...ATTACHMENTS, sessions: true },
+    });
+    expect(created).toHaveLength(1);
+    expect(lines.some((l) => l.msg === 'sandbox.mount_reverify_failed')).toBe(
+      false,
+    );
+  });
+
+  it('P5: a shell without declared binds is never re-proven — the restart path is what it always was', async () => {
+    const { executor, created, crash, lines, mnt, dataDir } = await harness();
+    await executor.create('sb1');
+    const elsewhere = path.join(dataDir, 'elsewhere');
+    await mkdir(elsewhere);
+    await symlink(elsewhere, `${mnt}/.dormice/sessions`);
+    crash();
+    await executor.start('sb1');
+    expect(created).toHaveLength(1);
+    expect(lines.some((l) => l.msg === 'sandbox.mount_reverify_failed')).toBe(
+      false,
+    );
   });
 });
 

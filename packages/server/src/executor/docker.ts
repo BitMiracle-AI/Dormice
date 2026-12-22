@@ -45,6 +45,7 @@ import {
   removePrivateMounts,
   shellMountsFrom,
   stagePrivateFiles,
+  unprovenDeclaredBinds,
 } from './docker-mounts';
 import {
   ALIASED_PATH_EXIT,
@@ -792,22 +793,7 @@ export class DockerExecutor implements Executor {
   async start(sandboxId: string, opts?: ShellOptions): Promise<void> {
     const found = await this.inspect(sandboxId);
     if (found === null) {
-      // The container object is gone — a routine `docker container prune`
-      // eats exited containers — but the disk survives, and the disk is the
-      // sandbox's data. Rebuild the replaceable shell around it.
-      if (!(await this.diskExists(sandboxId))) {
-        throw new Error(`disk ${sandboxId} is absent, cannot start`);
-      }
-      // Dormice#23: the rebuild's own disk steps ride the launch's timing,
-      // inside the same run — so its one summary covers everything between
-      // "no shell" and "running", a disk step that throws included.
-      await new LaunchTimer(this.log, sandboxId, 'start').run(async (timer) => {
-        await timer.step('disk_mount', () => this.ensureMounted(sandboxId));
-        await timer.step('home_overlay', () =>
-          this.ensureHomeOverlayForStart(sandboxId),
-        );
-        await this.launchSteps(sandboxId, opts, 'start', timer);
-      });
+      await this.rebuildShell(sandboxId, opts);
       return;
     }
     const actual = containerStateFromDocker(found.status);
@@ -821,6 +807,30 @@ export class DockerExecutor implements Executor {
     // surviving container still binds its mountpoint, so the merged view
     // must exist again before the start, not after.
     await this.ensureHomeOverlayForStart(sandboxId);
+    // Dormice#33 review F1: Docker re-resolves bind sources at every start,
+    // and the sandbox ran since this shell's birth checked its declared
+    // sources. One that cannot be proven safe again is never handed to
+    // Docker: the shell goes, and a fresh one is built from the derived
+    // sources — the birth's checks skip (and report) what is still unsafe.
+    // A shell without declared binds is never looked at (P5).
+    const unproven = await unprovenDeclaredBinds(sandboxId, found.binds, {
+      dataDir: this.opts.dataDir,
+      homeRoot: () => this.homeRootOf(sandboxId),
+    });
+    if (unproven.length > 0) {
+      this.log('sandbox.mount_reverify_failed', {
+        sandboxId,
+        containerId: found.id,
+        unproven,
+      });
+      await deadline(
+        this.docker.getContainer(found.id).remove({ force: true }),
+        VERB_DEADLINE_SECONDS,
+        `remove of ${sandboxId}`,
+      );
+      await this.rebuildShell(sandboxId, opts);
+      return;
+    }
     // Before start: on an exited container the update rewrites HostConfig
     // and the new cap is what the container starts under.
     await this.convergeAtWake(found, sandboxId, 'before start');
@@ -832,6 +842,39 @@ export class DockerExecutor implements Executor {
     this.logSessionMounts(sandboxId, found, 'start');
     // A fresh cgroup every start: the knob does not survive the exit.
     await this.setOomGroup(found.id, sandboxId);
+  }
+
+  /**
+   * start() without a usable container object: the container is gone — a
+   * routine `docker container prune` eats exited containers — or was just
+   * removed because a declared source could not be proven again; the disk
+   * survives, and the disk is the sandbox's data. Rebuild the replaceable
+   * shell around it.
+   */
+  private async rebuildShell(
+    sandboxId: string,
+    opts: ShellOptions | undefined,
+  ): Promise<void> {
+    if (!(await this.diskExists(sandboxId))) {
+      throw new Error(`disk ${sandboxId} is absent, cannot start`);
+    }
+    // Dormice#23: the rebuild's own disk steps ride the launch's timing,
+    // inside the same run — so its one summary covers everything between
+    // "no shell" and "running", a disk step that throws included.
+    await new LaunchTimer(this.log, sandboxId, 'start').run(async (timer) => {
+      await timer.step('disk_mount', () => this.ensureMounted(sandboxId));
+      await timer.step('home_overlay', () =>
+        this.ensureHomeOverlayForStart(sandboxId),
+      );
+      await this.launchSteps(sandboxId, opts, 'start', timer);
+    });
+  }
+
+  /** The HOME root on the disk — legacy: the mountpoint; overlay: upper (persistentBinds' derivation). */
+  private async homeRootOf(sandboxId: string): Promise<string> {
+    return (await this.readHomeOverlayMarker(sandboxId)) === null
+      ? this.mountDir(sandboxId)
+      : this.overlayUpperDir(sandboxId);
   }
 
   /**
@@ -3121,10 +3164,7 @@ export class DockerExecutor implements Executor {
         // entry, the two lines above byte-for-byte what they were (P5).
         ...(await declaredBinds(sandboxId, opts?.mounts, {
           dataDir: this.opts.dataDir,
-          homeRoot: async () =>
-            (await this.readHomeOverlayMarker(sandboxId)) === null
-              ? this.mountDir(sandboxId)
-              : this.overlayUpperDir(sandboxId),
+          homeRoot: () => this.homeRootOf(sandboxId),
           ensureOwnDir: (dir) => this.ensureOwnDir(dir),
           log: this.log,
         })),
