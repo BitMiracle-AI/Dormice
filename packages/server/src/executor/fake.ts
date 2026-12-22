@@ -217,6 +217,14 @@ class FakeProcessIO {
   }
 }
 
+/** The container targets a declaration names: /mnt/l0/<name> per readonly entry, then the sessions target. */
+function declaredTargets(declared: SandboxMounts | null): string[] {
+  return [
+    ...(declared?.readonly ?? []).map((m) => `${L0_MOUNT_ROOT}/${m.name}`),
+    ...(declared?.sessions === true ? [SESSIONS_MOUNT_TARGET] : []),
+  ];
+}
+
 /**
  * In-memory stand-in for the Docker+gVisor executor. Not a throwaway: it is
  * the permanent test double — unit tests and local development run on it;
@@ -317,6 +325,8 @@ export class FakeExecutor implements Executor {
    * docker executor's mounts label.
    */
   private readonly shellMounts = new Map<string, SandboxMounts | null>();
+  /** The declared targets each shell actually binds — the docker executor's Binds tuples. */
+  private readonly carriedMounts = new Map<string, Set<string>>();
   /**
    * Bytes staged into each sandbox's private mount sources, per mount then
    * per relative path — the docker executor's dataDir/mounts/<id>/l0 tree.
@@ -489,17 +499,51 @@ export class FakeExecutor implements Executor {
   }
 
   /**
-   * imageOf's sibling for mounts. The fake has no source that can fail, so
-   * every declared target is carried.
+   * imageOf's sibling for mounts, the docker executor's verdict rules: a
+   * declared target the shell carries is mounted; one it does not carry is
+   * skipped while its source is unusable (unusableMountSources) and drifted
+   * once it is usable again — or when a test dropped the bind
+   * (dropMountBind) from an otherwise current shell.
    */
   async mountsOf(sandboxId: string): Promise<ShellMounts | null> {
     if (!this.shellMounts.has(sandboxId)) return null;
     const declared = this.shellMounts.get(sandboxId) ?? null;
-    const mounted = [
-      ...(declared?.readonly ?? []).map((m) => `${L0_MOUNT_ROOT}/${m.name}`),
-      ...(declared?.sessions === true ? [SESSIONS_MOUNT_TARGET] : []),
-    ];
-    return { declared, mounted };
+    const carried = this.carriedMounts.get(sandboxId) ?? new Set<string>();
+    const targets: ShellMounts['targets'] = {};
+    for (const target of declaredTargets(declared)) {
+      targets[target] = carried.has(target)
+        ? 'mounted'
+        : this.unusableMountSources.has(`${sandboxId}:${target}`)
+          ? 'skipped'
+          : 'drifted';
+    }
+    return { declared, targets };
+  }
+
+  /**
+   * Test hook: `${sandboxId}:${target}` sources that cannot be used — a
+   * birth skips them (the docker executor's planted-link case), and a
+   * shell not carrying them reads skipped, not drifted.
+   */
+  readonly unusableMountSources = new Set<string>();
+
+  /** Test hook: the shell loses a declared bind its label still names — actual tuples drifted. */
+  dropMountBind(sandboxId: string, target: string): void {
+    this.carriedMounts.get(sandboxId)?.delete(target);
+  }
+
+  /** The declared targets a birth actually binds: every declared one whose source is usable. */
+  private bornMounts(sandboxId: string, opts?: ShellOptions): void {
+    const declared = opts?.mounts ?? null;
+    this.shellMounts.set(sandboxId, declared);
+    this.carriedMounts.set(
+      sandboxId,
+      new Set(
+        declaredTargets(declared).filter(
+          (t) => !this.unusableMountSources.has(`${sandboxId}:${t}`),
+        ),
+      ),
+    );
   }
 
   async stageMountFiles(
@@ -622,6 +666,7 @@ export class FakeExecutor implements Executor {
     this.images.delete(sandboxId);
     this.limits.delete(sandboxId);
     this.shellMounts.delete(sandboxId);
+    this.carriedMounts.delete(sandboxId);
     this.exits.delete(sandboxId);
     this.pids.delete(sandboxId);
     this.killProcesses(sandboxId);
@@ -645,7 +690,7 @@ export class FakeExecutor implements Executor {
     this.containers.set(sandboxId, 'running');
     this.images.set(sandboxId, opts?.image ?? this.base());
     this.limits.set(sandboxId, this.bornLimits(opts));
-    this.shellMounts.set(sandboxId, opts?.mounts ?? null);
+    this.bornMounts(sandboxId, opts);
     this.pids.set(sandboxId, this.pidsLimit());
   }
 
@@ -669,6 +714,7 @@ export class FakeExecutor implements Executor {
     this.images.delete(sandboxId);
     this.limits.delete(sandboxId);
     this.shellMounts.delete(sandboxId);
+    this.carriedMounts.delete(sandboxId);
     this.exits.delete(sandboxId);
     this.pids.delete(sandboxId);
     this.killProcesses(sandboxId);
@@ -687,7 +733,7 @@ export class FakeExecutor implements Executor {
       this.containers.set(sandboxId, 'running');
       this.images.set(sandboxId, opts?.image ?? this.base());
       this.limits.set(sandboxId, this.bornLimits(opts));
-      this.shellMounts.set(sandboxId, opts?.mounts ?? null);
+      this.bornMounts(sandboxId, opts);
       this.pids.set(sandboxId, this.pidsLimit());
       this.exits.delete(sandboxId);
       return;
@@ -713,6 +759,7 @@ export class FakeExecutor implements Executor {
     this.images.delete(sandboxId);
     this.limits.delete(sandboxId);
     this.shellMounts.delete(sandboxId);
+    this.carriedMounts.delete(sandboxId);
     this.exits.delete(sandboxId);
     this.pids.delete(sandboxId);
     this.diskNominal.delete(sandboxId);
@@ -738,6 +785,7 @@ export class FakeExecutor implements Executor {
     this.images.delete(sandboxId);
     this.limits.delete(sandboxId);
     this.shellMounts.delete(sandboxId);
+    this.carriedMounts.delete(sandboxId);
     this.exits.delete(sandboxId);
     this.pids.delete(sandboxId);
     // The container's death takes every process and watcher with it, same

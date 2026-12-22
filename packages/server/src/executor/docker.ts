@@ -42,8 +42,8 @@ import {
   declaredLabels,
   isDeclaredTarget,
   MOUNTS_LABEL,
+  readShellMounts,
   removePrivateMounts,
-  shellMountsFrom,
   stagePrivateFiles,
   unprovenDeclaredBinds,
 } from './docker-mounts';
@@ -1745,11 +1745,15 @@ export class DockerExecutor implements Executor {
         QUERY_DEADLINE_SECONDS,
         `inspect of ${sandboxId}`,
       );
-      return shellMountsFrom(
+      return await readShellMounts(
+        sandboxId,
         info.Config?.Labels?.[MOUNTS_LABEL],
         info.HostConfig?.Binds,
-        this.log,
-        sandboxId,
+        {
+          dataDir: this.opts.dataDir,
+          homeRoot: () => this.homeRootOf(sandboxId),
+          log: this.log,
+        },
       );
     } catch (err) {
       if (isDockerApiError(err) && err.statusCode === 404) return null;

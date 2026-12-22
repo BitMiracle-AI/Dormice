@@ -130,8 +130,10 @@ function sameEntry(a: ReadonlyMount, b: ReadonlyMount): boolean {
  * reading (executor.mountsOf) when the answer took one: null = no shell
  * exists, undefined = not read — both report declared mounts as pending,
  * honestly, rather than guessing. An entry is mounted only when the shell
- * was born for that very entry and carries its bind; born for it without
- * the bind is skipped (the source could not be used).
+ * was born for that very entry and its actual bind is exactly the derived
+ * (source, target, mode) tuple; skipped when the shell holds no bind and
+ * the source cannot be used; drifted (anything else) reads as pending —
+ * the next cold wake's swap realizes it.
  */
 export function mountsView(
   row: SandboxRow,
@@ -141,7 +143,8 @@ export function mountsView(
   const born = shell?.declared ? canonicalMounts(shell.declared) : null;
   const stateOf = (bornFor: boolean, target: string): MountState => {
     if (!shell || !bornFor) return 'pending';
-    return shell.mounted.includes(target) ? 'mounted' : 'skipped';
+    const verdict = shell.targets[target];
+    return verdict === 'mounted' || verdict === 'skipped' ? verdict : 'pending';
   };
   return {
     readonly: (declared.readonly ?? []).map((m) => {
@@ -164,14 +167,20 @@ export function mountsView(
 /**
  * The wake convergence's mounts dimension (design §1.4, kept a pure
  * function per §6): true when the current shell was born for a different
- * declaration than the row holds. `shell` null (no container object)
- * is never stale — start builds the shell from the row anyway.
+ * declaration than the row holds, or — review F3 — when its actual Binds
+ * drifted from what that declaration derives (a missing, foreign or
+ * extra tuple; a skipped source that is usable again). A safe skip is
+ * not drift: rebuilding would only skip again, so it never loops. `shell`
+ * null (no container object) is never stale — start builds the shell
+ * from the row anyway.
  */
 export function mountsStale(
   row: SandboxRow,
   shell: ShellMounts | null,
 ): boolean {
   return (
-    shell !== null && !mountsEqual(shell.declared, parseMounts(row.mounts))
+    shell !== null &&
+    (!mountsEqual(shell.declared, parseMounts(row.mounts)) ||
+      Object.values(shell.targets).includes('drifted'))
   );
 }

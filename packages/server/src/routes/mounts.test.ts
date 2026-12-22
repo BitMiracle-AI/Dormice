@@ -135,7 +135,10 @@ describe('acquireSandbox mounts', () => {
     });
     expect(await executor.mountsOf(sandbox.id)).toEqual({
       declared: { ...ATTACHMENTS, sessions: true },
-      mounted: ['/mnt/l0/attachments', '/mnt/session/sessions'],
+      targets: {
+        '/mnt/l0/attachments': 'mounted',
+        '/mnt/session/sessions': 'mounted',
+      },
     });
     expect(JSON.parse(findByName(db, 'alice')?.mounts ?? 'null')).toEqual({
       ...ATTACHMENTS,
@@ -149,7 +152,7 @@ describe('acquireSandbox mounts', () => {
     expect(findByName(db, 'alice')?.mounts).toBeNull();
     expect(await executor.mountsOf(sandbox.id)).toEqual({
       declared: null,
-      mounted: [],
+      targets: {},
     });
     expect(sandbox.mounts).toEqual({ readonly: [], sessions: 'absent' });
   });
@@ -271,6 +274,57 @@ describe('POST /updateMounts and the cold-wake convergence', () => {
     await freeze(ctx);
     await acquire(app, { name: 'alice' });
     expect(executor.removedShells).toEqual([id]);
+  });
+
+  it('review F3: same declaration, a bind missing from the actual tuples — pending in the view, one rebuild at the next cold wake', async () => {
+    const ctx = testApp();
+    const { app, executor } = ctx;
+    const { sandbox } = (
+      await acquire(app, {
+        name: 'alice',
+        policy: { freezeAfterSeconds: 1 },
+        mounts: ATTACHMENTS,
+      })
+    ).json();
+    executor.dropMountBind(sandbox.id, '/mnt/l0/attachments');
+    const seen = (await acquire(app, { name: 'alice' })).json();
+    expect(seen.sandbox.mounts.readonly[0].state).toBe('pending');
+    await freeze(ctx);
+    const woken = (await acquire(app, { name: 'alice' })).json();
+    expect(executor.removedShells).toEqual([sandbox.id]);
+    expect(woken.sandbox.mounts.readonly[0].state).toBe('mounted');
+    await freeze(ctx);
+    await acquire(app, { name: 'alice' });
+    expect(executor.removedShells).toEqual([sandbox.id]);
+  });
+
+  it('review F3: a safe skip reads skipped and never rebuilds; once usable it is realized exactly once', async () => {
+    const ctx = testApp();
+    const { app, executor } = ctx;
+    const { sandbox } = (
+      await acquire(app, {
+        name: 'alice',
+        policy: { freezeAfterSeconds: 1 },
+        mounts: { sessions: true },
+      })
+    ).json();
+    const key = `${sandbox.id}:/mnt/session/sessions`;
+    executor.unusableMountSources.add(key);
+    executor.dropMountBind(sandbox.id, '/mnt/session/sessions');
+    for (let i = 0; i < 2; i++) {
+      await freeze(ctx);
+      const woken = (await acquire(app, { name: 'alice' })).json();
+      expect(woken.sandbox.mounts.sessions).toBe('skipped');
+    }
+    expect(executor.removedShells).toEqual([]);
+    executor.unusableMountSources.delete(key);
+    await freeze(ctx);
+    const woken = (await acquire(app, { name: 'alice' })).json();
+    expect(woken.sandbox.mounts.sessions).toBe('mounted');
+    expect(executor.removedShells).toEqual([sandbox.id]);
+    await freeze(ctx);
+    await acquire(app, { name: 'alice' });
+    expect(executor.removedShells).toEqual([sandbox.id]);
   });
 
   it('P5: a never-declared sandbox wakes without asking the shell about mounts', async () => {

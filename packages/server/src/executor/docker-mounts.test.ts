@@ -143,7 +143,50 @@ async function harness() {
   const crash = () => {
     status = 'exited';
   };
-  return { dataDir, db, executor, created, lines, mnt, stock, crash };
+  /** Rewrites the surviving shell's Binds as docker holds them — a drifted tuple under an unchanged label. */
+  const editBinds = (edit: (binds: string[]) => string[]) => {
+    if (config?.HostConfig) {
+      config.HostConfig.Binds = edit(config.HostConfig.Binds ?? []);
+    }
+  };
+  return {
+    dataDir,
+    db,
+    executor,
+    created,
+    lines,
+    mnt,
+    stock,
+    crash,
+    editBinds,
+  };
+}
+
+/** The ledger row for the harness's sb1, carrying a declaration. */
+function rowFor(
+  db: Awaited<ReturnType<typeof harness>>['db'],
+  mounts: SandboxMounts,
+) {
+  return createSandbox(db, {
+    id: 'sb1',
+    name: 'userbox',
+    nodeId: 'node-test',
+    policy: {
+      freezeAfterSeconds: 60,
+      stopAfterSeconds: 120,
+      archiveAfterSeconds: null,
+    },
+    mounts: serializeMounts(mounts),
+  });
+}
+
+/** One idle freeze and the cold wake after it. */
+async function freezeAndWake(
+  db: Awaited<ReturnType<typeof harness>>['db'],
+  executor: DockerExecutor,
+) {
+  const row = await freezeSandbox(db, executor, 'sb1', 'idle_reclaim');
+  return wakeSandbox(db, executor, row);
 }
 
 describe('declared binds at birth', () => {
@@ -156,7 +199,7 @@ describe('declared binds at birth', () => {
     await expect(stat(path.join(dataDir, 'mounts'))).rejects.toThrow(/ENOENT/);
     expect(await executor.mountsOf('sb1')).toEqual({
       declared: null,
-      mounted: [],
+      targets: {},
     });
   });
 
@@ -178,7 +221,10 @@ describe('declared binds at birth', () => {
     expect((await lstat(`${mnt}/.dormice/sessions`)).isDirectory()).toBe(true);
     expect(await executor.mountsOf('sb1')).toEqual({
       declared: { ...ATTACHMENTS, sessions: true },
-      mounted: ['/mnt/l0/attachments', '/mnt/session/sessions'],
+      targets: {
+        '/mnt/l0/attachments': 'mounted',
+        '/mnt/session/sessions': 'mounted',
+      },
     });
     // The journal lines themselves are pinned in 'journal under runsc'.
     expect(lines.some((l) => l.msg === 'sandbox.mount_skipped')).toBe(false);
@@ -202,7 +248,7 @@ describe('declared binds at birth', () => {
     // Born for sessions, not carrying it: the view reports skipped.
     expect(await executor.mountsOf('sb1')).toEqual({
       declared: { sessions: true },
-      mounted: [],
+      targets: { '/mnt/session/sessions': 'skipped' },
     });
   });
 
@@ -297,6 +343,95 @@ describe('the wake convergence through the label', () => {
     await wakeSandbox(db, executor, row);
     expect(mountsOf).not.toHaveBeenCalled();
     expect(created).toHaveLength(1);
+  });
+});
+
+describe('the wake convergence through the actual Binds tuples (review F3)', () => {
+  const SOURCE = (dataDir: string) =>
+    path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+
+  it('label unchanged but the private tuple is missing: drifted, one rebuild restores it', async () => {
+    const { db, executor, created, dataDir, editBinds } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    rowFor(db, ATTACHMENTS);
+    editBinds((b) => b.filter((x) => !x.includes('/mnt/l0/')));
+    expect((await executor.mountsOf('sb1'))?.targets).toEqual({
+      '/mnt/l0/attachments': 'drifted',
+    });
+    await freezeAndWake(db, executor);
+    expect(created).toHaveLength(2);
+    expect(created[1]?.HostConfig?.Binds).toContain(
+      `${SOURCE(dataDir)}:/mnt/l0/attachments:ro`,
+    );
+    expect((await executor.mountsOf('sb1'))?.targets).toEqual({
+      '/mnt/l0/attachments': 'mounted',
+    });
+    // Converged: the next wake is the unpause path again.
+    await freezeAndWake(db, executor);
+    expect(created).toHaveLength(2);
+  });
+
+  it.each([
+    ['a rw mode', (src: string) => `${src}:/mnt/l0/attachments`],
+    ['a foreign source', () => '/etc:/mnt/l0/attachments:ro'],
+  ])('label unchanged but the tuple carries %s: drifted, rebuilt', async (_, bad) => {
+    const { db, executor, created, dataDir, editBinds } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    rowFor(db, ATTACHMENTS);
+    editBinds((b) =>
+      b.map((x) => (x.includes('/mnt/l0/') ? bad(SOURCE(dataDir)) : x)),
+    );
+    await freezeAndWake(db, executor);
+    expect(created).toHaveLength(2);
+  });
+
+  it('a declared-target bind the label does not account for is drift', async () => {
+    const { db, executor, created, editBinds } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    rowFor(db, ATTACHMENTS);
+    editBinds((b) => [...b, '/tmp:/mnt/session/sessions']);
+    expect((await executor.mountsOf('sb1'))?.targets).toMatchObject({
+      '/mnt/session/sessions': 'drifted',
+    });
+    await freezeAndWake(db, executor);
+    expect(created).toHaveLength(2);
+  });
+
+  it('a safe skip never loops: the link still there, wake after wake unpauses the same shell', async () => {
+    const { db, executor, created, mnt, dataDir } = await harness();
+    await mkdir(`${mnt}/.dormice`, { recursive: true });
+    const elsewhere = path.join(dataDir, 'elsewhere');
+    await mkdir(elsewhere);
+    await symlink(elsewhere, `${mnt}/.dormice/sessions`);
+    await executor.create('sb1', { mounts: { sessions: true } });
+    rowFor(db, { sessions: true });
+    expect((await executor.mountsOf('sb1'))?.targets).toEqual({
+      '/mnt/session/sessions': 'skipped',
+    });
+    await freezeAndWake(db, executor);
+    await freezeAndWake(db, executor);
+    expect(created).toHaveLength(1);
+  });
+
+  it('a skipped source that became usable again is realized by exactly one rebuild', async () => {
+    const { db, executor, created, mnt, dataDir } = await harness();
+    await mkdir(`${mnt}/.dormice`, { recursive: true });
+    const elsewhere = path.join(dataDir, 'elsewhere');
+    await mkdir(elsewhere);
+    await symlink(elsewhere, `${mnt}/.dormice/sessions`);
+    await executor.create('sb1', { mounts: { sessions: true } });
+    rowFor(db, { sessions: true });
+    await rm(`${mnt}/.dormice/sessions`);
+    expect((await executor.mountsOf('sb1'))?.targets).toEqual({
+      '/mnt/session/sessions': 'drifted',
+    });
+    await freezeAndWake(db, executor);
+    expect(created).toHaveLength(2);
+    expect(created[1]?.HostConfig?.Binds).toContain(
+      `${mnt}/.dormice/sessions:/mnt/session/sessions`,
+    );
+    await freezeAndWake(db, executor);
+    expect(created).toHaveLength(2);
   });
 });
 

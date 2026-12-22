@@ -15,7 +15,12 @@ import {
   SESSIONS_MOUNT_TARGET,
 } from '@dormice/shared';
 import { parseMounts, serializeMounts } from '../mounts';
-import { MountStageError, type ShellMounts, type StagedFile } from './executor';
+import {
+  MountStageError,
+  type ShellMounts,
+  type ShellMountVerdict,
+  type StagedFile,
+} from './executor';
 
 /**
  * The docker executor's declared-mounts half (Dormice#33; design
@@ -346,33 +351,83 @@ export function isDeclaredTarget(target: string): boolean {
 }
 
 /**
- * The shell's mounts as docker holds them: the label it was born with and
- * the declared targets its Binds actually carry. A label that does not
- * parse (hand-edited, or a future build's spelling) reads as "born for
- * nothing", which the convergence answers with one honest rebuild.
+ * The shell's mounts as docker holds them (review F3): the label it was
+ * born with — its intent — and, per declared target, whether its actual
+ * Binds carry exactly the tuple the daemon derives. A target with no bind
+ * is told apart by its source as it stands now: unusable (a link, a
+ * non-directory) is a safe skip — rebuilding would skip again, so it is
+ * not drift — while a usable one (or one that is merely absent, which a
+ * birth creates) is drift the next cold wake realizes. Read-only: the
+ * probe makes nothing. A label that does not parse (hand-edited, or a
+ * future build's spelling) reads as "born for nothing", which the
+ * convergence answers with one honest rebuild.
  */
-export function shellMountsFrom(
+export async function readShellMounts(
+  sandboxId: string,
   label: string | undefined,
   binds: string[] | null | undefined,
-  log: (msg: string, fields?: object) => void,
-  sandboxId: string,
-): ShellMounts {
+  ctx: {
+    dataDir: string;
+    homeRoot: () => Promise<string>;
+    log: (msg: string, fields?: object) => void;
+  },
+): Promise<ShellMounts> {
   let declared: SandboxMounts | null = null;
   if (label !== undefined) {
     try {
       declared = parseMounts(label);
     } catch (err) {
-      log(`${sandboxId}: unreadable ${MOUNTS_LABEL} label, treated as none`, {
-        error: err instanceof Error ? err.message : String(err),
-      });
+      ctx.log(
+        `${sandboxId}: unreadable ${MOUNTS_LABEL} label, treated as none`,
+        { error: err instanceof Error ? err.message : String(err) },
+      );
     }
   }
-  const mounted: string[] = [];
+  const carried = new Map<string, string[]>();
   for (const bind of binds ?? []) {
     const target = bind.split(':')[1];
-    if (target !== undefined && isDeclaredTarget(target)) mounted.push(target);
+    if (target === undefined || !isDeclaredTarget(target)) continue;
+    carried.set(target, [...(carried.get(target) ?? []), bind]);
   }
-  return { declared, mounted };
+  const targets: Record<string, ShellMountVerdict> = {};
+  const judge = async (target: string): Promise<ShellMountVerdict> => {
+    const have = carried.get(target) ?? [];
+    carried.delete(target);
+    const want = await derivedBind(sandboxId, target, ctx).catch((err) => {
+      if (err instanceof UnsafeMountSourceError) return null;
+      throw err;
+    });
+    if (have.length > 0) {
+      return have.length === 1 && want !== null && have[0] === want.bind
+        ? 'mounted'
+        : 'drifted';
+    }
+    if (want === null) return 'skipped';
+    try {
+      await realDirChain(ctx.dataDir, want.segs);
+      return 'drifted';
+    } catch (err) {
+      if (err instanceof UnsafeMountSourceError) return 'skipped';
+      throw err;
+    }
+  };
+  for (const m of declared?.readonly ?? []) {
+    const target = `${L0_MOUNT_ROOT}/${m.name}`;
+    if (m.source.kind === 'dataset') {
+      // Stage 1b stub: no dataset is ever bound yet, so its source cannot
+      // be checked — a bind there is someone else's, an absence a skip.
+      targets[target] = carried.has(target) ? 'drifted' : 'skipped';
+      carried.delete(target);
+      continue;
+    }
+    targets[target] = await judge(target);
+  }
+  if (declared?.sessions === true) {
+    targets[SESSIONS_MOUNT_TARGET] = await judge(SESSIONS_MOUNT_TARGET);
+  }
+  // Declared-target binds the label does not account for.
+  for (const target of carried.keys()) targets[target] = 'drifted';
+  return { declared, targets };
 }
 
 /** Sum of regular-file bytes under dir (lstat: symlinks are never followed); 0 when absent. */

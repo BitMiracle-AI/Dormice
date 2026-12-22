@@ -357,15 +357,32 @@ export interface ShellOptions {
  * answer.
  */
 export interface ShellMounts {
-  /** The declaration the shell was born for; null for a shell born without one. */
+  /**
+   * The declaration the shell was born for (its birth intent — the docker
+   * executor's label); null for a shell born without one.
+   */
   declared: SandboxMounts | null;
   /**
-   * Container targets of the declared binds the shell actually carries
-   * (`/mnt/l0/<name>`, `/mnt/session/sessions`). A declared target missing
-   * here was skipped at birth: its source could not be used.
+   * What the shell's actual Binds hold, per declared container target
+   * (`/mnt/l0/<name>`, `/mnt/session/sessions`): every target `declared`
+   * names, plus any declared-target bind the shell carries that its
+   * declaration does not account for (always drifted). Review F3: the
+   * convergence trusts the tuples, not the label alone.
    */
-  mounted: string[];
+  targets: Record<string, ShellMountVerdict>;
 }
+
+/**
+ * How a shell carries one declared target:
+ *   mounted — exactly the (source, target, mode) bind the daemon derives
+ *   skipped — no bind, and the source cannot be used right now (a link or
+ *             a non-directory where it must be): a safe skip, which a
+ *             rebuild would only repeat — so it never triggers one
+ *   drifted — anything else: a different tuple, a bind the declaration
+ *             does not account for, or no bind while the source is usable
+ *             now; the wake convergence swaps the shell
+ */
+export type ShellMountVerdict = 'mounted' | 'skipped' | 'drifted';
 
 /** One file of a stageMountFiles batch: a path relative to the mount, and its bytes. */
 export interface StagedFile {
