@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { sandboxMountsSchema } from './mounts';
 import { lifecyclePolicyOverrideSchema } from './policy';
 import {
   sandboxMetadataSchema,
@@ -44,6 +45,15 @@ export const acquireRequestSchema = z.object({
    * answered with a 400, never silently ignored.
    */
   spec: sandboxSpecOverrideSchema.optional(),
+  /**
+   * Declared mounts (read-only L0 directories, the session write mount)
+   * the sandbox's shell is born with — kinds and logical names only, the
+   * daemon derives every host path. Same rules as spec: applied only when
+   * this acquire creates the sandbox — an existing sandbox keeps its
+   * stored declaration, updateMounts is the update verb — but an invalid
+   * value is still answered with a 400, never silently ignored.
+   */
+  mounts: sandboxMountsSchema.optional(),
 });
 
 export type AcquireRequest = z.infer<typeof acquireRequestSchema>;
@@ -57,7 +67,7 @@ export type AcquireRequest = z.infer<typeof acquireRequestSchema>;
  * `created` makes the idempotency observable per call: names collide by
  * converging, never by erroring, so this flag is the only way a caller
  * learns "I got an existing sandbox back" at the moment it happens (and
- * that the policy/template/metadata in the request were therefore ignored).
+ * that the policy/template/metadata/spec/mounts in the request were therefore ignored).
  */
 export const acquireResponseSchema = z.discriminatedUnion('status', [
   z.object({
