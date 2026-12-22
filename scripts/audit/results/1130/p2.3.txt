@@ -1,0 +1,2 @@
+p2.3_writer_rc=0
+sizes_observed 10 max 900 (>0 即 1s 级可见)

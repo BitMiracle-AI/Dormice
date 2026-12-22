@@ -1,0 +1,47 @@
+=== rerun-fixes start 2026-12-22T13:26:01+00:00 runtime=runsc-0622 ===
+89bf343968732bb53d04001ad11ba3204e223154040de05df2cf210c0481cae2
+--- P3.1 独立 exec 8 进程 O_APPEND ---
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+TypeError: a bytes-like object is required, not 'str'
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+TypeError: a bytes-like object is required, not 'str'
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+TypeError: a bytes-like object is required, not 'str'
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+TypeError: a bytes-like object is required, not 'str'
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+TypeError: a bytes-like object is required, not 'str'
+Traceback (most recent call last):
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+  File "<string>", line 5, in <module>
+TypeError: a bytes-like object is required, not 'str'
+TypeError: a bytes-like object is required, not 'str'
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+TypeError: a bytes-like object is required, not 'str'
+p3.1 lines 0 expect 80000 format_bad 0 seq_monotonic False
+--- P3.2 跨边界 O_APPEND（修复 stdout 泄漏）---
+Traceback (most recent call last):
+  File "<string>", line 3, in <module>
+PermissionError: [Errno 13] Permission denied: '/mnt/session/sessions/s1/p3x'
+Traceback (most recent call last):
+  File "<string>", line 3, in <module>
+PermissionError: [Errno 13] Permission denied: '/mnt/session/sessions/s1/p3x'
+Traceback (most recent call last):
+  File "<string>", line 3, in <module>
+PermissionError: [Errno 13] Permission denied: '/mnt/session/sessions/s1/p3x'
+Traceback (most recent call last):
+  File "<string>", line 3, in <module>
+PermissionError: [Errno 13] Permission denied: '/mnt/session/sessions/s1/p3x'
+p3.2 lines 40000 expect 80000 format_bad(撕裂) 19863 per-writer {'h03': 4958, 'h00': 4965, 'h02': 5065, 'h01': 5149}
+--- P4.2 mv fallback 1GiB（date 差值替代 time）---
+-rw-r--r-- 1 1000 root 1073741824 Dec 22 13:26 /mnt/session/sessions/s1/big
+p4.2_mv_rc=0 elapsed_ms=16244
+=== rerun-fixes done 2026-12-22T13:26:44+00:00 ===
+FIXES-COMPLETE

@@ -1,0 +1,3 @@
+variant=main round=2 window=19s ack=7872 powercut=OK
+VERIFY variant=main round=2 ack=7872 {"error":"verify-ssh-failed"}
+ROUND-DONE variant=main round=2 ack=7872

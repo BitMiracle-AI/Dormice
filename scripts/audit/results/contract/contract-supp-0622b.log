@@ -1,0 +1,16 @@
+
+> @dormice/server@0.0.0 test /opt/pin33src/src/packages/server
+> vitest run docker-mounts.supp
+
+
+ RUN  v4.1.10 /opt/pin33src/src/packages/server
+
+ ✓ src/executor/docker-mounts.supp.test.ts (1 test) 1358ms
+     ✓ ro private source, live staging, rw sessions on the disk, teardown  1349ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  16:57:28
+   Duration  2.45s (transform 406ms, setup 0ms, import 870ms, tests 1.36s, environment 0ms)
+
+SUPP-0622B-EXIT=0

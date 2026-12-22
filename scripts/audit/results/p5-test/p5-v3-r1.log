@@ -1,0 +1,3 @@
+variant=v3 round=1 window=27s ack=12012 powercut=OK
+VERIFY variant=v3 round=1 ack=12012 
+ROUND-DONE variant=v3 round=1 ack=12012

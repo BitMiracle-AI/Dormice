@@ -44,6 +44,7 @@ coverage/
 
 # Logs
 *.log
+!scripts/audit/results/**/*.log
 
 # Python e2e suite artifacts
 e2e/python/__pycache__/

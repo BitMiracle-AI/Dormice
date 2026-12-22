@@ -1,0 +1,6 @@
+variant=v1 round=1 window=12s ack=3940 powercut=OK
+VERIFY variant=v1 round=1 ack=3940 {"error":"verify-ssh-failed"}
+ROUND-DONE variant=v1 round=1 ack=3940
+variant=v1 round=1 window=25s ack=11574 powercut=OK
+VERIFY variant=v1 round=1 ack=11574 {"variant": "v1", "ack": 11574, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=1 ack=11574

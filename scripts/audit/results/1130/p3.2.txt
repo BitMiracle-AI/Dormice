@@ -1,0 +1,1 @@
+p3.2 lines 40000 expect 80000 format_bad(撕裂) 40000

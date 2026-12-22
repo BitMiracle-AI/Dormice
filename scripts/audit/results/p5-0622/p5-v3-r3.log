@@ -1,0 +1,6 @@
+variant=v3 round=3 window=11s ack=9043 powercut=OK
+VERIFY variant=v3 round=3 ack=9043 {"variant": "v3", "ack": 9043, "dirent_lost": 1, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": "REC_ENTIRELY_MISSING (\u542b\u51c6\u5907\u6bb5\u54e8\u5175\u4e5f\u4e22\u2014\u2014\u51c6\u5907\u6bb5\u5931\u6548)"}
+ROUND-DONE variant=v3 round=3 ack=9043
+variant=v3 round=3 window=16s ack=3980 powercut=OK
+VERIFY variant=v3 round=3 ack=3980 {"variant": "v3", "ack": 3980, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=v3 round=3 ack=3980

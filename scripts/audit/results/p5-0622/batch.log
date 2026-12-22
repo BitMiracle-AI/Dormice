@@ -1,0 +1,448 @@
+=== P5 batch start 2026-12-22T22:06:32+08:00 runtime=runsc-0622 ===
+PREP_OK window=5s
+ACK=2418 POWER-CUT=OK qemu=1938383
+variant=main round=1 window=5s ack=2418 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=1 ack=2418 {"variant": "main", "ack": 2418, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=1 ack=2418
+PREP_OK window=17s
+ACK=7877 POWER-CUT=OK qemu=1947996
+variant=main round=2 window=17s ack=7877 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=2 ack=7877 {"variant": "main", "ack": 7877, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=2 ack=7877
+PREP_OK window=21s
+ACK=11566 POWER-CUT=OK qemu=1966812
+variant=main round=3 window=21s ack=11566 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=3 ack=11566 {"variant": "main", "ack": 11566, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=3 ack=11566
+PREP_OK window=19s
+ACK=755 POWER-CUT=OK qemu=1983385
+variant=main round=4 window=19s ack=755 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=4 ack=755 {"variant": "main", "ack": 755, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=4 ack=755
+PREP_OK window=12s
+ACK=5769 POWER-CUT=OK qemu=2024157
+variant=main round=5 window=12s ack=5769 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=5 ack=5769 {"variant": "main", "ack": 5769, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=5 ack=5769
+PREP_OK window=10s
+ACK=4967 POWER-CUT=OK qemu=2093665
+variant=main round=6 window=10s ack=4967 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=6 ack=4967 {"variant": "main", "ack": 4967, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=6 ack=4967
+PREP_OK window=9s
+ACK=4624 POWER-CUT=OK qemu=2114417
+variant=main round=7 window=9s ack=4624 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=7 ack=4624 {"variant": "main", "ack": 4624, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=7 ack=4624
+PREP_OK window=30s
+ACK=21784 POWER-CUT=OK qemu=2124092
+variant=main round=8 window=30s ack=21784 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=8 ack=21784 {"variant": "main", "ack": 21784, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=8 ack=21784
+PREP_OK window=5s
+ACK=2489 POWER-CUT=OK qemu=2144057
+variant=main round=9 window=5s ack=2489 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=9 ack=2489 {"variant": "main", "ack": 2489, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=9 ack=2489
+PREP_OK window=20s
+ACK=11898 POWER-CUT=OK qemu=2154684
+variant=main round=10 window=20s ack=11898 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=10 ack=11898 {"variant": "main", "ack": 11898, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=10 ack=11898
+PREP_OK window=22s
+ACK=12927 POWER-CUT=OK qemu=2168711
+variant=main round=11 window=22s ack=12927 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=11 ack=12927 {"variant": "main", "ack": 12927, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=11 ack=12927
+PREP_OK window=30s
+ACK=18325 POWER-CUT=OK qemu=2177984
+variant=main round=12 window=30s ack=18325 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=12 ack=18325 {"variant": "main", "ack": 18325, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=12 ack=18325
+PREP_OK window=18s
+ACK=10361 POWER-CUT=OK qemu=2188002
+variant=main round=13 window=18s ack=10361 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=13 ack=10361 {"variant": "main", "ack": 10361, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=13 ack=10361
+PREP_OK window=18s
+ACK=10087 POWER-CUT=OK qemu=2196316
+variant=main round=14 window=18s ack=10087 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=14 ack=10087 {"variant": "main", "ack": 10087, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=14 ack=10087
+PREP_OK window=10s
+ACK=5018 POWER-CUT=OK qemu=2205428
+variant=main round=15 window=10s ack=5018 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=15 ack=5018 {"variant": "main", "ack": 5018, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=15 ack=5018
+PREP_OK window=20s
+ACK=11368 POWER-CUT=OK qemu=2215603
+variant=main round=16 window=20s ack=11368 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=16 ack=11368 {"variant": "main", "ack": 11368, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=16 ack=11368
+PREP_OK window=10s
+ACK=1775 POWER-CUT=OK qemu=2224480
+variant=main round=17 window=10s ack=1775 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=17 ack=1775 {"variant": "main", "ack": 1775, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=17 ack=1775
+PREP_OK window=17s
+ACK=9329 POWER-CUT=OK qemu=2237230
+variant=main round=18 window=17s ack=9329 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=18 ack=9329 {"variant": "main", "ack": 9329, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=18 ack=9329
+PREP_OK window=21s
+ACK=15086 POWER-CUT=OK qemu=2249534
+variant=main round=19 window=21s ack=15086 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=19 ack=15086 {"variant": "main", "ack": 15086, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=19 ack=15086
+PREP_OK window=8s
+ACK=4257 POWER-CUT=OK qemu=2274808
+variant=main round=20 window=8s ack=4257 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=20 ack=4257 {"variant": "main", "ack": 4257, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=20 ack=4257
+PREP_OK window=7s
+ACK=2974 POWER-CUT=OK qemu=2296657
+variant=v1 round=1 window=7s ack=2974 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=1 ack=2974 {"variant": "v1", "ack": 2974, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=1 ack=2974
+PREP_OK window=16s
+ACK=7254 POWER-CUT=OK qemu=2305949
+variant=v1 round=2 window=16s ack=7254 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=2 ack=7254 {"variant": "v1", "ack": 7254, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=2 ack=7254
+PREP_OK window=27s
+ACK=12135 POWER-CUT=OK qemu=2316071
+variant=v1 round=3 window=27s ack=12135 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=3 ack=12135 {"variant": "v1", "ack": 12135, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=3 ack=12135
+PREP_OK window=10s
+ACK=4529 POWER-CUT=OK qemu=2329794
+variant=v1 round=4 window=10s ack=4529 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=4 ack=4529 {"variant": "v1", "ack": 4529, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=4 ack=4529
+PREP_OK window=9s
+ACK=3923 POWER-CUT=OK qemu=2346607
+variant=v1 round=5 window=9s ack=3923 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=5 ack=3923 {"variant": "v1", "ack": 3923, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=5 ack=3923
+PREP_OK window=8s
+ACK=3517 POWER-CUT=OK qemu=2355845
+variant=v1 round=6 window=8s ack=3517 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=6 ack=3517 {"variant": "v1", "ack": 3517, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=6 ack=3517
+PREP_OK window=10s
+ACK=4336 POWER-CUT=OK qemu=2363289
+variant=v1 round=7 window=10s ack=4336 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=7 ack=4336 {"variant": "v1", "ack": 4336, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=7 ack=4336
+PREP_OK window=25s
+ACK=12807 POWER-CUT=OK qemu=2370863
+variant=v1 round=8 window=25s ack=12807 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=8 ack=12807 {"variant": "v1", "ack": 12807, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=8 ack=12807
+PREP_OK window=13s
+ACK=6144 POWER-CUT=OK qemu=2380380
+variant=v1 round=9 window=13s ack=6144 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=9 ack=6144 {"variant": "v1", "ack": 6144, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=9 ack=6144
+PREP_OK window=6s
+ACK=2648 POWER-CUT=OK qemu=2405232
+variant=v1 round=10 window=6s ack=2648 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=10 ack=2648 {"variant": "v1", "ack": 2648, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=10 ack=2648
+PREP_OK window=6s
+ACK=2807 POWER-CUT=OK qemu=2428668
+variant=v1 round=11 window=6s ack=2807 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=11 ack=2807 {"variant": "v1", "ack": 2807, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=11 ack=2807
+PREP_OK window=13s
+ACK=5476 POWER-CUT=OK qemu=2444162
+variant=v1 round=12 window=13s ack=5476 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=12 ack=5476 {"variant": "v1", "ack": 5476, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=12 ack=5476
+PREP_OK window=18s
+ACK=7915 POWER-CUT=OK qemu=2454770
+variant=v1 round=13 window=18s ack=7915 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=13 ack=7915 {"variant": "v1", "ack": 7915, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=13 ack=7915
+PREP_OK window=27s
+ACK=12778 POWER-CUT=OK qemu=2463817
+variant=v1 round=14 window=27s ack=12778 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=14 ack=12778 {"variant": "v1", "ack": 12778, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=14 ack=12778
+PREP_OK window=10s
+ACK=4336 POWER-CUT=OK qemu=2482764
+variant=v1 round=15 window=10s ack=4336 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=15 ack=4336 {"variant": "v1", "ack": 4336, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=15 ack=4336
+PREP_OK window=6s
+ACK=2717 POWER-CUT=OK qemu=2491798
+variant=v1 round=16 window=6s ack=2717 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=16 ack=2717 {"variant": "v1", "ack": 2717, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=16 ack=2717
+PREP_OK window=8s
+ACK=3433 POWER-CUT=OK qemu=2499253
+variant=v1 round=17 window=8s ack=3433 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=17 ack=3433 {"variant": "v1", "ack": 3433, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=17 ack=3433
+PREP_OK window=28s
+ACK=13055 POWER-CUT=OK qemu=2505713
+variant=v1 round=18 window=28s ack=13055 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=18 ack=13055 {"variant": "v1", "ack": 13055, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=18 ack=13055
+PREP_OK window=12s
+ACK=5653 POWER-CUT=OK qemu=2515743
+variant=v1 round=19 window=12s ack=5653 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=19 ack=5653 {"variant": "v1", "ack": 5653, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=19 ack=5653
+PREP_OK window=29s
+ACK=14035 POWER-CUT=OK qemu=2523502
+variant=v1 round=20 window=29s ack=14035 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v1 round=20 ack=14035 {"variant": "v1", "ack": 14035, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ROUND-DONE variant=v1 round=20 ack=14035
+PREP_OK window=27s
+ACK=872 POWER-CUT=OK qemu=2533385
+variant=v2 round=1 window=27s ack=872 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=1 ack=872 {"variant": "v2", "ack": 872, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 872, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=1 ack=872
+PREP_OK window=18s
+ACK=5241 POWER-CUT=OK qemu=2550995
+variant=v2 round=2 window=18s ack=5241 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=2 ack=5241 {"variant": "v2", "ack": 5241, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 5256, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=2 ack=5241
+PREP_OK window=18s
+ACK=4897 POWER-CUT=OK qemu=2588179
+variant=v2 round=3 window=18s ack=4897 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=3 ack=4897 {"variant": "v2", "ack": 4897, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 4907, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=3 ack=4897
+PREP_OK window=15s
+ACK=4065 POWER-CUT=OK qemu=2607807
+variant=v2 round=4 window=15s ack=4065 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=4 ack=4065 {"variant": "v2", "ack": 4065, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 4082, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=4 ack=4065
+PREP_OK window=29s
+ACK=9037 POWER-CUT=OK qemu=2618097
+variant=v2 round=5 window=29s ack=9037 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=5 ack=9037 {"variant": "v2", "ack": 9037, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 9040, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=5 ack=9037
+PREP_OK window=5s
+ACK=1225 POWER-CUT=OK qemu=2630576
+variant=v2 round=6 window=5s ack=1225 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=6 ack=1225 {"variant": "v2", "ack": 1225, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 1234, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=6 ack=1225
+PREP_OK window=17s
+ACK=4820 POWER-CUT=OK qemu=2638670
+variant=v2 round=7 window=17s ack=4820 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=7 ack=4820 {"variant": "v2", "ack": 4820, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 4840, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=7 ack=4820
+PREP_OK window=22s
+ACK=6302 POWER-CUT=OK qemu=2651326
+variant=v2 round=8 window=22s ack=6302 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=8 ack=6302 {"variant": "v2", "ack": 6302, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 6312, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=8 ack=6302
+PREP_OK window=18s
+ACK=5115 POWER-CUT=OK qemu=2661534
+variant=v2 round=9 window=18s ack=5115 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=9 ack=5115 {"variant": "v2", "ack": 5115, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 5128, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=9 ack=5115
+PREP_OK window=21s
+ACK=6104 POWER-CUT=OK qemu=2669869
+variant=v2 round=10 window=21s ack=6104 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=10 ack=6104 {"variant": "v2", "ack": 6104, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 6116, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=10 ack=6104
+PREP_OK window=25s
+ACK=8112 POWER-CUT=OK qemu=2678570
+variant=v2 round=11 window=25s ack=8112 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=11 ack=8112 {"variant": "v2", "ack": 8112, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 8137, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=11 ack=8112
+PREP_OK window=22s
+ACK=6386 POWER-CUT=OK qemu=2691629
+variant=v2 round=12 window=22s ack=6386 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=12 ack=6386 {"variant": "v2", "ack": 6386, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 6405, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=12 ack=6386
+PREP_OK window=28s
+ACK=9263 POWER-CUT=OK qemu=2700235
+variant=v2 round=13 window=28s ack=9263 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=13 ack=9263 {"variant": "v2", "ack": 9263, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 9276, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=13 ack=9263
+PREP_OK window=9s
+ACK=1470 POWER-CUT=OK qemu=2720164
+variant=v2 round=14 window=9s ack=1470 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=14 ack=1470 {"variant": "v2", "ack": 1470, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 1481, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=14 ack=1470
+PREP_OK window=21s
+ACK=5531 POWER-CUT=OK qemu=2729805
+variant=v2 round=15 window=21s ack=5531 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=15 ack=5531 {"variant": "v2", "ack": 5531, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 5543, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=15 ack=5531
+PREP_OK window=5s
+ACK=1098 POWER-CUT=OK qemu=2741789
+variant=v2 round=16 window=5s ack=1098 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=16 ack=1098 {"variant": "v2", "ack": 1098, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 1106, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=16 ack=1098
+PREP_OK window=6s
+ACK=1527 POWER-CUT=OK qemu=2750572
+variant=v2 round=17 window=6s ack=1527 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=17 ack=1527 {"variant": "v2", "ack": 1527, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 1538, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=17 ack=1527
+PREP_OK window=11s
+ACK=2955 POWER-CUT=OK qemu=2795512
+variant=v2 round=18 window=11s ack=2955 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=18 ack=2955 {"variant": "v2", "ack": 2955, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 2968, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=18 ack=2955
+PREP_OK window=20s
+ACK=6890 POWER-CUT=OK qemu=2821744
+variant=v2 round=19 window=20s ack=6890 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=19 ack=6890 {"variant": "v2", "ack": 6890, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 6907, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=19 ack=6890
+PREP_OK window=8s
+ACK=1975 POWER-CUT=OK qemu=2835963
+variant=v2 round=20 window=8s ack=1975 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v2 round=20 ack=1975 {"variant": "v2", "ack": 1975, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 1986, "ver_ge_ack": true}
+ROUND-DONE variant=v2 round=20 ack=1975
+PREP_OK window=14s
+ACK=7784 POWER-CUT=OK qemu=2849615
+variant=v3 round=1 window=14s ack=7784 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v3 round=1 ack=7784 {"variant": "v3", "ack": 7784, "dirent_lost": 1, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": "REC_ENTIRELY_MISSING (\u542b\u51c6\u5907\u6bb5\u54e8\u5175\u4e5f\u4e22\u2014\u2014\u51c6\u5907\u6bb5\u5931\u6548)"}
+ROUND-DONE variant=v3 round=1 ack=7784
+PREP_OK window=7s
+ACK=5299 POWER-CUT=OK qemu=2860386
+variant=v3 round=2 window=7s ack=5299 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v3 round=2 ack=5299 {"variant": "v3", "ack": 5299, "dirent_lost": 1, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": "REC_ENTIRELY_MISSING (\u542b\u51c6\u5907\u6bb5\u54e8\u5175\u4e5f\u4e22\u2014\u2014\u51c6\u5907\u6bb5\u5931\u6548)"}
+ROUND-DONE variant=v3 round=2 ack=5299
+PREP_OK window=11s
+ACK=9043 POWER-CUT=OK qemu=2868012
+variant=v3 round=3 window=11s ack=9043 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=v3 round=3 ack=9043 {"variant": "v3", "ack": 9043, "dirent_lost": 1, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": "REC_ENTIRELY_MISSING (\u542b\u51c6\u5907\u6bb5\u54e8\u5175\u4e5f\u4e22\u2014\u2014\u51c6\u5907\u6bb5\u5931\u6548)"}
+ROUND-DONE variant=v3 round=3 ack=9043
+=== P5 summary 2026-12-22T23:17:29+08:00 ===
+ack=10087 {"variant": "main", "ack": 10087, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=10361 {"variant": "main", "ack": 10361, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=1098 {"variant": "v2", "ack": 1098, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 1106, "ver_ge_ack": true}
+ack=11368 {"variant": "main", "ack": 11368, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=11566 {"variant": "main", "ack": 11566, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=11898 {"variant": "main", "ack": 11898, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=12135 {"variant": "v1", "ack": 12135, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=1225 {"variant": "v2", "ack": 1225, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 1234, "ver_ge_ack": true}
+ack=12778 {"variant": "v1", "ack": 12778, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=12807 {"variant": "v1", "ack": 12807, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=12927 {"variant": "main", "ack": 12927, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=13055 {"variant": "v1", "ack": 13055, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=14035 {"variant": "v1", "ack": 14035, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=1470 {"variant": "v2", "ack": 1470, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 1481, "ver_ge_ack": true}
+ack=15086 {"variant": "main", "ack": 15086, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=1527 {"variant": "v2", "ack": 1527, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 1538, "ver_ge_ack": true}
+ack=1775 {"variant": "main", "ack": 1775, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=18325 {"variant": "main", "ack": 18325, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=1975 {"variant": "v2", "ack": 1975, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 1986, "ver_ge_ack": true}
+ack=21784 {"variant": "main", "ack": 21784, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=2418 {"variant": "main", "ack": 2418, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=2489 {"variant": "main", "ack": 2489, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=2648 {"variant": "v1", "ack": 2648, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=2717 {"variant": "v1", "ack": 2717, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=2807 {"variant": "v1", "ack": 2807, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=2955 {"variant": "v2", "ack": 2955, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 2968, "ver_ge_ack": true}
+ack=2974 {"variant": "v1", "ack": 2974, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=3433 {"variant": "v1", "ack": 3433, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=3517 {"variant": "v1", "ack": 3517, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=3923 {"variant": "v1", "ack": 3923, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=4065 {"variant": "v2", "ack": 4065, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 4082, "ver_ge_ack": true}
+ack=4257 {"variant": "main", "ack": 4257, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=4336 {"variant": "v1", "ack": 4336, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=4336 {"variant": "v1", "ack": 4336, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=4529 {"variant": "v1", "ack": 4529, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=4624 {"variant": "main", "ack": 4624, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=4820 {"variant": "v2", "ack": 4820, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 4840, "ver_ge_ack": true}
+ack=4897 {"variant": "v2", "ack": 4897, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 4907, "ver_ge_ack": true}
+ack=4967 {"variant": "main", "ack": 4967, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=5018 {"variant": "main", "ack": 5018, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=5115 {"variant": "v2", "ack": 5115, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 5128, "ver_ge_ack": true}
+ack=5241 {"variant": "v2", "ack": 5241, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 5256, "ver_ge_ack": true}
+ack=5299 {"variant": "v3", "ack": 5299, "dirent_lost": 1, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": "REC_ENTIRELY_MISSING (\u542b\u51c6\u5907\u6bb5\u54e8\u5175\u4e5f\u4e22\u2014\u2014\u51c6\u5907\u6bb5\u5931\u6548)"}
+ack=5476 {"variant": "v1", "ack": 5476, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=5531 {"variant": "v2", "ack": 5531, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 5543, "ver_ge_ack": true}
+ack=5653 {"variant": "v1", "ack": 5653, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=5769 {"variant": "main", "ack": 5769, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=6104 {"variant": "v2", "ack": 6104, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 6116, "ver_ge_ack": true}
+ack=6144 {"variant": "v1", "ack": 6144, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=6302 {"variant": "v2", "ack": 6302, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 6312, "ver_ge_ack": true}
+ack=6386 {"variant": "v2", "ack": 6386, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 6405, "ver_ge_ack": true}
+ack=6890 {"variant": "v2", "ack": 6890, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 6907, "ver_ge_ack": true}
+ack=7254 {"variant": "v1", "ack": 7254, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=755 {"variant": "main", "ack": 755, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=7784 {"variant": "v3", "ack": 7784, "dirent_lost": 1, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": "REC_ENTIRELY_MISSING (\u542b\u51c6\u5907\u6bb5\u54e8\u5175\u4e5f\u4e22\u2014\u2014\u51c6\u5907\u6bb5\u5931\u6548)"}
+ack=7877 {"variant": "main", "ack": 7877, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ack=7915 {"variant": "v1", "ack": 7915, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": ""}
+ack=8112 {"variant": "v2", "ack": 8112, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 8137, "ver_ge_ack": true}
+ack=872 {"variant": "v2", "ack": 872, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 872, "ver_ge_ack": true}
+ack=9037 {"variant": "v2", "ack": 9037, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 9040, "ver_ge_ack": true}
+ack=9043 {"variant": "v3", "ack": 9043, "dirent_lost": 1, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": null, "note": "REC_ENTIRELY_MISSING (\u542b\u51c6\u5907\u6bb5\u54e8\u5175\u4e5f\u4e22\u2014\u2014\u51c6\u5907\u6bb5\u5931\u6548)"}
+ack=9263 {"variant": "v2", "ack": 9263, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "published_version": 9276, "ver_ge_ack": true}
+ack=9329 {"variant": "main", "ack": 9329, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+variant=main rounds_completed=20
+variant=v1 rounds_completed=20
+variant=v2 rounds_completed=20
+variant=v3 rounds_completed=3
+P5-BATCH-DONE

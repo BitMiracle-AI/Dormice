@@ -1,0 +1,11 @@
+READER_NOT_READY
+exit stop
+final 1999 True
+counts {'ok': 37764, 'torn': 0, 'oserror': 0, 'regress': 0, 'absent_before_first': 30087, 'absent_after_first': 0} first 0 last 1999
+writer_rc=0
+P1.2 elapsed_ms=133
+d2
+f
+sub
+hostfd_exit=0
+65610
