@@ -381,7 +381,8 @@ export interface ShellMounts {
  *   unprepared — no bind, because the shell's birth failed to PREPARE
  *             the source (a host error making the sessions directory, no
  *             room under the private sources' entry limit — review F3
- *             part 2) and it is still not there: a rebuild would only fail
+ *             part 2) and it is still not there (or probing it still fails
+ *             with a host error, r4): a rebuild would only fail
  *             the same way, so it never triggers one; the wake convergence
  *             retries the preparation instead, and the target turns
  *             drifted (one swap) once that succeeds

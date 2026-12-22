@@ -4,6 +4,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   rename,
@@ -62,12 +63,16 @@ vi.mock('execa', () => ({
 }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:fs/promises')>();
-  // Not root here: chown becomes a no-op instead of EPERM. rename is the
-  // real one, spied so a test can fail one publish (review F5 part 2).
+  // Not root here: chown becomes a no-op instead of EPERM. rename, lstat,
+  // mkdir and open are the real ones, spied so a test can fail one call
+  // (review F5 part 2; F3 part 2 and F5 part 1, r4).
   return {
     ...original,
     chown: vi.fn(async () => {}),
     rename: vi.fn(original.rename),
+    lstat: vi.fn(original.lstat),
+    mkdir: vi.fn(original.mkdir),
+    open: vi.fn(original.open),
   };
 });
 
@@ -88,6 +93,9 @@ afterEach(async () => {
   disk.onMount = undefined;
   vi.mocked(chown).mockReset();
   vi.mocked(rename).mockReset();
+  vi.mocked(lstat).mockReset();
+  vi.mocked(mkdir).mockReset();
+  vi.mocked(open).mockReset();
   await Promise.all(
     roots.splice(0).map((r) => rm(r, { recursive: true, force: true })),
   );
@@ -615,6 +623,91 @@ describe('the wake convergence across a host reboot and a failing preparation (r
     expect(created[1]?.Labels?.[UNPREPARED_LABEL]).toBeUndefined();
     await freezeAndWake(db, executor);
     expect(created).toHaveLength(2);
+  });
+
+  it('review F3 part 2 (r4): a persistent probe error (lstat EIO) on a recorded-unprepared source never aborts the cold wake — the frozen shell is kept, and swapped exactly once after the host recovers', async () => {
+    const { db, executor, created, mnt, stock, lines } = await harness();
+    disk.mounted = new Set();
+    const sessionsDir = `${mnt}/.dormice/sessions`;
+    const real = (
+      await vi.importActual<typeof import('node:fs/promises')>(
+        'node:fs/promises',
+      )
+    ).lstat;
+    const eio = ((p: Parameters<typeof real>[0]) =>
+      String(p) === sessionsDir
+        ? Promise.reject(
+            Object.assign(new Error(`EIO: i/o error, lstat '${sessionsDir}'`), {
+              code: 'EIO',
+            }),
+          )
+        : real(p)) as typeof real;
+    vi.mocked(lstat).mockImplementation(eio);
+    const mounts: SandboxMounts = { sessions: true };
+    await executor.create('sb1', { mounts });
+    const row = rowFor(db, mounts);
+    expect(created[0]?.HostConfig?.Binds).toEqual(stock);
+    expect(created[0]?.Labels?.[UNPREPARED_LABEL]).toBe(
+      '["/mnt/session/sessions"]',
+    );
+    // A plain read answers too — the same error, the same verdict.
+    expect((await executor.mountsOf('sb1'))?.targets).toEqual({
+      '/mnt/session/sessions': 'unprepared',
+    });
+    lines.length = 0;
+    for (let i = 0; i < 3; i++) {
+      const woken = await freezeAndWake(db, executor);
+      expect(woken.state).toBe('active');
+      expect(woken.id).toBe(row.id);
+    }
+    expect(created).toHaveLength(1);
+    expect(
+      lines.filter((l) => l.msg === 'sandbox.mount_probe_failed'),
+    ).toHaveLength(3);
+    const failed = lines.filter(
+      (l) => l.msg === 'sandbox.mount_prepare_failed',
+    );
+    expect(failed).toHaveLength(3);
+    for (const l of failed) {
+      expect(l.fields).toMatchObject({
+        mountPath: '/mnt/session/sessions',
+        backingDir: sessionsDir,
+        reason: expect.stringMatching(/EIO/),
+      });
+    }
+    // The host recovers: the next cold wake prepares it and swaps once.
+    vi.mocked(lstat).mockImplementation(real);
+    await freezeAndWake(db, executor);
+    expect(created).toHaveLength(2);
+    expect(created[1]?.HostConfig?.Binds).toEqual([
+      ...stock,
+      `${sessionsDir}:/mnt/session/sessions`,
+    ]);
+    expect(created[1]?.Labels?.[UNPREPARED_LABEL]).toBeUndefined();
+    await freezeAndWake(db, executor);
+    expect(created).toHaveLength(2);
+    expect((await executor.mountsOf('sb1'))?.targets).toEqual({
+      '/mnt/session/sessions': 'mounted',
+    });
+  });
+
+  it('review F3 part 2 (r4): a probe error on a target the birth did NOT record unprepared stays an error — no shell is swapped on an unexplained host error', async () => {
+    const { executor, created, mnt, editBinds } = await harness();
+    // Born with the bind, which then goes missing — not a recorded failure.
+    await executor.create('sb1', { mounts: { sessions: true } });
+    editBinds((b) => b.filter((x) => !x.endsWith(':/mnt/session/sessions')));
+    const sessionsDir = `${mnt}/.dormice/sessions`;
+    const real = (
+      await vi.importActual<typeof import('node:fs/promises')>(
+        'node:fs/promises',
+      )
+    ).lstat;
+    vi.mocked(lstat).mockImplementation(((p: Parameters<typeof real>[0]) =>
+      String(p) === sessionsDir
+        ? Promise.reject(Object.assign(new Error('EIO'), { code: 'EIO' }))
+        : real(p)) as typeof real);
+    await expect(executor.mountsOf('sb1')).rejects.toThrow(/EIO/);
+    expect(created).toHaveLength(1);
   });
 });
 

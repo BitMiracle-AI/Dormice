@@ -621,7 +621,10 @@ function unpreparedOf(label: string | undefined): Set<string> {
  * source still is not there: a rebuild would only fail the same way, so
  * the shell is kept; given `reprepare` (the cold wake's convergence) the
  * preparation is retried first, and once it succeeds the target is drift
- * — one swap realizes it. Any other usable or absent source is drift.
+ * — one swap realizes it. An ordinary host error probing such a source
+ * (an lstat EIO — r4) is the same "still not prepared", logged
+ * sandbox.mount_probe_failed, never a thrown read. Any other usable or
+ * absent source is drift.
  * Without `reprepare` the probe makes nothing. A label that does not
  * parse (hand-edited, or a future build's spelling) reads as "born for
  * nothing", which the convergence answers with one honest rebuild.
@@ -661,22 +664,39 @@ export async function readShellMounts(
   const judge = async (target: string): Promise<ShellMountVerdict> => {
     const have = carried.get(target) ?? [];
     carried.delete(target);
-    const want = await derivedBind(sandboxId, target, ctx).catch((err) => {
-      if (err instanceof UnsafeMountSourceError) return null;
-      throw err;
-    });
     if (have.length > 0) {
+      const want = await derivedBind(sandboxId, target, ctx).catch((err) => {
+        if (err instanceof UnsafeMountSourceError) return null;
+        throw err;
+      });
       return have.length === 1 && want !== null && have[0] === want.bind
         ? 'mounted'
         : 'drifted';
     }
-    if (want === null) return 'skipped';
+    // No bind: the source as it stands now decides. Review F3 part 2
+    // (r4): the probe is the birth's own preparation walk, so an
+    // ordinary host error there (an lstat EIO) is what the birth skipped
+    // on — on a target it recorded unprepared, it means "still not
+    // prepared": retried below, never a thrown read that aborts the
+    // cold wake before its retry. On any other target it stays the error
+    // it is — a shell is never swapped away on a probe nobody explained.
+    let backingDir = '(unknown)';
     let found: 'ok' | 'absent';
     try {
+      const want = await derivedBind(sandboxId, target, ctx);
+      if (want === null) return 'skipped';
+      backingDir = want.bind.split(':')[0] as string;
       found = await realDirChain(ctx.dataDir, want.segs);
     } catch (err) {
       if (err instanceof UnsafeMountSourceError) return 'skipped';
-      throw err;
+      if (!unprepared.has(target)) throw err;
+      ctx.log('sandbox.mount_probe_failed', {
+        sandboxId,
+        mountPath: target,
+        backingDir,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+      found = 'absent';
     }
     if (found === 'ok' || !unprepared.has(target)) return 'drifted';
     if (ctx.reprepare === undefined) return 'unprepared';
@@ -688,7 +708,7 @@ export async function readShellMounts(
       ctx.log('sandbox.mount_prepare_failed', {
         sandboxId,
         mountPath: target,
-        backingDir: want.bind.split(':')[0],
+        backingDir,
         reason: err instanceof Error ? err.message : String(err),
       });
       return 'unprepared';
