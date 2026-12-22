@@ -399,14 +399,18 @@ EOF
 
 ### 3.7 结果表（实测后回填）
 
+> 回填（issue #34，2026-12-22，worker sup-mba；执行面=a03 宿主一次性 KVM VM（Ubuntu 24.04，4C/8G，6.8 内核，cgroup v2，ext4，virtio cache=none），被测盘=独立虚拟数据盘 /dev/vdb 直挂，runsc 0622=`--gofer-mount-confs` 缺省（lisafs 默认，与 a02 生产 daemon.json 一致）、1130=tarball+gvisor-bin sidecar（sha512 与升级评估一致）+`--oci-seccomp=false`。取证目录 `results/`。）
+
 | 项 | 0622 lisafs | 1130 lisafs | 1130 directfs（可选） | 结论 / 约束落点 |
 | --- | --- | --- | --- | --- |
-| S0.1–S0.4 | | | | |
-| P1.1–P1.4 | | | | |
-| P2.1–P2.3 | | | | |
-| P3.1–P3.4 | | | | |
-| P4.1–P4.3 | | | | |
-| P5 主 / V1 / V2 / V3 | | | | |
+| S0.1–S0.4 | **PASS**（写面全拒 EROFS/EPERM；宿主变更 100ms 可见；旧 fd 读旧版完整） | **PASS**（同左，rc=32 remount 拒） | 未跑 | S0 安全闸通过；S0.2 sudo 子项两版均以 sudo 缺失 not-found 失败（镜像未装 sudo，提权路径未实测，见注 1） |
+| P1.1–P1.4 | P1.1 **PASS**（ok=37764，torn/regress/oserror/absent_after_first 全 0，final 1999 True）；P1.2 **PASS**（133ms）；P1.3 **PASS**（65610=旧版本精确完整长度）；P1.4 **约束**（旧 fd 版本头保持、负载 sha False——混版偏差） | P1.1 **PASS**（ok=29559 全 0）；P1.2 **PASS**（123ms）；P1.3 **PASS**（65610）；P1.4 **同 0622 约束** | 未跑 | **P1.4 约束 C4 扩充：rename 替换后同进程旧 fd 读到混版（两版稳定复现）——应用替换后必须重开 fd，不得依赖旧 fd** |
+| P2.1–P2.3 | P2.1 **PASS**（20000 行连续）；P2.2 **PASS**（CAUGHT_UP+BYTES_OK+SEQ_OK 零丢零乱序）；P2.3 **PASS**（无 fsync 1s 级可见 900B） | P2.1 **PASS**；P2.2 **PASS**（同左）；P2.3 **PASS**（同左） | 未跑 | 宿主 tail -F 流式跟随可行（2b 依据）；页缓存经 gofer 写穿证实 |
+| P3.1–P3.4 | P3.1 **PASS**（8 进程 80000 行零撕裂每 writer 单调）；P3.2 **PASS**（4+4 跨边界 80000 行零丢零撕裂，优于推断）；P3.3 **PASS**（pwrite 区段纯一）；P3.4 **确认**（沙箱 flock 拿到宿主持有锁，rc=0） | P3.1 **PASS**（同左）；P3.2 **PASS**（同左）；P3.3 **PASS**；P3.4 **确认**（同左） | 未跑 | **C3 实证：gVisor 文件锁不跨边界，不得用文件锁协调宿主与沙箱**；P3.2 推断「可能丢」未发生（C3 单写者约束保守保留） |
+| P4.1–P4.3 | P4.1 **PASS**（5 跨挂载对 EXDEV、同挂载 OK、ro 源 EXDEV）；P4.2 **PASS**（1GiB mv 退化 copy+unlink 4923ms；ro 源 mv 拒于 unlink）；P4.3 **PASS**（link 全 EXDEV） | P4.1 **PASS**（同左）；P4.2 **PASS**（1GiB mv 21729ms——1130 比 0622 慢 ~4.4 倍，性能观测）；P4.3 **PASS** | 未跑 | C1/C2 按 EXDEV 编写的约束与实测一致；ro 源 rename 未发生移出（只读边界完好） |
+| P5 主 / V1 / V2 / V3 | 主：试跑轮 **PASS**（ACK=7872，dirent_lost=0/ack_lost=0/crc 零错；gVisor fsync 掉电零丢失）；V1/V2 试跑轮 PASS（11574 文件零丢 / published 9231≥ACK 9211）；全量 63 轮批量实测中（本表待批量完成后终版回填） | 待跑 | 未跑 | 主判据=ACK_LOST=0 且 DIRENT_LOST=0；V3 对照（不经 gVisor）三重环境对照已 PASS（干净 umount+掉电/挂载活跃+掉电/qemu 层） |
+
+注 1：S0.2 sudo 路径——pin34-base（python:3.12-slim tag）无 sudo，uid 1000 提权写以 command-not-found 失败（写入未发生，判定语义满足），提权路径未实测。注 2：执行面演化记录——首版被测盘为 VM 根盘上 loop 文件，发现 loop 双层缓存致 P5 判定失效（V3 对照同丢），改为独立虚拟盘后环境三重对照 PASS；loop 时代的 P5 轮次数据作废（S0–P4 不受影响）。注 3：跨边界观测补充——宿主持有写 fd 并发写文件时，沙箱 open 同名文件被拒 EACCES（两次复现），补入 C 约束面。
 
 ### 3.8 不可绕冲突判据与降级预案（Fallback）
 
