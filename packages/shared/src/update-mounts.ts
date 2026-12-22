@@ -132,13 +132,19 @@ function batchConflict(paths: string[]): string | null {
  * lists the paths already published and those not, as the request gave
  * them: each holds either its old bytes or its new ones, never a mix.
  * Unpublished temps are removed best-effort — one that cannot be is
- * logged on the node and named in the message, not hidden. Retrying the
- * batch WHOLE converges, at the quota's edge too (r4): a file whose target
- * already holds exactly its bytes is left as it is — no temp, no quota,
- * not rewritten — so a retry never needs more room than the first try.
- * A path whose full host path would pass MOUNT_PATH_MAX_BYTES — or that
- * the host itself finds too long before anything is published — is a 400
- * that leaves the tree as it was. The sandbox's
+ * logged on the node and counted in the message, not hidden. Retrying the
+ * batch WHOLE, or only its `unpublished` paths, converges, at the quota's
+ * edge too: a file whose target already holds exactly its bytes is left
+ * as it is — no temp, no quota, not rewritten (r4) — and a temp a failed
+ * cleanup left behind is removed by the next staging before its quota
+ * check, never counted as held (r5) — so a retry never needs more room
+ * than the first try. The bound: a leftover the host still refuses to
+ * remove keeps counting (a 413 at the quota's edge) until it can be
+ * removed. A path whose full host path would pass MOUNT_PATH_MAX_BYTES —
+ * or that the host itself finds too long before anything is published —
+ * is a 400 that leaves the tree as it was; if the host also refused to
+ * take back what that try made, the tree is not as it was and the answer
+ * is the 500 above instead (r5), nothing published. The sandbox's
  * private sources together are capped at MOUNT_PRIVATE_QUOTA_BYTES and
  * MOUNT_PRIVATE_MAX_ENTRIES, both checked at the staging PEAK — an
  * overwritten file and its replacement coexist until the rename, so
@@ -190,8 +196,11 @@ export type StageMountFilesResponse = z.infer<
 
 /**
  * The 500 body of stageMountFiles. A failure while publishing (review F5
- * part 2) carries both lists — paths relative to the mount, as the request
- * gave them; any other 5xx carries the message alone.
+ * part 2), or one before publishing whose cleanup the host refused (r5:
+ * `published` empty or only already-identical files), carries both lists
+ * — paths relative to the mount, as the request gave them; any other 5xx
+ * carries the message alone. Recovery is the same for both: retry the
+ * batch whole, or stage the `unpublished` paths.
  */
 export const stageMountFilesErrorSchema = z.object({
   message: z.string(),

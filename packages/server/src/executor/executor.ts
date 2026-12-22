@@ -422,19 +422,26 @@ export class MountStageError extends Error {
 }
 
 /**
- * stageMountFiles failed while PUBLISHING (review F5 part 2): every file
- * was written and fsynced to its temp, and the renames into place had
- * begun. Each rename is atomic on its own (design §2.1: single-file
+ * stageMountFiles failed with the host's fault (review F5 part 2), not
+ * the caller's: while PUBLISHING — every file written and fsynced to its
+ * temp, the renames begun — or (r5) before any rename landed but with a
+ * take-back the host refused, so the tree is not as it was and a 4xx
+ * would lie. Each rename is atomic on its own (design §2.1: single-file
  * atomic, not batch atomic), so `published` files hold their new bytes
- * and `unpublished` ones their old (or none) — every temp not renamed has
- * been removed, best-effort (one that cannot be is logged
- * sandbox.mount_cleanup_failed and named in the message, r4). A directory
- * fsync failing after every rename leaves `unpublished` empty: all
- * published, durability unconfirmed. Both lists are paths relative to the
- * mount, as the batch gave them; a file the target already held byte for
- * byte counts as published. Retrying the batch whole converges, at the
- * quota's edge too: such files cost nothing and are not rewritten (r4).
- * Routes map it to a 500 whose body carries both lists.
+ * and `unpublished` ones their old (or none). Every temp not renamed and
+ * every directory the call made is removed, best-effort: one that cannot
+ * be is logged sandbox.mount_cleanup_failed and counted in the message
+ * (r4). A directory fsync failing after every rename leaves `unpublished`
+ * empty: all published, durability unconfirmed. Both lists are paths
+ * relative to the mount, as the batch gave them; a file the target
+ * already held byte for byte counts as published. Retrying the batch
+ * whole — or the unpublished ones — converges, at the quota's edge too:
+ * such files cost nothing and are not rewritten (r4), and a temp a failed
+ * cleanup left is removed by the next staging before its quota check
+ * (r5). The bound: a leftover the host keeps refusing to remove stays
+ * counted (logged each time) until it can be removed, an archive or a
+ * destroy; a leftover empty directory stays one entry until the source is
+ * reclaimed. Routes map it to a 500 whose body carries both lists.
  */
 export class MountPublishError extends Error {
   constructor(
@@ -760,10 +767,14 @@ export interface Executor {
    * renamed and throws MountPublishError naming what was and was not
    * published (review F5; retrying the batch whole converges — a file
    * whose target already holds exactly its bytes is left untouched and
-   * costs no quota, r4) — and
+   * costs no quota, r4; a temp a refused cleanup left is removed before
+   * the next staging's quota check, r5; a take-back refused before any
+   * rename is that same MountPublishError, nothing published, r5) — and
    * only ever as a regular file: a path running into anything else throws
    * MountStageError('conflict'); a path whose full host path would pass
-   * PATH_MAX throws MountStageError('invalid'). The batch is refused
+   * PATH_MAX, or a segment spelled like a staging temp
+   * (MOUNT_STAGE_TEMP_NAME, reserved — r5), throws
+   * MountStageError('invalid'). The batch is refused
    * up front with MountStageError('quota') when, at its PEAK (replaced
    * files and their temps coexist), it would push the sandbox's private
    * sources past MOUNT_PRIVATE_QUOTA_BYTES or MOUNT_PRIVATE_MAX_ENTRIES

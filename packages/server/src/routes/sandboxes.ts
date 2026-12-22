@@ -1310,10 +1310,13 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
               );
             }
             if (error instanceof MountPublishError) {
-              // Review F5 part 2: a host error mid-publish is ours (5xx).
+              // Review F5 part 2: a host error mid-publish — or before it,
+              // with a take-back the host refused (r5) — is ours (5xx).
               // Each file holds its old or its new bytes, never torn; the
               // body names which, path by path as the request gave them
-              // (r4), and the batch retried whole converges.
+              // (r4), and the batch retried whole (or its unpublished
+              // paths) converges: leftover temps are removed before the
+              // retry's quota check (r5).
               request.log.error(
                 {
                   err: error,

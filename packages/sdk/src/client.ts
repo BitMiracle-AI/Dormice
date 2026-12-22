@@ -171,9 +171,9 @@ export class DormiceApiError extends Error {
   /**
    * The error body as the daemon sent it, when it was a JSON object —
    * `message` and whatever else the verb names. stageMountFiles' 500 on a
-   * failure mid-publish carries `published` and `unpublished` there: the
-   * paths, as given, that hold their new bytes and those that do not
-   * (StageMountFilesError).
+   * failure mid-publish (or before it, with a refused cleanup) carries
+   * `published` and `unpublished` there: the paths, as given, that hold
+   * their new bytes and those that do not (StageMountFilesError).
    */
   readonly body: Record<string, unknown> | undefined;
 
@@ -573,10 +573,16 @@ export class Dormice {
    * sandbox sees them read-only at /mnt/l0/<mount>/<path>. Never wakes the
    * sandbox. Paths are relative to the mount; a path that collides with a
    * directory (or runs through a file) is a 400, past the per-sandbox quota
-   * a 413. A mount that is not declared private is a 400. A host failure
-   * mid-publish is a 500 whose DormiceApiError.body lists `published` and
-   * `unpublished` paths; retrying the same batch whole converges — files
-   * already holding their bytes are left alone and cost no quota.
+   * a 413. A mount that is not declared private is a 400, as is a path
+   * segment spelled like a staging temp (`.stage-<16 hex>.tmp`, reserved).
+   * A host failure mid-publish — or before it, with a cleanup the host
+   * refused — is a 500 whose DormiceApiError.body lists `published` and
+   * `unpublished` paths; retrying the same batch whole, or just the
+   * `unpublished` ones, converges — files already holding their bytes are
+   * left alone and cost no quota, and temps a failed cleanup left are
+   * removed before the retry's quota check. A leftover the host still
+   * refuses to remove keeps counting (413 at the quota's edge) until it
+   * can be.
    */
   async stageMountFiles(
     name: string,
