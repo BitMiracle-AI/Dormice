@@ -201,6 +201,8 @@ Binds = [
 
 ## 3. 四项语义钉测方案（含前置闸 S0）
 
+> **§3 修订说明（issue #32，2026-12-22，验证单 t20261221-193312-2765）**：本节四组用例按验证差异清单修复可执行性缺口——P1.1 补写者-读者双向同步（就绪/stop 旗标）与判定口径补全（§3.3）；P2.2 补起读位行号基线与收尾条件，写者移出表格 cell（§3.4）；P4 探针脚本改 stdin 注入形态、ro 源改 `keep` 直测 errno、H0 补 `XI` 通道与 s1/sub 对照目录（§3.1/§3.6）；P5 补首个 ACK 前的持久化准备段、恢复判定区分 `DIRENT_LOST`/`ACK_LOST`、核验挂载改「rw 重放日志后 remount ro」（§3.6）。四项均只补可执行性与判定口径，不改变 §1/§2/§4/§5 的设计结论。
+
 ### 3.1 执行面与矩阵
 
 - **执行面**：一次性非生产 Linux VM（KVM/qemu，root，cgroup v2，ext4 数据盘）。**禁止在 a02 或任何生产节点跑**（P5 需要硬断电）。
@@ -224,8 +226,8 @@ docker run -d --name pin31 --runtime=runsc --init \
   -v $D/mounts/l0/att:/mnt/l0/att:ro \
   $IMG sleep infinity
 docker inspect -f '{{json .HostConfig.Binds}}' pin31   # 记录：应恰为上述 5 条
-X="docker exec -u 1000 pin31"; XR="docker exec -u 0 pin31"
-$X mkdir -p /mnt/session/sessions/s1
+X="docker exec -u 1000 pin31"; XR="docker exec -u 0 pin31"; XI="docker exec -i -u 1000 pin31"   # XI=stdin 注入通道（§3.6 P4 探针脚本用）
+$X mkdir -p /mnt/session/sessions/s1/sub   # P4.1 同挂载成功对照组目标目录（s1 与 sub 一并建出，issue #32）
 ```
 
 - **记录**：每项产出 `results/<runsc>/<case>.txt`（命令、退出码、关键输出、判定），汇总到本文 §3.7 结果表（实测后回填，独立 MR）。
@@ -241,45 +243,96 @@ $X mkdir -p /mnt/session/sessions/s1
 
 ### 3.3 P1 rename
 
-P1.1 的写者 / 读者（文件格式 = 64 KiB 随机负载 + `\n` + 负载的 sha256 hex）：
+P1.1 的写者 / 读者驱动（文件格式 = 8 位版本号 + `\n` + 64 KiB 随机负载 + `\n` + 负载的 sha256 hex；版本号供混版与进度判定）。写者-读者同步三步：①读者就绪后建旗标（宿主 `$D/p1.ready`，不经被测挂载）→ 驱动见旗标才起写者；②写者前台跑完；③驱动置 stop 旗标（`$D/p1.stop`），读者做末次读后退出（900 s 硬上限兜底，防挂死）：
 
 ```sh
-# 写者（沙箱内，2000 个版本）
-$X python3 -c '
-import os, hashlib
+# 驱动（VM root shell 一次执行；读者=宿主后台，写者=沙箱内经 $XI stdin 注入，见 §3.1 H0）
+R=$D/p1.reader.log; rm -f $D/p1.ready $D/p1.stop "$R"
+python3 - "$D/mnt/s/.dormice/sessions/s1/f" "$D/p1.ready" "$D/p1.stop" 900 > "$R" 2>&1 <<'EOF' &
+import hashlib, os, sys, time
+F, READY, STOP = sys.argv[1], sys.argv[2], sys.argv[3]
+DEADLINE = time.monotonic() + float(sys.argv[4])
+c = {"ok": 0, "torn": 0, "oserror": 0, "regress": 0,
+     "absent_before_first": 0, "absent_after_first": 0}
+first = last = None
+open(READY, "w").close()
+while not os.path.exists(STOP) and time.monotonic() < DEADLINE:
+    try: b = open(F, "rb").read()
+    except FileNotFoundError:
+        c["absent_after_first" if first is not None else "absent_before_first"] += 1; continue
+    except OSError:
+        c["oserror"] += 1; continue
+    ver, _, rest = b.partition(b"\n"); p, _, h = rest.rpartition(b"\n")
+    if ver.isdigit() and h == hashlib.sha256(p).hexdigest().encode():
+        v = int(ver); c["ok"] += 1; last = v
+        if first is None: first = v
+        elif v < first: c["regress"] += 1
+    else:
+        c["torn"] += 1
+try:
+    b = open(F, "rb").read()
+    ver, _, rest = b.partition(b"\n"); p, _, h = rest.rpartition(b"\n")
+    print("final", int(ver) if ver.isdigit() else -1,
+          ver.isdigit() and h == hashlib.sha256(p).hexdigest().encode())
+except OSError as e:
+    print("final_absent", e.errno)
+print("counts", dict(c), "first", first, "last", last)
+EOF
+for i in $(seq 100); do [ -f $D/p1.ready ] && break; sleep 0.1; done      # ①等读者就绪（10 s 上限）
+[ -f $D/p1.ready ] || { echo READER_NOT_READY; exit 1; }
+$XI python3 - <<'EOF'                                                     # ②写者（沙箱内，2000 个版本，前台）
+import hashlib, os
 d = "/mnt/session/sessions/s1"
 for i in range(2000):
     p = os.urandom(65536); tmp = d + "/.f.tmp"
     with open(tmp, "wb") as f:
-        f.write(p + b"\n" + hashlib.sha256(p).hexdigest().encode()); f.flush(); os.fsync(f.fileno())
+        f.write(b"%08d\n" % i + p + b"\n" + hashlib.sha256(p).hexdigest().encode())
+        f.flush(); os.fsync(f.fileno())
     os.replace(tmp, d + "/f")
-'
-# 读者（宿主，与写者并行，直到写者结束）
-python3 -c '
-import hashlib, collections
-c = collections.Counter(); F = "'$D'/mnt/s/.dormice/sessions/s1/f"
-for _ in range(20000):
-    try: b = open(F, "rb").read()
-    except FileNotFoundError: c["absent"] += 1; continue
-    p, _, h = b.rpartition(b"\n"); c[hashlib.sha256(p).hexdigest() == h.decode()] += 1
-print(dict(c))
-'
+EOF
+echo "writer_rc=$?"                                                       # 写者异常退出 → 该轮计无效
+touch $D/p1.stop; wait                                                    # ③收尾：stop 旗标 + 等读者退出
+cat "$R"
 ```
 
 | 步骤 | 命令 | 预期 | 判定 |
 | --- | --- | --- | --- |
-| P1.1 同挂载原子替换 + 宿主并发读 | 上方写者 + 读者并行 | 读者输出只有 `True`（首个版本发布前允许 `absent`） | 出现 `False`（半截 / 混版）→ FAIL；C4 升级为强制 |
+| P1.1 同挂载原子替换 + 宿主并发读 | 上方驱动块（读者先就绪、写者前台、stop 收尾） | `ok`>0、`torn`/`regress`/`absent_after_first` 全 0、末次读 `final 1999 True`（`absent_before_first` 允许） | FAIL：`torn>0`（半截/混版）、`regress>0`、`absent_after_first>0`（首版发布后目录项瞬失 = 替换非原子）、末次读非 True、`writer_rc`≠0（写者失败该轮计无效，重跑）；整轮 `ok=0`（只有 absent）→ 如实判「替换未观测到」，不得静默计 PASS，修复同步/写者后重跑；出现混版即 C4 升级为强制 |
 | P1.2 目录 rename 可见性 | `$X mv /mnt/session/sessions/s1/d /mnt/session/sessions/s1/d2`；宿主 `ls $D/mnt/s/.dormice/sessions/s1` | 立即看到 `d2`、无 `d` | 延迟 >1s 记录 |
 | P1.3 替换时宿主持有旧 fd | 宿主 `python3 -c "f=open('…/s1/f','rb');import time;time.sleep(3);print(len(f.read()))" &`；沙箱随即 `os.replace` 新版本 | 宿主旧 fd 读到旧版本完整长度 | 读到截断 → FAIL |
 | P1.4 rename 覆盖目录内已开文件（沙箱内） | 沙箱进程 A 持 fd，进程 B `os.replace` 覆盖 | A 继续读旧 inode | 与 Linux 不一致 → 记录 |
 
 ### 3.4 P2 追加写
 
+P2 写者移出表格 cell 单列（表内 `\|` 转义会让命令原样复制时带出字面 `\|` → Python SyntaxError，issue #32），并先清场保证 P2.2 起读基线确定：
+
+```sh
+# P2 写者（沙箱内；P2.1–P2.3 共用；20 000 行 × 每行 9 字节「%08d\n」，逐行 fsync）
+$X rm -f /mnt/session/sessions/s1/log
+$X python3 -c "import os,time;fd=os.open('/mnt/session/sessions/s1/log',os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o644);[(os.write(fd,b'%08d\n'%i),os.fsync(fd),time.sleep(0.001)) for i in range(20000)]"
+```
+
 | 步骤 | 命令 | 预期 | 判定 |
 | --- | --- | --- | --- |
-| P2.1 单写者追加 + 宿主可见增长 | 沙箱：`$X python3 -c "import os,time;fd=os.open('/mnt/session/sessions/s1/log',os.O_WRONLY\|os.O_CREAT\|os.O_APPEND,0o644);[ (os.write(fd,b'%08d\n'%i),os.fsync(fd),time.sleep(0.001)) for i in range(20000)]"`；宿主每 100ms `stat -c %s` 采样 | 宿主观测的 size 单调不减，最终 = 20000×9 字节，内容 `%08d` 连续 | 非单调 / 终值不符 → FAIL |
-| P2.2 宿主 `tail -F` 跟随 | 宿主 `tail -F …/s1/log > /tmp/t.out` 与 P2.1 并行 | `/tmp/t.out` 与最终文件逐字节一致 | 丢行 / 重复 → 记录（影响 2b 流式读设计） |
-| P2.3 未 fsync 的追加可见性 | 同 P2.1 去掉 `os.fsync` | 宿主仍能在 ≤1s 内看到增长（页缓存经 gofer 写穿）【推断】 | 不可见 → 记录：宿主侧读需以 fsync 为前提（C5 扩展） |
+| P2.1 单写者追加 + 宿主可见增长 | 上方写者块；宿主每 100ms `stat -c %s` 采样 | 宿主观测的 size 单调不减，最终 = 20000×9 字节，内容 `%08d` 连续 | 非单调 / 终值不符 → FAIL |
+| P2.2 宿主 `tail -F` 跟随 | 下方跟读者驱动块（与写者并行） | `BYTES_OK` + `SEQ_OK` + 无 `DUP_OR_DISORDER`（规范跑 N0=0，跟读=全量） | 丢行 / 重复 / 乱序 → 记录（影响 2b 流式读设计）；写者退出后 10 s 未追平 → 如实标注「收尾超时」，不得静默计过 |
+| P2.3 未 fsync 的追加可见性 | 上方写者块去掉 `os.fsync` | 宿主仍能在 ≤1s 内看到增长（页缓存经 gofer 写穿）【推断】 | 不可见 → 记录：宿主侧读需以 fsync 为前提（C5 扩展） |
+
+P2.2 跟读者驱动（宿主）——起读位 = 预读行号基线 N0（基线前的行不参与比对，启动时序不再漏账）；收尾 = 写者退出后轮询追平 log 或 10 s 超时：
+
+```sh
+L=$D/mnt/s/.dormice/sessions/s1/log; O=/tmp/p2.2.tail.out
+$X rm -f /mnt/session/sessions/s1/log; : > "$O"
+N0=0; [ -f "$L" ] && N0=$(wc -l < "$L"); [ "$N0" = 0 ] || echo "N0=$N0（非 0：仅比对第 $((N0+1)) 行起）"
+tail -n +$((N0+1)) -F "$L" > "$O" 2>/dev/null & TAIL=$!
+$X python3 -c "import os,time;fd=os.open('/mnt/session/sessions/s1/log',os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o644);[(os.write(fd,b'%08d\n'%i),os.fsync(fd),time.sleep(0.001)) for i in range(20000)]"
+for i in $(seq 100); do [ "$(stat -c %s "$O" 2>/dev/null)" = "$(stat -c %s "$L")" ] && break; sleep 0.1; done   # 收尾：追平或 10 s 超时
+kill "$TAIL" 2>/dev/null; wait "$TAIL" 2>/dev/null
+tail -n +$((N0+1)) "$L" | cmp - "$O" && echo BYTES_OK || echo BYTES_DIFF     # 基线后区间逐字节
+awk -v n0="$N0" 'NR>1 && $0<=p{print "DUP_OR_DISORDER@"NR} {p=$0} END{print "rows="NR" expect="20000-n0}' "$O"
+# 行序口径对齐写者值域（0 起）：第 N0+1 行 = %08d(N0)，末行 = %08d(19999)；wc -l 经算术展开去空白（BSD/GNU 两兼容）
+[ "$(( $(wc -l < "$O") ))" = "$((20000-N0))" ] && [ "$(head -1 "$O")" = "$(printf '%08d' "$N0")" ] && [ "$(tail -1 "$O")" = "$(printf '%08d' 19999)" ] && echo SEQ_OK || echo SEQ_DIFF
+```
 
 ### 3.5 P3 并发写
 
@@ -292,7 +345,26 @@ print(dict(c))
 
 ### 3.6 P4 跨挂载点 rename（EXDEV）与 P5 fsync 掉电一致性
 
-**P4 EXDEV**——对每一对 `(src, dst)` 跑 `$X python3 -c "import os,errno; open(SRC,'w').write('x'); \ntry: os.rename(SRC,DST); print('OK')\nexcept OSError as e: print(errno.errorcode[e.errno])"`：
+**P4 EXDEV**——探针脚本经 stdin 注入（`$XI`，H0 已备）执行，杜绝 `python3 -c` 参数内嵌换行/转义的语法错（issue #32）；备料与 rename/link 分离：可写源用 `create` 先备料，只读源（第 6 对）用 `keep` 不写源、直测 rename 的 errno（原稿写入步骤在 try 外先行 EROFS，rename 永远测不到）：
+
+```sh
+# 用法：p4 SRC DST OP PREP —— OP=rename|link；PREP=create（可写源先备料写入）| keep（源已在/只读源，不写源）
+p4() {
+  $XI python3 - "$1" "$2" "$3" "$4" <<'EOF'
+import errno, os, sys
+src, dst, op, prep = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+if prep == "create":
+    try:
+        with open(src, "w") as f: f.write("x")
+    except OSError as e:
+        print("PREP_FAIL", errno.errorcode.get(e.errno, e.errno)); raise SystemExit(1)
+try:
+    (os.link if op == "link" else os.rename)(src, dst); print("OK")
+except OSError as e:
+    print(errno.errorcode.get(e.errno, "ERR" + str(e.errno)))
+EOF
+}
+```
 
 | P4.1 对 | 预期 |
 | --- | --- |
@@ -300,24 +372,25 @@ print(dict(c))
 | `/home/user/.dormice/sessions/s1/x` → `/mnt/session/sessions/s1/y`（同一宿主目录的两个挂载点） | `EXDEV`（→ C2） |
 | `/mnt/session/sessions/s1/x` → `/mnt/session/outputs/x`（同盘两条 bind） | `EXDEV` |
 | `/workspace/x` → `/home/user/x` | `EXDEV` |
-| `/mnt/session/sessions/s1/x` → `/mnt/session/sessions/s1/sub/x`（同挂载） | `OK` |
+| `/mnt/session/sessions/s1/x` → `/mnt/session/sessions/s1/sub/x`（同挂载，`sub` 由 H0 预建） | `OK` |
 | `/mnt/l0/att/a.txt` → `/mnt/session/sessions/s1/a`（ro 源） | `EXDEV` 或 `EROFS`（记录哪个先报） |
 
+- 前 5 对跑 `p4 SRC DST rename create`；第 6 对跑 `p4 /mnt/l0/att/a.txt /mnt/session/sessions/s1/a rename keep`。
 - P4.2：同上各对用 `mv`（coreutils 遇 EXDEV 退化为 copy+unlink）→ 预期全部成功，记录耗时（1 GiB 文件）；ro 源的 `mv` 预期失败于 unlink。
-- P4.3：`os.link` 跨挂载 → 预期 `EXDEV`。
-- **判定**：任一跨挂载对返回 `OK` → 记录（语义与 Linux 不一致，但对设计无害）；同挂载对非 `OK` → FAIL。**设计约束 C1/C2 不依赖本项结果，按 EXDEV 编写。**
+- P4.3：`os.link` 跨挂载 → 对上述各对跑 `p4 SRC DST link create`（ro 源 `keep`）→ 预期 `EXDEV`。
+- **判定**：备料失败（`PREP_FAIL` / 无输出 / 脚本异常）计无效行，修环境后重跑，不与 rename/link 结果混算；任一跨挂载对返回 `OK` → 记录（语义与 Linux 不一致，但对设计无害）——**唯 ro 源对除外：返回 `OK` 即源文件被移出只读挂载，视同 S0.1 级只读边界失效（FAIL，安全）**；同挂载对非 `OK` → FAIL。**设计约束 C1/C2 不依赖本项结果，按 EXDEV 编写。**
 
 **P5 fsync 掉电一致性**——链路：沙箱 `fsync` → sentry → lisafs gofer → 宿主 `fsync(fd)`（loop 盘上的 ext4）→ loop 设备 flush → `vfs_fsync` 回写 sparse 镜像所在的宿主数据盘【推断】。
 
 1. **环境**：VM 磁盘 `cache=none`（或 `directsync`），否则宿主页缓存会掩盖掉电；VM 内按 H0 起 pin31。控制端 = VM 外的一台机器（ssh 进 VM）。
-2. **写入器**（沙箱内，经 `ssh vm docker exec -u 1000 pin31 python3 /w.py` 运行，stdout 回到控制端）：循环 i=1..∞：写 4 KiB 记录 `[i | 随机负载 | crc32]` 到 `/mnt/session/sessions/s1/rec`（O_APPEND）→ `os.fsync(fd)` → `print(i, flush=True)`。控制端把收到的最后一个 i 记为 `ACK`。
+2. **写入器**（沙箱内，经 `ssh vm docker exec -u 1000 pin31 python3 /w.py` 运行，stdout 回到控制端）：**准备段（必须在首个 ACK 之前完成）**：`os.open(rec, O_WRONLY|O_CREAT|O_APPEND)` 建 `rec` → `os.fsync(fd)`（文件本体持久化）→ `os.fsync(目录 fd)`（目录项持久化——缺此步掉电后可能整个 `rec` 丢失，后续判定无从谈起）→ `print("PREP_OK", flush=True)`。随后循环 i=1..∞：写 4 KiB 记录 `[i | 随机负载 | crc32]` 到 `/mnt/session/sessions/s1/rec`（O_APPEND）→ `os.fsync(fd)` → `print(i, flush=True)`。控制端收到 `PREP_OK` 才起算断电随机窗，并把其后收到的最后一个 i 记为 `ACK`。
 3. **断电**：随机 5–30s 后控制端执行 `virsh destroy <vm>`（硬断电，不是 shutdown）。
-4. **验证**：`virsh start`，VM 内 `fsck.ext4 -n` 后 `mount -o loop` 镜像（只读），逐条解析 `rec`：记录 1..ACK 全部存在且 crc 正确；>ACK 的记录允许缺失，仅允许最后一条残缺。
+4. **验证**：`virsh start`，VM 内 `fsck.ext4 -n` 后恢复镜像。**核验挂载**（issue #32 修订）：掉电镜像的 ext4 日志需重放，纯 `mount -o loop,ro` 对脏日志镜像通常拒载（日志重放需写访问）——先 `cp` 留一份不再触碰的证据副本，对**工作副本** `mount -o loop`（rw，让内核重放日志——等价真实节点重启路径），核验段 `mount -o remount,ro` 只读检查；证据副本仅在需取证对照时以 `mount -o loop,ro,noload` 取未重放视图。逐条解析 `rec`，**区分口径**：`rec` 文件整体缺失 → 计 `DIRENT_LOST`（目录项丢失，独立上报——说明第 2 步准备段未生效，不得与记录丢失混算）；`rec` 在但 1..ACK 出现缺失或 crc 错 → 计 `ACK_LOST`；>ACK 的记录允许缺失，仅允许最后一条残缺。
 5. **变体**：
-   - V1 新建文件仅 `fsync(file)`、不 `fsync(dir)`：每轮新建 `s1/n<i>` → 断电后统计已 ACK 却缺失的文件数（预期可能 >0 → 支撑 C5 的 dir fsync）。
+   - V1 新建文件仅 `fsync(file)`、不 `fsync(dir)`：每轮新建 `s1/n<i>` → 断电后按第 4 步区分口径统计：`n<i>` 文件整体缺失计 `DIRENT_LOST`（本变体的测量对象，预期可能 >0 → 支撑 C5 的 dir fsync）；文件在但记录/crc 残缺计 `ACK_LOST`，单列上报不与 `DIRENT_LOST` 混算。
    - V2 原子替换：`tmp → fsync(tmp) → rename → fsync(dir)` 循环发布版本号，ACK 后断电 → 目标文件必须为某个 ≥ACK 的完整版本。
    - V3 对照组：同一写入器**直接在 VM 宿主**对 loop 挂载点运行（不经 gVisor）——把 gVisor gofer 与 loop/ext4 两层的责任分开。
-6. **轮数与判定**：主路径与 V2 各 20 轮，**0 条已 ACK 记录丢失**为通过；V1 只记录不判通过；V3 若也丢，问题在 loop/ext4 层（与本方案无关，单独立项）。
+6. **轮数与判定**：主路径与 V2 各 20 轮，`ACK_LOST=0` 且 `DIRENT_LOST=0` 为通过（主路径目录项已在首个 ACK 前经准备段持久化，`DIRENT_LOST>0` 即准备段失效，同样不可通过）；V1 只记录不判通过；V3 若也丢，问题在 loop/ext4 层（与本方案无关，单独立项）。
 
 ### 3.7 结果表（实测后回填）
 
