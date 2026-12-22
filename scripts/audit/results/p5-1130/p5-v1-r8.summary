@@ -1,0 +1,1 @@
+variant=v1 round=8 window=30s ack=12500 powercut=OK

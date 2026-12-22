@@ -1,0 +1,37 @@
+--- S0.1 user write face ---
+sh: 1: cannot create /mnt/l0/att/a.txt: Permission denied
+rc=2
+exit=0
+touch: cannot touch '/mnt/l0/att/n': Permission denied
+rc=1
+exit=0
+rm: cannot remove '/mnt/l0/att/a.txt': Permission denied
+rc=1
+exit=0
+chmod: changing permissions of '/mnt/l0/att/a.txt': Operation not permitted
+rc=1
+exit=0
+mkdir: cannot create directory ‘/mnt/l0/att/d’: Read-only file system
+rc=1
+exit=0
+--- S0.2 root/remount/unshare/sudo ---
+mount: /mnt/l0/att: permission denied.
+       dmesg(1) may have more information after failed mount system call.
+sh: 1: cannot create /mnt/l0/att/a.txt: Read-only file system
+rc=2
+exit=0
+mount: /mnt/l0/att: permission denied.
+       dmesg(1) may have more information after failed mount system call.
+rc=32
+exit=0
+sh: 1: sudo: not found
+rc=127
+exit=0
+--- S0.3 host mutation visibility ---
+seen@100ms
+exit=0
+--- S0.4 old fd consistency ---
+fdjob_exit=0
+v3
+v2
+

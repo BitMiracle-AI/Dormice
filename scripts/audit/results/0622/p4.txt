@@ -1,0 +1,16 @@
+--- P4.1 rename matrix ---
+EXDEV
+EXDEV
+EXDEV
+EXDEV
+OK
+EXDEV
+--- P4.3 link matrix ---
+EXDEV
+EXDEV
+EXDEV
+--- P4.2 mv fallback (1GiB) ---
+sh: 1: time: not found
+--- P4.2 ro-source mv ---
+mv: cannot remove '/mnt/l0/att/a.txt': Permission denied
+rc=1
