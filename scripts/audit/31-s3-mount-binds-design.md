@@ -224,8 +224,8 @@ docker run -d --name pin31 --runtime=runsc --init \
   -v $D/mounts/l0/att:/mnt/l0/att:ro \
   $IMG sleep infinity
 docker inspect -f '{{json .HostConfig.Binds}}' pin31   # 记录：应恰为上述 5 条
-X="docker exec -u 1000 pin31"; XR="docker exec -u 0 pin31"
-$X mkdir -p /mnt/session/sessions/s1
+X="docker exec -u 1000 pin31"; XR="docker exec -u 0 pin31"; XI="docker exec -i -u 1000 pin31"   # XI=stdin 注入通道（§3.6 P4 探针脚本用）
+$X mkdir -p /mnt/session/sessions/s1/sub   # P4.1 同挂载成功对照组目标目录（s1 与 sub 一并建出，issue #32）
 ```
 
 - **记录**：每项产出 `results/<runsc>/<case>.txt`（命令、退出码、关键输出、判定），汇总到本文 §3.7 结果表（实测后回填，独立 MR）。
@@ -343,7 +343,26 @@ awk -v n0="$N0" 'NR>1 && $0<=p{print "DUP_OR_DISORDER@"NR} {p=$0} END{print "row
 
 ### 3.6 P4 跨挂载点 rename（EXDEV）与 P5 fsync 掉电一致性
 
-**P4 EXDEV**——对每一对 `(src, dst)` 跑 `$X python3 -c "import os,errno; open(SRC,'w').write('x'); \ntry: os.rename(SRC,DST); print('OK')\nexcept OSError as e: print(errno.errorcode[e.errno])"`：
+**P4 EXDEV**——探针脚本经 stdin 注入（`$XI`，H0 已备）执行，杜绝 `python3 -c` 参数内嵌换行/转义的语法错（issue #32）；备料与 rename/link 分离：可写源用 `create` 先备料，只读源（第 6 对）用 `keep` 不写源、直测 rename 的 errno（原稿写入步骤在 try 外先行 EROFS，rename 永远测不到）：
+
+```sh
+# 用法：p4 SRC DST OP PREP —— OP=rename|link；PREP=create（可写源先备料写入）| keep（源已在/只读源，不写源）
+p4() {
+  $XI python3 - "$1" "$2" "$3" "$4" <<'EOF'
+import errno, os, sys
+src, dst, op, prep = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+if prep == "create":
+    try:
+        with open(src, "w") as f: f.write("x")
+    except OSError as e:
+        print("PREP_FAIL", errno.errorcode.get(e.errno, e.errno)); raise SystemExit(1)
+try:
+    (os.link if op == "link" else os.rename)(src, dst); print("OK")
+except OSError as e:
+    print(errno.errorcode.get(e.errno, "ERR" + str(e.errno)))
+EOF
+}
+```
 
 | P4.1 对 | 预期 |
 | --- | --- |
@@ -351,12 +370,13 @@ awk -v n0="$N0" 'NR>1 && $0<=p{print "DUP_OR_DISORDER@"NR} {p=$0} END{print "row
 | `/home/user/.dormice/sessions/s1/x` → `/mnt/session/sessions/s1/y`（同一宿主目录的两个挂载点） | `EXDEV`（→ C2） |
 | `/mnt/session/sessions/s1/x` → `/mnt/session/outputs/x`（同盘两条 bind） | `EXDEV` |
 | `/workspace/x` → `/home/user/x` | `EXDEV` |
-| `/mnt/session/sessions/s1/x` → `/mnt/session/sessions/s1/sub/x`（同挂载） | `OK` |
+| `/mnt/session/sessions/s1/x` → `/mnt/session/sessions/s1/sub/x`（同挂载，`sub` 由 H0 预建） | `OK` |
 | `/mnt/l0/att/a.txt` → `/mnt/session/sessions/s1/a`（ro 源） | `EXDEV` 或 `EROFS`（记录哪个先报） |
 
+- 前 5 对跑 `p4 SRC DST rename create`；第 6 对跑 `p4 /mnt/l0/att/a.txt /mnt/session/sessions/s1/a rename keep`。
 - P4.2：同上各对用 `mv`（coreutils 遇 EXDEV 退化为 copy+unlink）→ 预期全部成功，记录耗时（1 GiB 文件）；ro 源的 `mv` 预期失败于 unlink。
-- P4.3：`os.link` 跨挂载 → 预期 `EXDEV`。
-- **判定**：任一跨挂载对返回 `OK` → 记录（语义与 Linux 不一致，但对设计无害）；同挂载对非 `OK` → FAIL。**设计约束 C1/C2 不依赖本项结果，按 EXDEV 编写。**
+- P4.3：`os.link` 跨挂载 → 对上述各对跑 `p4 SRC DST link create`（ro 源 `keep`）→ 预期 `EXDEV`。
+- **判定**：备料失败（`PREP_FAIL` / 无输出 / 脚本异常）计无效行，修环境后重跑，不与 rename/link 结果混算；任一跨挂载对返回 `OK` → 记录（语义与 Linux 不一致，但对设计无害）——**唯 ro 源对除外：返回 `OK` 即源文件被移出只读挂载，视同 S0.1 级只读边界失效（FAIL，安全）**；同挂载对非 `OK` → FAIL。**设计约束 C1/C2 不依赖本项结果，按 EXDEV 编写。**
 
 **P5 fsync 掉电一致性**——链路：沙箱 `fsync` → sentry → lisafs gofer → 宿主 `fsync(fd)`（loop 盘上的 ext4）→ loop 设备 flush → `vfs_fsync` 回写 sparse 镜像所在的宿主数据盘【推断】。
 
