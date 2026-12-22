@@ -237,6 +237,52 @@ describe('acquireSandbox mounts', () => {
   });
 });
 
+describe('acquire with an invalid declaration on an EXISTING name (review r2 test hardening)', () => {
+  it.each([
+    [
+      'an invalid mount name',
+      { readonly: [{ name: 'Bad_Name', source: { kind: 'private' } }] },
+    ],
+    [
+      'more readonly mounts than MOUNT_READONLY_MAX',
+      {
+        readonly: Array.from({ length: 9 }, (_, i) => ({
+          name: `m${i}`,
+          source: { kind: 'private' },
+        })),
+      },
+    ],
+    ['a non-object declaration', 'sessions'],
+    [
+      'an unknown dataset',
+      {
+        readonly: [
+          { name: 'skills', source: { kind: 'dataset', dataset: 'skills-v1' } },
+        ],
+      },
+    ],
+  ])('%s is a 400 that neither wakes the frozen sandbox nor touches its ledger row', async (_, mounts) => {
+    const ctx = testApp();
+    const { app, db, executor } = ctx;
+    const { sandbox } = (
+      await acquire(app, {
+        name: 'alice',
+        policy: { freezeAfterSeconds: 1 },
+        mounts: ATTACHMENTS,
+      })
+    ).json();
+    await freeze(ctx);
+    const before = findByName(db, 'alice');
+    expect(before?.state).toBe('frozen');
+    const wakes = captureWakes();
+    const res = await acquire(app, { name: 'alice', mounts });
+    expect(res.statusCode).toBe(400);
+    expect(wakes).toEqual([]);
+    expect(executor.stateOf(sandbox.id)).toBe('paused');
+    expect(findByName(db, 'alice')).toEqual(before);
+  });
+});
+
 describe('POST /updateMounts and the cold-wake convergence', () => {
   it('a pure ledger write; the next cold wake swaps the shell, a matching shell keeps the fast path', async () => {
     const ctx = testApp();

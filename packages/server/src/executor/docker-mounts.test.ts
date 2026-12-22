@@ -1060,8 +1060,16 @@ describe('stageMountFiles (host side)', () => {
 
 describe('restart of an exited shell re-proves declared sources (review F1)', () => {
   it('a sessions link planted while running: the old shell is never started — a fresh one is built without it, reported', async () => {
-    const { executor, created, stock, mnt, lines, crash, dataDir } =
-      await harness();
+    const {
+      executor,
+      created,
+      stock,
+      mnt,
+      lines,
+      crash,
+      dataDir,
+      oldShellStarts,
+    } = await harness();
     const mounts: SandboxMounts = { ...ATTACHMENTS, sessions: true };
     await executor.create('sb1', { mounts });
     // The sandbox, running, swaps its sessions directory for a link to a
@@ -1073,6 +1081,9 @@ describe('restart of an exited shell re-proves declared sources (review F1)', ()
     crash();
     lines.length = 0;
     await executor.start('sb1', { mounts });
+    // Spied directly: the old shell's own start was never called — not
+    // even briefly — the fresh shell started through its create answer.
+    expect(oldShellStarts()).toBe(0);
     expect(created).toHaveLength(2);
     const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
     expect(created[1]?.HostConfig?.Binds).toEqual([
@@ -1097,7 +1108,8 @@ describe('restart of an exited shell re-proves declared sources (review F1)', ()
   });
 
   it('a private source swapped for a link between exit and restart is refused the same way', async () => {
-    const { executor, created, stock, crash, dataDir, lines } = await harness();
+    const { executor, created, stock, crash, dataDir, lines, oldShellStarts } =
+      await harness();
     await executor.create('sb1', { mounts: ATTACHMENTS });
     const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
     const elsewhere = path.join(dataDir, 'elsewhere');
@@ -1106,6 +1118,7 @@ describe('restart of an exited shell re-proves declared sources (review F1)', ()
     await symlink(elsewhere, source);
     crash();
     await executor.start('sb1', { mounts: ATTACHMENTS });
+    expect(oldShellStarts()).toBe(0);
     expect(created).toHaveLength(2);
     expect(created[1]?.HostConfig?.Binds).toEqual(stock);
     expect(lines.some((l) => l.msg === 'sandbox.mount_reverify_failed')).toBe(
@@ -1114,7 +1127,7 @@ describe('restart of an exited shell re-proves declared sources (review F1)', ()
   });
 
   it('sources still proven: the surviving shell is started as it is, nothing logged', async () => {
-    const { executor, created, crash, lines } = await harness();
+    const { executor, created, crash, lines, oldShellStarts } = await harness();
     await executor.create('sb1', {
       mounts: { ...ATTACHMENTS, sessions: true },
     });
@@ -1122,6 +1135,7 @@ describe('restart of an exited shell re-proves declared sources (review F1)', ()
     await executor.start('sb1', {
       mounts: { ...ATTACHMENTS, sessions: true },
     });
+    expect(oldShellStarts()).toBe(1);
     expect(created).toHaveLength(1);
     expect(lines.some((l) => l.msg === 'sandbox.mount_reverify_failed')).toBe(
       false,
