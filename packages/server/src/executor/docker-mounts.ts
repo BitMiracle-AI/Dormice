@@ -16,6 +16,7 @@ import {
   MOUNT_PATH_MAX_BYTES,
   MOUNT_PATH_SEGMENT_MAX_BYTES,
   MOUNT_PRIVATE_MAX_ENTRIES,
+  MOUNT_STAGE_TEMP_NAME,
   type SandboxMounts,
   SESSIONS_MOUNT_TARGET,
 } from '@dormice/shared';
@@ -855,8 +856,17 @@ export interface TreeUsage {
   entries: number;
 }
 
-/** Usage under dir (lstat: symlinks are never followed); zero when absent. */
-async function treeUsage(dir: string): Promise<TreeUsage> {
+/**
+ * Usage under dir (lstat: symlinks are never followed); zero when absent.
+ * Given `sweep` (staging's own scan, review F5 part 2, r5), a regular file
+ * spelled MOUNT_STAGE_TEMP_NAME — a temp an earlier failed staging could
+ * not remove, never a published file (the spelling is reserved) — is
+ * handed to it first, and not counted once it answers removed.
+ */
+async function treeUsage(
+  dir: string,
+  sweep?: (temp: string) => Promise<boolean>,
+): Promise<TreeUsage> {
   let names: string[];
   try {
     names = await readdir(dir);
@@ -871,10 +881,18 @@ async function treeUsage(dir: string): Promise<TreeUsage> {
     const p = path.join(dir, name);
     const st = await lstat(p);
     if (st.isDirectory()) {
-      const sub = await treeUsage(p);
+      const sub = await treeUsage(p, sweep);
       total.bytes += sub.bytes;
       total.entries += sub.entries;
     } else if (st.isFile()) {
+      if (
+        sweep !== undefined &&
+        MOUNT_STAGE_TEMP_NAME.test(name) &&
+        (await sweep(p))
+      ) {
+        total.entries--;
+        continue;
+      }
       total.bytes += st.size;
     }
   }
@@ -884,7 +902,8 @@ async function treeUsage(dir: string): Promise<TreeUsage> {
 /**
  * A relative mount path as segments, by exactly mountFilePathSchema's rule
  * (review F5): no '', '.' or '..' segment, no absolute, no NUL, no segment
- * past NAME_MAX. Everything else — `..notes`, `...`, a leading dot — is an
+ * past NAME_MAX, none spelled like a staging temp (MOUNT_STAGE_TEMP_NAME,
+ * reserved — r5). Everything else — `..notes`, `...`, a leading dot — is an
  * ordinary name, joined under a proven-real mount directory, so it cannot
  * leave it. Refused again here (the daemon runs as root) and as a
  * MountStageError, so a route answers 400, never 500.
@@ -900,7 +919,8 @@ function segmentsOf(rel: string): string[] {
         s === '' ||
         s === '.' ||
         s === '..' ||
-        Buffer.byteLength(s) > MOUNT_PATH_SEGMENT_MAX_BYTES,
+        Buffer.byteLength(s) > MOUNT_PATH_SEGMENT_MAX_BYTES ||
+        MOUNT_STAGE_TEMP_NAME.test(s),
     )
   ) {
     throw new MountStageError(`invalid mount path: ${rel}`, 'invalid');
@@ -908,7 +928,11 @@ function segmentsOf(rel: string): string[] {
   return segs;
 }
 
-/** The temp's basename: fixed length whatever the target's (review F5 — a 255-byte name plus a prefix would be ENAMETOOLONG). */
+/**
+ * The temp's basename: fixed length whatever the target's (review F5 — a
+ * 255-byte name plus a prefix would be ENAMETOOLONG), spelled
+ * MOUNT_STAGE_TEMP_NAME — reserved, so a leftover one is known garbage (r5).
+ */
 const STAGE_TEMP_BYTES = Buffer.byteLength('.stage-0123456789abcdef.tmp');
 
 /**
@@ -918,6 +942,10 @@ const STAGE_TEMP_BYTES = Buffer.byteLength('.stage-0123456789abcdef.tmp');
 function stageTempName(): string {
   return `.stage-${randomBytes(8).toString('hex')}.tmp`;
 }
+
+/** An error's message, for a log field or a refusal. */
+const reasonOf = (err: unknown): string =>
+  err instanceof Error ? err.message : String(err);
 
 /**
  * Review F5: the longest host path staging `target` spells — the target
@@ -959,8 +987,6 @@ async function takeBack(
   where: { sandboxId: string; mount: string },
 ): Promise<string[]> {
   const left: Array<{ path: string; reason: string }> = [];
-  const reasonOf = (err: unknown) =>
-    err instanceof Error ? err.message : String(err);
   await Promise.all(
     [...temps].map((tmp) =>
       rm(tmp, { force: true }).catch((err) => {
@@ -997,8 +1023,11 @@ async function takeBack(
  * renames, so the bytes held before plus every incoming byte must fit,
  * and so must the entries held before plus every temp, every new
  * directory of the batch and the source's own missing `<id>`/`l0`/`<name>`
- * levels (the source root `<id>` counts as an entry, r4). A refusal
- * leaves the tree exactly as it was. Then two phases:
+ * levels (the source root `<id>` counts as an entry, r4). Temps an
+ * earlier failed staging of the sandbox could not remove are removed just
+ * before that check rather than counted (r5: the spelling is reserved, so
+ * they are never published files) — the one thing a refusal takes away;
+ * otherwise it leaves the tree exactly as it was. Then two phases:
  * every file written to a short same-directory temp ('wx', fsynced) — any
  * failure removes the temps and every directory this call made, the
  * source's own levels included, and publishes nothing — then every temp
@@ -1013,7 +1042,8 @@ async function takeBack(
  * are ever created; a path that
  * runs through anything that is not a real directory, or ends on anything
  * that is not a regular file, is a conflict. Callers serialize per
- * sandbox (the routes' keyed lock).
+ * sandbox (the routes' keyed lock) — the temp sweep relies on it: no
+ * other staging of the sandbox has a temp in flight.
  */
 export async function stagePrivateFiles(opts: {
   dataDir: string;
@@ -1118,9 +1148,35 @@ export async function stagePrivateFiles(opts: {
     }
     for (const [rel, b] of batch) if (!same.has(rel)) incoming += b.length;
     const temps = batch.size - same.size;
+    // Review F5 part 2 (r5): a temp an earlier staging of this sandbox
+    // could not remove (its cleanup refused by the host) is garbage, never
+    // a published file — removed here, before the quota is checked, so the
+    // batch retried needs no more room than its first try did. One the
+    // host still refuses stays counted as held, logged.
+    const swept: string[] = [];
+    const stuck: Array<{ path: string; reason: string }> = [];
     // The source root itself is an entry too (r4) — held when it exists,
     // one of sourceAdds when it does not.
-    const below = await treeUsage(root);
+    const below = await treeUsage(root, async (tmp) => {
+      try {
+        await rm(tmp, { force: true });
+        swept.push(tmp);
+        return true;
+      } catch (err) {
+        stuck.push({ path: tmp, reason: reasonOf(err) });
+        return false;
+      }
+    });
+    if (swept.length > 0) {
+      opts.log('sandbox.mount_temps_swept', { sandboxId, mount, swept });
+    }
+    if (stuck.length > 0) {
+      opts.log('sandbox.mount_cleanup_failed', {
+        sandboxId,
+        mount,
+        left: stuck,
+      });
+    }
     before = {
       bytes: below.bytes,
       entries: below.entries + (sourceAdds < 3 ? 1 : 0),
@@ -1241,7 +1297,7 @@ export async function stagePrivateFiles(opts: {
     const cleanup =
       left.length === 0
         ? 'every unpublished temp is removed'
-        : `${left.length} leftover temp(s) or directories could not be removed (logged sandbox.mount_cleanup_failed; they count against the quota until the source is reclaimed)`;
+        : `${left.length} leftover temp(s) or directories could not be removed (logged sandbox.mount_cleanup_failed; the next staging into this sandbox removes leftover temps before its quota check)`;
     const durable =
       syncFailed === null
         ? ''

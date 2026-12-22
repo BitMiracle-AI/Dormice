@@ -813,6 +813,35 @@ describe('POST /stageMountFiles', () => {
     }
   });
 
+  it('review F5 part 2 (r5): a segment spelled like a staging temp is reserved — a 400, nothing staged; a near miss is an ordinary name', async () => {
+    const { app, executor } = testApp();
+    const { sandbox } = (
+      await acquire(app, { name: 'alice', mounts: ATTACHMENTS })
+    ).json();
+    for (const p of [
+      '.stage-0123456789abcdef.tmp',
+      'd/.stage-fedcba9876543210.tmp/x',
+    ]) {
+      const res = await rpc(app, '/stageMountFiles', {
+        name: 'alice',
+        mount: 'attachments',
+        files: [{ path: p, contentBase64: b64('x') }],
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().message).toMatch(/staging temp/);
+    }
+    const near = ['.stage-0123456789ABCDEF.tmp', '.stage-0123.tmp'];
+    const ok = await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files: near.map((p) => ({ path: p, contentBase64: b64('x') })),
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(
+      executor.mountFileOf(sandbox.id, 'attachments', near[0] as string),
+    ).toBeDefined();
+  });
+
   it('review F6: an overwrite is a 413 when old and new together pass the quota; MOUNT_STAGE_MAX_FILES files are accepted', async () => {
     const executor = new FakeExecutor();
     const { app } = testApp(executor);

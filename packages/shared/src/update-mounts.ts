@@ -4,6 +4,7 @@ import {
   MOUNT_PATH_MAX_BYTES,
   MOUNT_PATH_SEGMENT_MAX_BYTES,
   MOUNT_STAGE_MAX_FILES,
+  MOUNT_STAGE_TEMP_NAME,
   mountNameSchema,
   sandboxMountsSchema,
 } from './mounts';
@@ -43,8 +44,10 @@ export type UpdateMountsResponse = z.infer<typeof updateMountsResponseSchema>;
  * (UTF-8 bytes, not JS length) — it can only name something under the
  * mount's own directory, and the daemon applies exactly this rule again
  * (review F5), plus the full host path's own bound. Only `.` and `..`
- * themselves are special: a name that merely starts with a dot (`..notes`,
- * `...`, `.env`) is an ordinary name on both sides.
+ * themselves are special, and the daemon's own temp spelling
+ * MOUNT_STAGE_TEMP_NAME (`.stage-<16 hex>.tmp`, reserved — r5): any other
+ * name that merely starts with a dot (`..notes`, `...`, `.env`) is an
+ * ordinary name on both sides.
  */
 export const mountFilePathSchema = z
   .string()
@@ -73,6 +76,13 @@ export const mountFilePathSchema = z
         ),
     {
       message: `mount file path segments must be at most ${MOUNT_PATH_SEGMENT_MAX_BYTES} bytes`,
+    },
+  )
+  .refine(
+    (p) => p.split('/').every((seg) => !MOUNT_STAGE_TEMP_NAME.test(seg)),
+    {
+      message:
+        'mount file path segments must not be spelled like a staging temp (.stage-<16 hex>.tmp — reserved)',
     },
   );
 

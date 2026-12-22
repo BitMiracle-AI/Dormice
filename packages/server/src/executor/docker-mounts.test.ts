@@ -1560,6 +1560,106 @@ describe('stageMountFiles (host side)', () => {
     ).toMatchObject({ leftover: 2 });
   });
 
+  it.each([
+    ['the batch whole', ['a', 'b']],
+    ['the unpublished ones only', ['b']],
+  ] as const)('review F5 part 2 (r5): a cleanup that failed once never strands the retry — at both peak limits (bytes and entries), %s converges; the leftover temp is removed before the quota check', async (_, retried) => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    const fs = await actualFs();
+    const lines: Array<{ msg: string; fields?: object }> = [];
+    const content: Record<string, Buffer> = {
+      a: Buffer.from('a'),
+      b: Buffer.from('b'),
+    };
+    // Held: the root, l0, attachments = 3 entries, 0 bytes. The first
+    // try's peak: 2 bytes, 3 + 2 temps = 5 entries — exactly the limits.
+    const stage = (paths: readonly string[]) =>
+      stagePrivateFiles({
+        dataDir,
+        sandboxId: 'sb1',
+        mount: 'attachments',
+        files: paths.map((p) => ({ path: p, content: content[p] as Buffer })),
+        quotaBytes: 2,
+        maxEntries: 5,
+        log: (msg, fields) => lines.push({ msg, fields }),
+      });
+    vi.mocked(rename)
+      .mockImplementationOnce(fs.rename)
+      .mockImplementationOnce(async () => {
+        throw errno('EIO');
+      });
+    vi.mocked(rm).mockImplementationOnce(async () => {
+      throw errno('EBUSY');
+    });
+    await expect(stage(['a', 'b'])).rejects.toMatchObject({
+      published: ['a'],
+      unpublished: ['b'],
+      message: expect.stringMatching(
+        /1 leftover.*the next staging into this sandbox removes leftover temps before its quota check/,
+      ),
+    });
+    // What the failure left: `a` published, b's temp still there — held
+    // now 2 bytes and 5 entries. Counted, b's retry would need 3 and 6.
+    const left = (await treeOf(source)).filter((p) => p !== 'a');
+    expect(left).toEqual([
+      expect.stringMatching(/^\.stage-[0-9a-f]{16}\.tmp$/),
+    ]);
+    expect(await stage(retried)).toEqual({ stagedBytes: 2 });
+    expect(await treeOf(source)).toEqual(['a', 'b']);
+    expect(await readFile(path.join(source, 'b'), 'utf8')).toBe('b');
+    expect(
+      lines.find((l) => l.msg === 'sandbox.mount_temps_swept')?.fields,
+    ).toEqual({
+      sandboxId: 'sb1',
+      mount: 'attachments',
+      swept: [path.join(source, left[0] as string)],
+    });
+  });
+
+  it('review F5 part 2 (r5): a leftover temp the host still refuses to remove stays counted — a 413, logged; the retry after the host recovers converges', async () => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    const lines: Array<{ msg: string; fields?: object }> = [];
+    const stale = path.join(source, '.stage-0123456789abcdef.tmp');
+    await writeFile(stale, 'x');
+    const stage = () =>
+      stagePrivateFiles({
+        dataDir,
+        sandboxId: 'sb1',
+        mount: 'attachments',
+        files: [{ path: 'a', content: Buffer.from('a') }],
+        quotaBytes: 1,
+        log: (msg, fields) => lines.push({ msg, fields }),
+      });
+    vi.mocked(rm).mockImplementationOnce(async () => {
+      throw errno('EBUSY');
+    });
+    await expect(stage()).rejects.toMatchObject({ reason: 'quota' });
+    expect(
+      lines.find((l) => l.msg === 'sandbox.mount_cleanup_failed')?.fields,
+    ).toMatchObject({
+      left: [{ path: stale, reason: expect.stringMatching(/EBUSY/) }],
+    });
+    expect(await stage()).toEqual({ stagedBytes: 1 });
+    expect(await treeOf(source)).toEqual(['a']);
+  });
+
+  it('review F5 part 2 (r5): the daemon refuses a segment spelled like its own temp, as the schema does — nothing made', async () => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const mounts = path.join(dataDir, 'mounts');
+    const before = await treeOf(mounts);
+    const refused = executor.stageMountFiles('sb1', 'attachments', [
+      { path: 'x/.stage-0123456789abcdef.tmp', content: Buffer.from('x') },
+    ]);
+    await expect(refused).rejects.toThrow(MountStageError);
+    await expect(refused).rejects.toMatchObject({ reason: 'invalid' });
+    expect(await treeOf(mounts)).toEqual(before);
+  });
+
   it("review F6 (r3): a new mount's own source directories are counted before any is made — a refusal leaves the tree exactly as it was", async () => {
     const { executor, dataDir } = await harness();
     await executor.create('sb1', { mounts: ATTACHMENTS });

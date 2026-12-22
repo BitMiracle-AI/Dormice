@@ -96,6 +96,16 @@ export const MOUNT_PATH_SEGMENT_MAX_BYTES = 255;
  */
 export const MOUNT_PATH_MAX_BYTES = 4095;
 
+/**
+ * The spelling of the daemon's staging temps, `.stage-<16 hex>.tmp`
+ * (review F5 part 2, r5). Reserved: no segment of a staged file's path may
+ * take it — a 400 on both sides — so a file so named under a private
+ * source is never a published file, only a temp a failed staging could not
+ * remove, and the next staging into the sandbox removes it before its
+ * quota check instead of counting it as held.
+ */
+export const MOUNT_STAGE_TEMP_NAME = /^\.stage-[0-9a-f]{16}\.tmp$/;
+
 export const mountSourceSchema = z.discriminatedUnion('kind', [
   /** A per-sandbox directory the daemon fills host-side (stageMountFiles). */
   z.object({ kind: z.literal('private') }),
