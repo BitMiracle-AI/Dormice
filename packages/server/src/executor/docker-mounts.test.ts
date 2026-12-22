@@ -270,6 +270,36 @@ describe('declared binds at birth', () => {
     expect(created).toHaveLength(0);
   });
 
+  it('strip pin: extra fields on a declaration (a mode, a host path) change neither the Binds nor the label', async () => {
+    const clean: SandboxMounts = { sessions: true, ...ATTACHMENTS };
+    const a = await harness();
+    await a.executor.create('sb1', { mounts: clean });
+    const b = await harness();
+    const dirty = {
+      readonly: [
+        {
+          name: 'attachments',
+          mode: 'rw',
+          hostPath: '/etc',
+          source: { kind: 'private', path: '/etc', mode: 'rw' },
+        },
+      ],
+      sessions: true,
+      source: '/',
+    } as unknown as SandboxMounts;
+    await b.executor.create('sb1', { mounts: dirty });
+    const relative = (binds: string[] | undefined, dataDir: string) =>
+      (binds ?? []).map((bind) => bind.split(dataDir).join('<dataDir>'));
+    expect(relative(b.created[0]?.HostConfig?.Binds, b.dataDir)).toEqual(
+      relative(a.created[0]?.HostConfig?.Binds, a.dataDir),
+    );
+    expect(b.created[0]?.HostConfig?.Binds?.join(' ')).not.toMatch(/\/etc|:rw/);
+    expect(b.created[0]?.Labels).toEqual({
+      [SANDBOX_LABEL]: 'sb1',
+      [MOUNTS_LABEL]: serializeMounts(clean),
+    });
+  });
+
   it('mountsOf is null with no container object', async () => {
     const { executor } = await harness();
     expect(await executor.mountsOf('sb1')).toBeNull();

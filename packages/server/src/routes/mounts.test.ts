@@ -723,3 +723,144 @@ describe('POST /stageMountFiles', () => {
     ).toBeUndefined();
   });
 });
+
+describe('declaration shapes, pinned (review test reinforcement)', () => {
+  const longest = 'a'.repeat(32);
+  const ILLEGAL: Array<[string, unknown]> = [
+    [
+      'a 33-character name',
+      { readonly: [{ name: 'a'.repeat(33), source: { kind: 'private' } }] },
+    ],
+    [
+      'a name starting with a dash',
+      { readonly: [{ name: '-a', source: { kind: 'private' } }] },
+    ],
+    [
+      'a dataset name starting with a dot',
+      { readonly: [{ name: 'a', source: { kind: 'dataset', dataset: '.x' } }] },
+    ],
+    [
+      'a dataset name with a slash',
+      {
+        readonly: [{ name: 'a', source: { kind: 'dataset', dataset: 'a/b' } }],
+      },
+    ],
+    [
+      'a 65-character dataset name',
+      {
+        readonly: [
+          { name: 'a', source: { kind: 'dataset', dataset: 'd'.repeat(65) } },
+        ],
+      },
+    ],
+    [
+      'a dataset source without its name',
+      { readonly: [{ name: 'a', source: { kind: 'dataset' } }] },
+    ],
+    ['a string declaration', 'private'],
+    ['an array declaration', [{ name: 'a', source: { kind: 'private' } }]],
+    ['a number declaration', 5],
+    ['a non-array readonly', { readonly: { name: 'a' } }],
+    ['a readonly entry that is a string', { readonly: ['a'] }],
+    [
+      'a source given as a string',
+      { readonly: [{ name: 'a', source: 'private' }] },
+    ],
+    ['a null source', { readonly: [{ name: 'a', source: null }] }],
+    ['a source without a kind', { readonly: [{ name: 'a', source: {} }] }],
+    ['an entry without a source', { readonly: [{ name: 'a' }] }],
+    [
+      'an entry without a name',
+      { readonly: [{ source: { kind: 'private' } }] },
+    ],
+  ];
+
+  it.each(
+    ILLEGAL,
+  )('acquire with %s is a 400 that creates nothing', async (_, mounts) => {
+    const { app, db } = testApp();
+    const res = await acquire(app, { name: 'alice', mounts });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().message).not.toMatch(/unknown dataset/);
+    expect(findByName(db, 'alice')).toBeUndefined();
+  });
+
+  it.each(
+    ILLEGAL,
+  )('updateMounts with %s on an existing name is a 400 that leaves the ledger as it was', async (_, mounts) => {
+    const { app, db } = testApp();
+    await acquire(app, { name: 'alice', mounts: ATTACHMENTS });
+    const before = findByName(db, 'alice');
+    const res = await rpc(app, '/updateMounts', { name: 'alice', mounts });
+    expect(res.statusCode).toBe(400);
+    expect(findByName(db, 'alice')).toEqual(before);
+  });
+
+  it('an unknown dataset on an existing name is a 400 that leaves the ledger as it was', async () => {
+    const { app, db } = testApp();
+    await acquire(app, { name: 'alice', mounts: ATTACHMENTS });
+    const before = findByName(db, 'alice');
+    const res = await rpc(app, '/updateMounts', {
+      name: 'alice',
+      mounts: {
+        readonly: [
+          { name: 'skills', source: { kind: 'dataset', dataset: 'skills-v1' } },
+        ],
+      },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().message).toMatch(/unknown dataset 'skills-v1'/);
+    expect(findByName(db, 'alice')).toEqual(before);
+  });
+
+  it('a 32-character name is the longest accepted — born, mounted and stageable', async () => {
+    const { app, executor } = testApp();
+    const res = await acquire(app, {
+      name: 'alice',
+      mounts: { readonly: [{ name: longest, source: { kind: 'private' } }] },
+    });
+    expect(res.statusCode).toBe(200);
+    const { sandbox } = res.json();
+    expect(sandbox.mounts.readonly[0]).toMatchObject({
+      name: longest,
+      target: `/mnt/l0/${longest}`,
+      state: 'mounted',
+    });
+    const staged = await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: longest,
+      files: [{ path: 'a', contentBase64: b64('x') }],
+    });
+    expect(staged.statusCode).toBe(200);
+    expect(executor.mountFileOf(sandbox.id, longest, 'a')?.toString()).toBe(
+      'x',
+    );
+  });
+
+  it('strip semantics: unknown keys (a mode, a host path) are dropped — the ledger and the shell get the clean declaration', async () => {
+    const { app, db, executor } = testApp();
+    const res = await acquire(app, {
+      name: 'alice',
+      mounts: {
+        readonly: [
+          {
+            name: 'attachments',
+            mode: 'rw',
+            hostPath: '/etc',
+            source: { kind: 'private', path: '/etc', mode: 'rw' },
+          },
+        ],
+        sessions: true,
+        source: '/',
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    const clean = { ...ATTACHMENTS, sessions: true };
+    expect(JSON.parse(findByName(db, 'alice')?.mounts ?? 'null')).toEqual(
+      clean,
+    );
+    expect((await executor.mountsOf(res.json().sandbox.id))?.declared).toEqual(
+      clean,
+    );
+  });
+});
