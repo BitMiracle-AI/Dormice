@@ -317,10 +317,10 @@ $X python3 -c "import os,time;fd=os.open('/mnt/session/sessions/s1/log',os.O_WRO
 | 步骤 | 命令 | 预期 | 判定 |
 | --- | --- | --- | --- |
 | P2.1 单写者追加 + 宿主可见增长 | 上方写者块；宿主每 100ms `stat -c %s` 采样 | 宿主观测的 size 单调不减，最终 = 20000×9 字节，内容 `%08d` 连续 | 非单调 / 终值不符 → FAIL |
-| P2.2 宿主 `tail -F` 跟随 | 下方跟读者驱动块（与写者并行） | `BYTES_OK` + `SEQ_OK` + 无 `DUP_OR_DISORDER`（规范跑 N0=0，跟读=全量） | 丢行 / 重复 / 乱序 → 记录（影响 2b 流式读设计）；写者退出后 10 s 未追平 → 如实标注「收尾超时」，不得静默计过 |
+| P2.2 宿主 `tail -F` 跟随 | 下方跟读者驱动块（与写者并行） | `CAUGHT_UP` + `BYTES_OK` + `SEQ_OK` + 无 `DUP_OR_DISORDER`（规范跑 N0=0，跟读=全量） | 丢行 / 重复 / 乱序 → 记录（影响 2b 流式读设计）；`TIMEOUT`（写者退出后 10 s 未追平）→ 该轮计**无效重跑**，不得静默计过或当正常轮记录 |
 | P2.3 未 fsync 的追加可见性 | 上方写者块去掉 `os.fsync` | 宿主仍能在 ≤1s 内看到增长（页缓存经 gofer 写穿）【推断】 | 不可见 → 记录：宿主侧读需以 fsync 为前提（C5 扩展） |
 
-P2.2 跟读者驱动（宿主）——起读位 = 预读行号基线 N0（基线前的行不参与比对，启动时序不再漏账）；收尾 = 写者退出后轮询追平 log 或 10 s 超时：
+P2.2 跟读者驱动（宿主）——起读位 = 预读行号基线 N0（基线前的行不参与比对，启动时序不再漏账）；收尾 = 写者退出后轮询追平**基线后目标字节数**（与跟读区间同一基线语义，`CAUGHT_UP`/`TIMEOUT` 显式输出）或 10 s 超时：
 
 ```sh
 L=$D/mnt/s/.dormice/sessions/s1/log; O=/tmp/p2.2.tail.out
@@ -328,7 +328,10 @@ $X rm -f /mnt/session/sessions/s1/log; : > "$O"
 N0=0; [ -f "$L" ] && N0=$(wc -l < "$L"); [ "$N0" = 0 ] || echo "N0=$N0（非 0：仅比对第 $((N0+1)) 行起）"
 tail -n +$((N0+1)) -F "$L" > "$O" 2>/dev/null & TAIL=$!
 $X python3 -c "import os,time;fd=os.open('/mnt/session/sessions/s1/log',os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o644);[(os.write(fd,b'%08d\n'%i),os.fsync(fd),time.sleep(0.001)) for i in range(20000)]"
-for i in $(seq 100); do [ "$(stat -c %s "$O" 2>/dev/null)" = "$(stat -c %s "$L")" ] && break; sleep 0.1; done   # 收尾：追平或 10 s 超时
+T=$(( $(tail -n +$((N0+1)) "$L" | wc -c) ))   # 基线后目标字节数（写者已退出，L 为终态；与跟读区间同一基线语义）
+CAUGHT=no
+for i in $(seq 100); do [ "$(stat -c %s "$O" 2>/dev/null)" = "$T" ] && CAUGHT=yes && break; sleep 0.1; done   # 收尾：追平或 10 s 超时
+[ "$CAUGHT" = yes ] && echo CAUGHT_UP || echo TIMEOUT   # 追平状态显式化：TIMEOUT 该轮计无效重跑，不得静默计过
 kill "$TAIL" 2>/dev/null; wait "$TAIL" 2>/dev/null
 tail -n +$((N0+1)) "$L" | cmp - "$O" && echo BYTES_OK || echo BYTES_DIFF     # 基线后区间逐字节
 awk -v n0="$N0" 'NR>1 && $0<=p{print "DUP_OR_DISORDER@"NR} {p=$0} END{print "rows="NR" expect="20000-n0}' "$O"
