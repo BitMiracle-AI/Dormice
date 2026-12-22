@@ -381,14 +381,14 @@ EOF
 **P5 fsync 掉电一致性**——链路：沙箱 `fsync` → sentry → lisafs gofer → 宿主 `fsync(fd)`（loop 盘上的 ext4）→ loop 设备 flush → `vfs_fsync` 回写 sparse 镜像所在的宿主数据盘【推断】。
 
 1. **环境**：VM 磁盘 `cache=none`（或 `directsync`），否则宿主页缓存会掩盖掉电；VM 内按 H0 起 pin31。控制端 = VM 外的一台机器（ssh 进 VM）。
-2. **写入器**（沙箱内，经 `ssh vm docker exec -u 1000 pin31 python3 /w.py` 运行，stdout 回到控制端）：循环 i=1..∞：写 4 KiB 记录 `[i | 随机负载 | crc32]` 到 `/mnt/session/sessions/s1/rec`（O_APPEND）→ `os.fsync(fd)` → `print(i, flush=True)`。控制端把收到的最后一个 i 记为 `ACK`。
+2. **写入器**（沙箱内，经 `ssh vm docker exec -u 1000 pin31 python3 /w.py` 运行，stdout 回到控制端）：**准备段（必须在首个 ACK 之前完成）**：`os.open(rec, O_WRONLY|O_CREAT|O_APPEND)` 建 `rec` → `os.fsync(fd)`（文件本体持久化）→ `os.fsync(目录 fd)`（目录项持久化——缺此步掉电后可能整个 `rec` 丢失，后续判定无从谈起）→ `print("PREP_OK", flush=True)`。随后循环 i=1..∞：写 4 KiB 记录 `[i | 随机负载 | crc32]` 到 `/mnt/session/sessions/s1/rec`（O_APPEND）→ `os.fsync(fd)` → `print(i, flush=True)`。控制端收到 `PREP_OK` 才起算断电随机窗，并把其后收到的最后一个 i 记为 `ACK`。
 3. **断电**：随机 5–30s 后控制端执行 `virsh destroy <vm>`（硬断电，不是 shutdown）。
-4. **验证**：`virsh start`，VM 内 `fsck.ext4 -n` 后 `mount -o loop` 镜像（只读），逐条解析 `rec`：记录 1..ACK 全部存在且 crc 正确；>ACK 的记录允许缺失，仅允许最后一条残缺。
+4. **验证**：`virsh start`，VM 内 `fsck.ext4 -n` 后恢复镜像。**核验挂载**（issue #32 修订）：掉电镜像的 ext4 日志需重放，纯 `mount -o loop,ro` 对脏日志镜像通常拒载（日志重放需写访问）——先 `cp` 留一份不再触碰的证据副本，对**工作副本** `mount -o loop`（rw，让内核重放日志——等价真实节点重启路径），核验段 `mount -o remount,ro` 只读检查；证据副本仅在需取证对照时以 `mount -o loop,ro,noload` 取未重放视图。逐条解析 `rec`，**区分口径**：`rec` 文件整体缺失 → 计 `DIRENT_LOST`（目录项丢失，独立上报——说明第 2 步准备段未生效，不得与记录丢失混算）；`rec` 在但 1..ACK 出现缺失或 crc 错 → 计 `ACK_LOST`；>ACK 的记录允许缺失，仅允许最后一条残缺。
 5. **变体**：
-   - V1 新建文件仅 `fsync(file)`、不 `fsync(dir)`：每轮新建 `s1/n<i>` → 断电后统计已 ACK 却缺失的文件数（预期可能 >0 → 支撑 C5 的 dir fsync）。
+   - V1 新建文件仅 `fsync(file)`、不 `fsync(dir)`：每轮新建 `s1/n<i>` → 断电后按第 4 步区分口径统计：`n<i>` 文件整体缺失计 `DIRENT_LOST`（本变体的测量对象，预期可能 >0 → 支撑 C5 的 dir fsync）；文件在但记录/crc 残缺计 `ACK_LOST`，单列上报不与 `DIRENT_LOST` 混算。
    - V2 原子替换：`tmp → fsync(tmp) → rename → fsync(dir)` 循环发布版本号，ACK 后断电 → 目标文件必须为某个 ≥ACK 的完整版本。
    - V3 对照组：同一写入器**直接在 VM 宿主**对 loop 挂载点运行（不经 gVisor）——把 gVisor gofer 与 loop/ext4 两层的责任分开。
-6. **轮数与判定**：主路径与 V2 各 20 轮，**0 条已 ACK 记录丢失**为通过；V1 只记录不判通过；V3 若也丢，问题在 loop/ext4 层（与本方案无关，单独立项）。
+6. **轮数与判定**：主路径与 V2 各 20 轮，`ACK_LOST=0` 且 `DIRENT_LOST=0` 为通过（主路径目录项已在首个 ACK 前经准备段持久化，`DIRENT_LOST>0` 即准备段失效，同样不可通过）；V1 只记录不判通过；V3 若也丢，问题在 loop/ext4 层（与本方案无关，单独立项）。
 
 ### 3.7 结果表（实测后回填）
 
