@@ -1,5 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  realpath,
+  rename,
+  rm,
+} from 'node:fs/promises';
 import path from 'node:path';
 import {
   L0_MOUNT_ROOT,
@@ -50,6 +58,121 @@ export function privateMountDir(
 /** The persist directory's sessions sub-directory, under the disk's HOME root. */
 const SESSIONS_SUBDIR = path.join('.dormice', 'sessions');
 
+/**
+ * A declared mount's source whose real directory chain cannot be proven to
+ * stay where the daemon derived it: some component under the trusted
+ * anchor is a symlink or not a directory, or the whole resolves elsewhere.
+ * Never followed, never written through — the bind is skipped (and
+ * reported), staging and teardown refuse.
+ */
+export class UnsafeMountSourceError extends Error {}
+
+/** lstat, or null when the path does not exist. */
+async function lstatOrNull(p: string) {
+  try {
+    return await lstat(p);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+/**
+ * Proves `anchor/segs[0]/…/segs[n-1]` is a chain of real directories that
+ * resolves exactly where its spelling says (Dormice#33 review F2). The
+ * anchor is the one trusted root — the daemon's configured dataDir —
+ * and is resolved once; every component below it is lstat'ed, never
+ * followed, so a symlink or a non-directory anywhere in the chain throws
+ * UnsafeMountSourceError, and a final realpath comparison catches anything
+ * the walk could not (a component swapped between lstat and resolve).
+ *
+ * Without `create` the walk stops at the first missing component and
+ * answers 'absent' (the read-only probes: nothing is made). With it,
+ * components from index `create.from` on are made by `create.make` — one
+ * level at a time, so a missing parent is never conjured through a link —
+ * and re-lstat'ed; components before `from` must already exist.
+ */
+export async function realDirChain(
+  anchor: string,
+  segs: readonly string[],
+  create?: { from: number; make: (dir: string) => Promise<void> },
+): Promise<'ok' | 'absent'> {
+  let cur = anchor;
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i] as string;
+    if (
+      seg === '' ||
+      seg === '.' ||
+      seg === '..' ||
+      seg.includes('/') ||
+      seg.includes('\0')
+    ) {
+      throw new UnsafeMountSourceError(
+        `refusing mount source segment ${JSON.stringify(seg)} under ${anchor}`,
+      );
+    }
+    cur = path.join(cur, seg);
+    let st = await lstatOrNull(cur);
+    if (st === null) {
+      if (create === undefined || i < create.from) return 'absent';
+      try {
+        await create.make(cur);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      }
+      st = await lstat(cur);
+    }
+    if (!st.isDirectory()) {
+      throw new UnsafeMountSourceError(
+        `${cur} is not a real directory (${st.isSymbolicLink() ? 'a symlink' : 'not a directory'})`,
+      );
+    }
+  }
+  const want = path.join(await realpath(anchor), ...segs);
+  const got = await realpath(cur);
+  if (got !== want) {
+    throw new UnsafeMountSourceError(`${cur} resolves to ${got}, not ${want}`);
+  }
+  return 'ok';
+}
+
+/** The private sources' segments under dataDir: mounts/<id>[/l0[/<name>]]. */
+function privateSegs(sandboxId: string, name?: string): string[] {
+  return ['mounts', sandboxId, ...(name === undefined ? [] : ['l0', name])];
+}
+
+/** mkdir one level, root-owned 0755: the sandbox reads, only the daemon writes. */
+const makePrivateDir = async (dir: string) => {
+  await mkdir(dir, { mode: 0o755 });
+};
+
+/**
+ * Makes (when absent) and proves one private source,
+ * dataDir/mounts/<id>/l0/<name> — the one door every bind and every
+ * staging goes through, so neither ever writes or binds through a planted
+ * link in the host-level chain (F2). Answers the directory.
+ */
+export async function ensurePrivateSource(
+  dataDir: string,
+  sandboxId: string,
+  name: string,
+): Promise<string> {
+  await realDirChain(dataDir, privateSegs(sandboxId, name), {
+    from: 0,
+    make: makePrivateDir,
+  });
+  return privateMountDir(dataDir, sandboxId, name);
+}
+
+/** A HOME root's segments under dataDir (mnt/<id>, or mnt/<id>/upper on an overlay disk). */
+function homeSegs(dataDir: string, homeRoot: string): string[] {
+  const rel = path.relative(dataDir, homeRoot);
+  if (rel === '' || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..') {
+    throw new UnsafeMountSourceError(`${homeRoot} is outside ${dataDir}`);
+  }
+  return rel.split(path.sep);
+}
+
 export interface DeclaredBindsContext {
   dataDir: string;
   /** The HOME root on the disk (legacy: the mountpoint; overlay: upper) — persistentBinds' derivation. */
@@ -85,26 +208,40 @@ export async function declaredBinds(
         `${sandboxId}: dataset mount ${m.name} (${m.source.dataset}) — dataset snapshots are not implemented on this node yet`,
       );
     }
-    const dir = privateMountDir(ctx.dataDir, sandboxId, m.name);
     // Root-owned, 0755: the sandbox reads it, only the daemon writes it.
-    await mkdir(dir, { recursive: true, mode: 0o755 });
-    binds.push(`${dir}:${target}:ro`);
+    // Made and proven one level at a time under dataDir (F2): a host-level
+    // component that is not a real directory skips the bind — reported,
+    // never followed. Any other failure still fails the birth.
+    try {
+      const dir = await ensurePrivateSource(ctx.dataDir, sandboxId, m.name);
+      binds.push(`${dir}:${target}:ro`);
+    } catch (err) {
+      if (!(err instanceof UnsafeMountSourceError)) throw err;
+      ctx.log('sandbox.mount_skipped', {
+        sandboxId,
+        mountPath: target,
+        backingDir: privateMountDir(ctx.dataDir, sandboxId, m.name),
+        reason: err.message,
+      });
+    }
   }
   if (mounts.sessions === true) {
     const homeRoot = await ctx.homeRoot();
-    const persist = path.dirname(path.join(homeRoot, SESSIONS_SUBDIR));
     const dir = path.join(homeRoot, SESSIONS_SUBDIR);
     try {
-      if ((await ctx.ensureOwnDir(persist)) && (await ctx.ensureOwnDir(dir))) {
-        binds.push(`${dir}:${SESSIONS_MOUNT_TARGET}`);
-      } else {
-        ctx.log('sandbox.mount_skipped', {
-          sandboxId,
-          mountPath: SESSIONS_MOUNT_TARGET,
-          backingDir: dir,
-          reason: 'not a directory',
-        });
-      }
+      // The HOME root is the daemon's (dataDir/mnt/<id>[/upper]); .dormice
+      // and sessions below it are sandbox-controlled disk content, made
+      // (and chowned) only when absent, never followed.
+      const home = homeSegs(ctx.dataDir, homeRoot);
+      await realDirChain(ctx.dataDir, [...home, '.dormice', 'sessions'], {
+        from: home.length,
+        make: async (d) => {
+          if (!(await ctx.ensureOwnDir(d))) {
+            throw new UnsafeMountSourceError(`${d} is not a directory`);
+          }
+        },
+      });
+      binds.push(`${dir}:${SESSIONS_MOUNT_TARGET}`);
     } catch (err) {
       ctx.log('sandbox.mount_skipped', {
         sandboxId,
@@ -180,16 +317,6 @@ async function treeBytes(dir: string): Promise<number> {
   return total;
 }
 
-/** lstat, or null when the path does not exist. */
-async function lstatOrNull(p: string) {
-  try {
-    return await lstat(p);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw err;
-  }
-}
-
 /** A relative mount path as segments; the schema already refused '', '.', '..' and absolutes — refused again here, the daemon runs as root. */
 function segmentsOf(rel: string): string[] {
   const segs = rel.split('/');
@@ -224,8 +351,9 @@ export async function stagePrivateFiles(opts: {
 }): Promise<{ stagedBytes: number }> {
   const { dataDir, sandboxId, mount, files, quotaBytes } = opts;
   const root = privateMountsRoot(dataDir, sandboxId);
-  const mountDir = privateMountDir(dataDir, sandboxId, mount);
-  opts.assertInside(dataDir, mountDir);
+  // F2: the host-level chain dataDir/mounts/<id>/l0/<mount> is made and
+  // proven real directories before a byte is counted or written.
+  const mountDir = await ensurePrivateSource(dataDir, sandboxId, mount);
   // Last write of a path wins within a batch, as sequential writes would.
   const batch = new Map<string, Buffer>();
   for (const f of files) {
@@ -312,12 +440,25 @@ export async function stagePrivateFiles(opts: {
 export async function removePrivateMounts(opts: {
   dataDir: string;
   sandboxId: string;
-  assertInside: (base: string, target: string) => void;
   log: (msg: string, fields?: object) => void;
 }): Promise<void> {
   const root = privateMountsRoot(opts.dataDir, opts.sandboxId);
-  opts.assertInside(opts.dataDir, root);
-  if ((await lstatOrNull(root)) === null) return;
+  // F2: only a proven chain is removed — a planted link at dataDir/mounts
+  // or dataDir/mounts/<id> would aim the recursive rm elsewhere. Refused
+  // with a line (teardown goes on: the disk is already gone), never thrown.
+  let found: 'ok' | 'absent';
+  try {
+    found = await realDirChain(opts.dataDir, privateSegs(opts.sandboxId));
+  } catch (err) {
+    if (!(err instanceof UnsafeMountSourceError)) throw err;
+    opts.log('sandbox.mounts_remove_refused', {
+      sandboxId: opts.sandboxId,
+      backingDir: root,
+      reason: err.message,
+    });
+    return;
+  }
+  if (found === 'absent') return;
   await rm(root, { recursive: true, force: true });
   opts.log('sandbox.mounts_removed', {
     sandboxId: opts.sandboxId,

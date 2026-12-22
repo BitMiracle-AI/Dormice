@@ -3352,7 +3352,6 @@ export class DockerExecutor implements Executor {
     await removePrivateMounts({
       dataDir: this.opts.dataDir,
       sandboxId,
-      assertInside,
       log: this.log,
     });
   }

@@ -22,7 +22,12 @@ import { freezeSandbox, setLifecycleLogger, wakeSandbox } from '../lifecycle';
 import { serializeMounts } from '../mounts';
 import { configureNode } from '../testing';
 import { DockerExecutor, SANDBOX_LABEL } from './docker';
-import { MOUNTS_LABEL, stagePrivateFiles } from './docker-mounts';
+import {
+  MOUNTS_LABEL,
+  realDirChain,
+  stagePrivateFiles,
+  UnsafeMountSourceError,
+} from './docker-mounts';
 import { MountStageError } from './executor';
 
 vi.mock('execa', () => ({
@@ -368,6 +373,94 @@ describe('stageMountFiles (host side)', () => {
         { path: 'a', content: Buffer.from('x') },
       ]),
     ).rejects.toThrow(/disk sb1 is absent, cannot stage/);
+  });
+});
+
+describe('private source root anchored at dataDir (review F2)', () => {
+  it('a planted link at dataDir/mounts/<id> skips the bind and reports it — nothing made through it, the birth goes on', async () => {
+    const { executor, created, stock, dataDir, lines } = await harness();
+    const elsewhere = path.join(dataDir, 'elsewhere');
+    await mkdir(elsewhere);
+    await mkdir(path.join(dataDir, 'mounts'));
+    await symlink(elsewhere, path.join(dataDir, 'mounts', 'sb1'));
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    expect(created[0]?.HostConfig?.Binds).toEqual(stock);
+    expect(await readdir(elsewhere)).toEqual([]);
+    expect(
+      lines.find((l) => l.msg === 'sandbox.mount_skipped')?.fields,
+    ).toMatchObject({ sandboxId: 'sb1', mountPath: '/mnt/l0/attachments' });
+  });
+
+  it.each([
+    ['dataDir/mounts', ['mounts']],
+    ['dataDir/mounts/<id>', ['mounts', 'sb1']],
+    ['dataDir/mounts/<id>/l0', ['mounts', 'sb1', 'l0']],
+    ['dataDir/mounts/<id>/l0/<name>', ['mounts', 'sb1', 'l0', 'attachments']],
+  ])('staging refuses a link at %s — nothing written outside', async (_, segs) => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1');
+    const outside = path.join(dataDir, 'outside');
+    await mkdir(outside);
+    const at = path.join(dataDir, ...segs);
+    await mkdir(path.dirname(at), { recursive: true });
+    await symlink(outside, at);
+    await expect(
+      executor.stageMountFiles('sb1', 'attachments', [
+        { path: 'a.txt', content: Buffer.from('x') },
+      ]),
+    ).rejects.toThrow(UnsafeMountSourceError);
+    expect(await readdir(outside)).toEqual([]);
+  });
+
+  it('a non-directory in the chain is refused too', async () => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1');
+    await mkdir(path.join(dataDir, 'mounts', 'sb1'), { recursive: true });
+    await writeFile(path.join(dataDir, 'mounts', 'sb1', 'l0'), 'file');
+    await expect(
+      executor.stageMountFiles('sb1', 'attachments', [
+        { path: 'a.txt', content: Buffer.from('x') },
+      ]),
+    ).rejects.toThrow(/not a real directory/);
+  });
+
+  it('teardown refuses a linked source root with a line — the link target survives, teardown still completes', async () => {
+    const { executor, dataDir, lines } = await harness();
+    await executor.create('sb1');
+    const outside = path.join(dataDir, 'outside');
+    await mkdir(outside);
+    await writeFile(path.join(outside, 'precious'), 'keep');
+    await mkdir(path.join(dataDir, 'mounts'));
+    await symlink(outside, path.join(dataDir, 'mounts', 'sb1'));
+    await executor.removeDisk('sb1');
+    expect(await readdir(outside)).toEqual(['precious']);
+    expect(
+      lines.find((l) => l.msg === 'sandbox.mounts_remove_refused')?.fields,
+    ).toMatchObject({ sandboxId: 'sb1' });
+    expect(lines.some((l) => l.msg === 'sandbox.mounts_removed')).toBe(false);
+  });
+
+  it('realDirChain: absent without create, made level by level with it, a trusted anchor may itself be a link', async () => {
+    const { dataDir } = await harness();
+    const real = path.join(dataDir, 'real-anchor');
+    await mkdir(real);
+    const anchor = path.join(dataDir, 'anchor-link');
+    await symlink(real, anchor);
+    expect(await realDirChain(anchor, ['a', 'b'])).toBe('absent');
+    const made: string[] = [];
+    expect(
+      await realDirChain(anchor, ['a', 'b'], {
+        from: 0,
+        make: async (d) => {
+          made.push(path.relative(anchor, d));
+          await mkdir(d);
+        },
+      }),
+    ).toBe('ok');
+    expect(made).toEqual(['a', path.join('a', 'b')]);
+    await expect(realDirChain(anchor, ['..', 'x'])).rejects.toThrow(
+      UnsafeMountSourceError,
+    );
   });
 });
 
