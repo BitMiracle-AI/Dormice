@@ -25,6 +25,7 @@ function row(overrides: Partial<SandboxRow>): SandboxRow {
     deadlineAt: null,
     onDeadline: null,
     pausedByUser: false,
+    mounts: null,
     ...overrides,
   };
 }

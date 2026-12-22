@@ -4,8 +4,13 @@ import type { AddressInfo } from 'node:net';
 import {
   EXEC_OUTPUT_LIMIT_BYTES,
   FILE_SIZE_LIMIT_BYTES,
+  L0_MOUNT_ROOT,
+  MOUNT_PRIVATE_MAX_ENTRIES,
+  MOUNT_PRIVATE_QUOTA_BYTES,
   ROOTFS_LIMIT_GB,
   resolveSandboxPath,
+  type SandboxMounts,
+  SESSIONS_MOUNT_TARGET,
 } from '@dormice/shared';
 import {
   AliasedPathError,
@@ -23,6 +28,7 @@ import {
   FileTooLargeError,
   type FileToWrite,
   type ImportDiskOptions,
+  MountStageError,
   NotADirectoryError,
   NotAFileError,
   type PidsConvergence,
@@ -32,7 +38,9 @@ import {
   type SandboxResources,
   type ShellExit,
   type ShellLimits,
+  type ShellMounts,
   type ShellOptions,
+  type StagedFile,
   type WatchDirHandle,
   type WatchDirOptions,
   type WatchEvent,
@@ -211,6 +219,33 @@ class FakeProcessIO {
 }
 
 /**
+ * The entries a fake private mount holds: its directory, every file and
+ * every directory the files imply — the docker tree's count minus the
+ * source root and `l0` (FAKE_SOURCE_LEVELS, counted once per sandbox).
+ */
+function fakeEntries(paths: Iterable<string>): number {
+  const dirs = new Set<string>();
+  let files = 0;
+  for (const p of paths) {
+    files++;
+    const segs = p.split('/');
+    for (let i = 1; i < segs.length; i++) dirs.add(segs.slice(0, i).join('/'));
+  }
+  return 1 + files + dirs.size;
+}
+
+/** The docker tree's mounts/<id> and l0: two entries once a sandbox has any private source (review F6, r4). */
+const FAKE_SOURCE_LEVELS = 2;
+
+/** The container targets a declaration names: /mnt/l0/<name> per readonly entry, then the sessions target. */
+function declaredTargets(declared: SandboxMounts | null): string[] {
+  return [
+    ...(declared?.readonly ?? []).map((m) => `${L0_MOUNT_ROOT}/${m.name}`),
+    ...(declared?.sessions === true ? [SESSIONS_MOUNT_TARGET] : []),
+  ];
+}
+
+/**
  * In-memory stand-in for the Docker+gVisor executor. Not a throwaway: it is
  * the permanent test double — unit tests and local development run on it;
  * only the e2e suite on a Linux machine exercises the real one.
@@ -304,6 +339,33 @@ export class FakeExecutor implements Executor {
    * rebuilt shell honestly gets whatever the next birth names.
    */
   private readonly limits = new Map<string, ShellLimits>();
+  /**
+   * The mounts declaration each shell was born for (null: born without
+   * one) — keyed like images, a property of the shell, gone with it. The
+   * docker executor's mounts label.
+   */
+  private readonly shellMounts = new Map<string, SandboxMounts | null>();
+  /** The declared targets each shell actually binds — the docker executor's Binds tuples. */
+  private readonly carriedMounts = new Map<string, Set<string>>();
+  /** The declared targets each shell's birth could not prepare — the docker executor's unprepared label. */
+  private readonly unpreparedMounts = new Map<string, Set<string>>();
+  /**
+   * Bytes staged into each sandbox's private mount sources, per mount then
+   * per relative path — the docker executor's dataDir/mounts/<id>/l0 tree.
+   * Keyed like disks: the sources are sandbox state, gone with the disk.
+   */
+  private readonly mountFiles = new Map<
+    string,
+    Map<string, Map<string, Buffer>>
+  >();
+  /**
+   * The private-source quota stageMountFiles enforces — the constant by
+   * default; a suite lowers it to exercise the refusal without staging
+   * gigabytes.
+   */
+  mountQuotaBytes = MOUNT_PRIVATE_QUOTA_BYTES;
+  /** Test knob: the private-sources entry limit (review F6). */
+  mountMaxEntries = MOUNT_PRIVATE_MAX_ENTRIES;
   /**
    * How each exited shell's processes ended — the docker executor's
    * State.ExitCode/OOMKilled. Written by the crashContainer hook alone: a
@@ -460,6 +522,189 @@ export class FakeExecutor implements Executor {
     return found ? { ...found } : null;
   }
 
+  /**
+   * imageOf's sibling for mounts, the docker executor's verdict rules: a
+   * declared target the shell carries is mounted; one it does not carry is
+   * skipped while its source is unusable (unusableMountSources) and drifted
+   * once it is usable again — or when a test dropped the bind
+   * (dropMountBind) from an otherwise current shell. A target the birth
+   * could not prepare (unpreparableMountSources) is unprepared until a
+   * `converge` read finds the failure gone, then drifted (review F3
+   * part 2).
+   */
+  async mountsOf(
+    sandboxId: string,
+    opts?: { converge?: boolean },
+  ): Promise<ShellMounts | null> {
+    if (!this.shellMounts.has(sandboxId)) return null;
+    const declared = this.shellMounts.get(sandboxId) ?? null;
+    const carried = this.carriedMounts.get(sandboxId) ?? new Set<string>();
+    const unprepared =
+      this.unpreparedMounts.get(sandboxId) ?? new Set<string>();
+    const targets: ShellMounts['targets'] = {};
+    for (const target of declaredTargets(declared)) {
+      const key = `${sandboxId}:${target}`;
+      targets[target] = carried.has(target)
+        ? 'mounted'
+        : this.unusableMountSources.has(key)
+          ? 'skipped'
+          : unprepared.has(target) &&
+              (!opts?.converge || this.unpreparableMountSources.has(key))
+            ? 'unprepared'
+            : 'drifted';
+    }
+    return { declared, targets };
+  }
+
+  /**
+   * Test hook: `${sandboxId}:${target}` sources whose preparation fails
+   * (a host error — the docker executor's chown refused): a birth skips
+   * them recorded unprepared, and the shell is not swapped for them until
+   * the failure is gone.
+   */
+  readonly unpreparableMountSources = new Set<string>();
+
+  /**
+   * Test hook: `${sandboxId}:${target}` sources that cannot be used — a
+   * birth skips them (the docker executor's planted-link case), and a
+   * shell not carrying them reads skipped, not drifted.
+   */
+  readonly unusableMountSources = new Set<string>();
+
+  /** Test hook: the shell loses a declared bind its label still names — actual tuples drifted. */
+  dropMountBind(sandboxId: string, target: string): void {
+    this.carriedMounts.get(sandboxId)?.delete(target);
+  }
+
+  /** The declared targets a birth actually binds: every declared one whose source is usable. */
+  private bornMounts(sandboxId: string, opts?: ShellOptions): void {
+    const declared = opts?.mounts ?? null;
+    const failed = (t: string) =>
+      this.unusableMountSources.has(`${sandboxId}:${t}`) ||
+      this.unpreparableMountSources.has(`${sandboxId}:${t}`);
+    this.shellMounts.set(sandboxId, declared);
+    this.carriedMounts.set(
+      sandboxId,
+      new Set(declaredTargets(declared).filter((t) => !failed(t))),
+    );
+    this.unpreparedMounts.set(
+      sandboxId,
+      new Set(
+        declaredTargets(declared).filter((t) =>
+          this.unpreparableMountSources.has(`${sandboxId}:${t}`),
+        ),
+      ),
+    );
+  }
+
+  async stageMountFiles(
+    sandboxId: string,
+    mount: string,
+    files: StagedFile[],
+  ): Promise<{ stagedBytes: number }> {
+    if (!this.disks.has(sandboxId)) {
+      throw new Error(`disk ${sandboxId} is absent, cannot stage`);
+    }
+    let byMount = this.mountFiles.get(sandboxId);
+    if (!byMount) {
+      byMount = new Map();
+      this.mountFiles.set(sandboxId, byMount);
+    }
+    const current = byMount.get(mount) ?? new Map<string, Buffer>();
+    // The docker executor's batch contract (review F7): each path once,
+    // none running through another of the batch.
+    const batch = new Set<string>();
+    for (const f of files) {
+      if (batch.has(f.path)) {
+        throw new MountStageError(
+          `mount ${mount}: ${f.path} appears more than once in the batch`,
+          'conflict',
+        );
+      }
+      batch.add(f.path);
+    }
+    // Its conflict rule: a path that runs through a file of the batch or
+    // of the source, or lands where a directory already is, is refused,
+    // whole batch.
+    for (const p of batch) {
+      for (const other of [...batch, ...current.keys()]) {
+        if (
+          p.startsWith(`${other}/`) ||
+          (current.has(other) && other.startsWith(`${p}/`))
+        ) {
+          throw new MountStageError(
+            `mount ${mount}: ${p} conflicts with ${other}`,
+            'conflict',
+          );
+        }
+      }
+    }
+    // Its quota, at the peak (review F6): replaced files and their
+    // replacements coexist until the renames.
+    let held = 0;
+    let entries = 0;
+    for (const m of byMount.values()) {
+      for (const b of m.values()) held += b.length;
+      entries += fakeEntries(m.keys());
+    }
+    // A file already holding exactly its incoming bytes is left as it is
+    // — no temp, no quota (r4: the batch retried whole converges).
+    const changed = files.filter(
+      (f) => !current.get(f.path)?.equals(f.content),
+    );
+    let incoming = 0;
+    for (const f of changed) incoming += f.content.length;
+    if (held + incoming > this.mountQuotaBytes) {
+      throw new MountStageError(
+        `staging needs ${held + incoming} bytes at its peak, quota ${this.mountQuotaBytes}`,
+        'quota',
+      );
+    }
+    const next = new Map(current);
+    for (const f of files) next.set(f.path, f.content);
+    const peakEntries =
+      FAKE_SOURCE_LEVELS +
+      entries -
+      (byMount.has(mount) ? fakeEntries(current.keys()) : 0) +
+      fakeEntries(next.keys()) +
+      changed.filter((f) => current.has(f.path)).length;
+    if (peakEntries > this.mountMaxEntries) {
+      throw new MountStageError(
+        `staging needs ${peakEntries} entries at its peak, limit ${this.mountMaxEntries}`,
+        'quota',
+      );
+    }
+    byMount.set(mount, next);
+    return { stagedBytes: this.stagedBytesTotal(sandboxId) };
+  }
+
+  async stagedBytesOf(sandboxId: string): Promise<Record<string, number>> {
+    const out: Record<string, number> = {};
+    for (const [mount, m] of this.mountFiles.get(sandboxId) ?? []) {
+      let total = 0;
+      for (const b of m.values()) total += b.length;
+      out[mount] = total;
+    }
+    return out;
+  }
+
+  private stagedBytesTotal(sandboxId: string): number {
+    let total = 0;
+    for (const m of this.mountFiles.get(sandboxId)?.values() ?? []) {
+      for (const b of m.values()) total += b.length;
+    }
+    return total;
+  }
+
+  /** Test hook: the bytes staged at a path of a private mount, or undefined. */
+  mountFileOf(
+    sandboxId: string,
+    mount: string,
+    path: string,
+  ): Buffer | undefined {
+    return this.mountFiles.get(sandboxId)?.get(mount)?.get(path);
+  }
+
   async exitOf(sandboxId: string): Promise<ShellExit | null> {
     if (this.containers.get(sandboxId) !== 'stopped') return null;
     const found = this.exits.get(sandboxId);
@@ -523,6 +768,9 @@ export class FakeExecutor implements Executor {
     }
     this.images.delete(sandboxId);
     this.limits.delete(sandboxId);
+    this.shellMounts.delete(sandboxId);
+    this.carriedMounts.delete(sandboxId);
+    this.unpreparedMounts.delete(sandboxId);
     this.exits.delete(sandboxId);
     this.pids.delete(sandboxId);
     this.killProcesses(sandboxId);
@@ -546,6 +794,7 @@ export class FakeExecutor implements Executor {
     this.containers.set(sandboxId, 'running');
     this.images.set(sandboxId, opts?.image ?? this.base());
     this.limits.set(sandboxId, this.bornLimits(opts));
+    this.bornMounts(sandboxId, opts);
     this.pids.set(sandboxId, this.pidsLimit());
   }
 
@@ -568,6 +817,9 @@ export class FakeExecutor implements Executor {
     this.containers.delete(sandboxId);
     this.images.delete(sandboxId);
     this.limits.delete(sandboxId);
+    this.shellMounts.delete(sandboxId);
+    this.carriedMounts.delete(sandboxId);
+    this.unpreparedMounts.delete(sandboxId);
     this.exits.delete(sandboxId);
     this.pids.delete(sandboxId);
     this.killProcesses(sandboxId);
@@ -586,6 +838,7 @@ export class FakeExecutor implements Executor {
       this.containers.set(sandboxId, 'running');
       this.images.set(sandboxId, opts?.image ?? this.base());
       this.limits.set(sandboxId, this.bornLimits(opts));
+      this.bornMounts(sandboxId, opts);
       this.pids.set(sandboxId, this.pidsLimit());
       this.exits.delete(sandboxId);
       return;
@@ -610,10 +863,14 @@ export class FakeExecutor implements Executor {
     const hadDisk = this.disks.delete(sandboxId);
     this.images.delete(sandboxId);
     this.limits.delete(sandboxId);
+    this.shellMounts.delete(sandboxId);
+    this.carriedMounts.delete(sandboxId);
+    this.unpreparedMounts.delete(sandboxId);
     this.exits.delete(sandboxId);
     this.pids.delete(sandboxId);
     this.diskNominal.delete(sandboxId);
     this.fs.delete(sandboxId);
+    this.mountFiles.delete(sandboxId);
     this.killProcesses(sandboxId);
     this.closeUpstream(sandboxId);
     if (!hadContainer && !hadDisk) {
@@ -633,6 +890,9 @@ export class FakeExecutor implements Executor {
     this.removedShells.push(sandboxId);
     this.images.delete(sandboxId);
     this.limits.delete(sandboxId);
+    this.shellMounts.delete(sandboxId);
+    this.carriedMounts.delete(sandboxId);
+    this.unpreparedMounts.delete(sandboxId);
     this.exits.delete(sandboxId);
     this.pids.delete(sandboxId);
     // The container's death takes every process and watcher with it, same
@@ -658,6 +918,7 @@ export class FakeExecutor implements Executor {
     this.disks.delete(sandboxId);
     this.diskNominal.delete(sandboxId);
     this.fs.delete(sandboxId);
+    this.mountFiles.delete(sandboxId);
     this.closeUpstream(sandboxId);
   }
 

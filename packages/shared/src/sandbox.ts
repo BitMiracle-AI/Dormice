@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { sandboxMountsViewSchema } from './mounts';
 import { lifecyclePolicySchema } from './policy';
 import { SANDBOX_STATES } from './states';
 import { templateNameSchema } from './templates';
@@ -134,6 +135,14 @@ export const sandboxSchema = z.object({
   createdAt: z.iso.datetime(),
   lastActiveAt: z.iso.datetime(),
   lastExit: lastExitSchema,
+  /**
+   * The sandbox's declared mounts and whether its shell carries them
+   * (shared mounts.ts). Every daemon that knows mounts sends it — an empty
+   * view for a sandbox without a declaration — so the field's absence
+   * marks an answer from an older node. Optional on the wire for exactly
+   * that reason: a fleet mid-upgrade still parses.
+   */
+  mounts: sandboxMountsViewSchema.optional(),
 });
 
 export type Sandbox = z.infer<typeof sandboxSchema>;

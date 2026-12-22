@@ -54,12 +54,16 @@ import {
   revokeApiKeyResponseSchema,
   type SandboxMetadata,
   type SandboxMetricsSample,
+  type SandboxMounts,
   type SandboxSpecOverride,
   type SetIngressResponse,
+  type StageMountFilesResponse,
   setIngressResponseSchema,
+  stageMountFilesResponseSchema,
   type Template,
   type UpdateApiKeyResponse,
   type UpdateMetadataResponse,
+  type UpdateMountsResponse,
   type UpdatePolicyResponse,
   type UpdateSettingsRequest,
   type UpdateSettingsResponse,
@@ -67,6 +71,7 @@ import {
   type UpdateTemplateResponse,
   updateApiKeyResponseSchema,
   updateMetadataResponseSchema,
+  updateMountsResponseSchema,
   updatePolicyResponseSchema,
   updateSettingsResponseSchema,
   updateSpecResponseSchema,
@@ -146,17 +151,61 @@ export interface AcquireSandboxOptions {
    * updateSpec (CPU/memory) or expandDisk (disk).
    */
   spec?: SandboxSpecOverride;
+  /**
+   * Declared mounts stored when this acquire creates the sandbox: read-only
+   * sources under /mnt/l0/<name> and the opt-in sessions write-through.
+   * Only kinds and logical names travel — host paths are the daemon's
+   * business. Creation-time only — redeclare through updateMounts. A daemon
+   * that predates mounts drops the key silently; the response's
+   * `sandbox.mounts` view is present exactly when the daemon understood it
+   * (design §1.6), so a non-empty declaration answered without that view
+   * throws DormiceUnsupportedError instead of resolving as if the mounts
+   * were there. Calls without a declaration are unaffected.
+   */
+  mounts?: SandboxMounts;
 }
 
 /** A non-2xx answer from the daemon, carrying the HTTP status and the server's message. */
 export class DormiceApiError extends Error {
   readonly status: number;
+  /**
+   * The error body as the daemon sent it, when it was a JSON object —
+   * `message` and whatever else the verb names. stageMountFiles' 500 on a
+   * failure mid-publish (or before it, with a refused cleanup) carries
+   * `published` and `unpublished` there: the paths, as given, that hold
+   * their new bytes and those that do not (StageMountFilesError).
+   */
+  readonly body: Record<string, unknown> | undefined;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, body?: Record<string, unknown>) {
     super(message);
     this.name = 'DormiceApiError';
     this.status = status;
+    this.body = body;
   }
+}
+
+/**
+ * The daemon answered, but without a capability the call relied on — it
+ * predates the feature (review F4: an old node drops `mounts` silently and
+ * answers 200). The sandbox the call acquired exists, without the feature;
+ * `sandboxId` names it so the caller can release or keep it knowingly.
+ */
+export class DormiceUnsupportedError extends Error {
+  readonly capability: string;
+  readonly sandboxId: string;
+
+  constructor(capability: string, sandboxId: string, message: string) {
+    super(message);
+    this.name = 'DormiceUnsupportedError';
+    this.capability = capability;
+    this.sandboxId = sandboxId;
+  }
+}
+
+/** A declaration that asks for anything — `{}` and absent keys ask for nothing (the daemon stores NULL). */
+function declaresMounts(mounts: SandboxMounts | undefined): boolean {
+  return (mounts?.readonly?.length ?? 0) > 0 || mounts?.sessions === true;
 }
 
 export class Dormice {
@@ -188,10 +237,26 @@ export class Dormice {
       template: options?.template,
       metadata: options?.metadata,
       spec: options?.spec,
+      mounts: options?.mounts,
     });
     // Never trust the wire blindly: parsing against the shared schema makes
     // a version-skewed or misbehaving server fail loudly right here.
-    return acquireResponseSchema.parse(data);
+    const answer = acquireResponseSchema.parse(data);
+    // Version skew the schema cannot see: `mounts` is optional on the
+    // wire, and every daemon that understands declarations answers it on
+    // every sandbox view (design §1.6). Its absence after a declaration
+    // means the daemon dropped the key — loud, never a silent success.
+    if (
+      declaresMounts(options?.mounts) &&
+      answer.sandbox.mounts === undefined
+    ) {
+      throw new DormiceUnsupportedError(
+        'mounts',
+        answer.sandbox.id,
+        `the daemon answering acquireSandbox(${JSON.stringify(name)}) does not support declared mounts; sandbox ${answer.sandbox.id} was acquired without them`,
+      );
+    }
+    return answer;
   }
 
   /**
@@ -490,6 +555,63 @@ export class Dormice {
   }
 
   /**
+   * Replaces the sandbox's declared mounts — the whole declaration, not a
+   * patch; `null` clears it. A pure ledger write like updateSpec: nothing
+   * is woken, and the new binds are realized at the next cold wake, which
+   * swaps the shell (disk untouched). Unknown key: 404; unknown dataset: 400.
+   */
+  async updateMounts(
+    name: string,
+    mounts: SandboxMounts | null,
+  ): Promise<UpdateMountsResponse> {
+    const data = await this.rpc('updateMounts', { name, mounts });
+    return updateMountsResponseSchema.parse(data);
+  }
+
+  /**
+   * Stages files into one declared private mount's host-side source; the
+   * sandbox sees them read-only at /mnt/l0/<mount>/<path>. Never wakes the
+   * sandbox. Paths are relative to the mount; a path that collides with a
+   * directory (or runs through a file) is a 400, past the per-sandbox quota
+   * a 413. A mount that is not declared private is a 400, as is a path
+   * segment spelled like a staging temp (`.stage-<16 hex>.tmp`, reserved).
+   * A host failure mid-publish — or before it, with a cleanup the host
+   * refused — is a 500 whose DormiceApiError.body lists `published` and
+   * `unpublished` paths; retrying the same batch whole converges — files
+   * already holding their bytes are left alone and cost no quota, their
+   * directories are synced again, and temps a failed cleanup left are
+   * tried again for removal before the retry's quota check. Retrying just
+   * the `unpublished` ones converges only when the published ones'
+   * directories were synced — when that list is non-empty and the message
+   * offers it: an empty list (a directory fsync failed after every file
+   * was published), a failed directory fsync named in the message, or a
+   * failure before publishing (no directory synced, so `published` there
+   * means bytes in place, durability unconfirmed — r7) leaves the batch
+   * whole as the one retry. A leftover the host
+   * still refuses to remove keeps counting (413 at the quota's edge) until
+   * it can be.
+   */
+  async stageMountFiles(
+    name: string,
+    mount: string,
+    files: FileToWrite[],
+  ): Promise<StageMountFilesResponse> {
+    const data = await this.rpc('stageMountFiles', {
+      name,
+      mount,
+      files: files.map((file) => ({
+        path: file.path,
+        contentBase64: Buffer.from(
+          typeof file.content === 'string'
+            ? new TextEncoder().encode(file.content)
+            : file.content,
+        ).toString('base64'),
+      })),
+    });
+    return stageMountFilesResponseSchema.parse(data);
+  }
+
+  /**
    * Re-homes the sandbox onto another template — how a fleet created
    * before a template rename follows it (acquire deliberately ignores the
    * template field for existing sandboxes). `null` detaches back to the
@@ -754,20 +876,27 @@ export class Dormice {
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
-      throw new DormiceApiError(response.status, await errorMessage(response));
+      const { message, body } = await errorOf(response);
+      throw new DormiceApiError(response.status, message, body);
     }
     return response.json();
   }
 }
 
-async function errorMessage(response: Response): Promise<string> {
+async function errorOf(
+  response: Response,
+): Promise<{ message: string; body?: Record<string, unknown> }> {
+  const statusLine = `${response.status} ${response.statusText}`;
   try {
-    const data = (await response.json()) as { message?: string };
-    if (typeof data.message === 'string') {
-      return data.message;
+    const data = (await response.json()) as unknown;
+    if (typeof data === 'object' && data !== null && !Array.isArray(data)) {
+      const body = data as Record<string, unknown>;
+      const message =
+        typeof body.message === 'string' ? body.message : statusLine;
+      return { message, body };
     }
   } catch {
     // Non-JSON error body; fall through to the status line.
   }
-  return `${response.status} ${response.statusText}`;
+  return { message: statusLine };
 }

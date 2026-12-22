@@ -41,6 +41,8 @@ export const NAMED_VERBS = [
   'updateTemplate',
   'expandDisk',
   'updateMetadata',
+  'updateMounts',
+  'stageMountFiles',
   'destroySandbox',
   'getSandboxMetrics',
   'getSandboxMetricsHistory',
@@ -158,7 +160,9 @@ export const nativeRoutes: FastifyPluginAsyncZod<NativeRoutesOptions> = async (
 
   for (const verb of NAMED_VERBS) {
     const bodyLimit =
-      verb === 'writeFile' || verb === 'writeFiles'
+      verb === 'writeFile' ||
+      verb === 'writeFiles' ||
+      verb === 'stageMountFiles'
         ? WRITE_FILES_BODY_LIMIT_BYTES
         : undefined;
     app.post(

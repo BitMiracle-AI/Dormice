@@ -7,6 +7,7 @@ export {
   Dormice,
   DormiceApiError,
   type DormiceOptions,
+  DormiceUnsupportedError,
   type ExecCommandOptions,
   type FileToWrite,
   type ReadFileResult,

@@ -20,6 +20,7 @@ import {
   EXEC_END_GRACE_SECONDS,
   EXEC_OUTPUT_LIMIT_BYTES,
   FILE_SIZE_LIMIT_BYTES,
+  MOUNT_PRIVATE_QUOTA_BYTES,
   namesRegistry,
   ROOTFS_LIMIT_GB,
   resolveSandboxPath,
@@ -37,9 +38,22 @@ import {
   WAIT_DEADLINE_SECONDS,
 } from './deadline';
 import {
+  declaredBinds,
+  declaredLabels,
+  isDeclaredTarget,
+  prepareDeclaredTarget,
+  readShellMounts,
+  removePrivateMounts,
+  stagedBytesOf,
+  stagePrivateFiles,
+  unprovenDeclaredBinds,
+} from './docker-mounts';
+import {
   ALIASED_PATH_EXIT,
   ALREADY_EXISTS_EXIT,
   aliasGuarded,
+  buildWriteBatchTar,
+  cannotWriteMessage,
   entryFromFindRecord,
   entryFromStatLine,
   execStreamWrapper,
@@ -65,8 +79,6 @@ import {
   WATCH_BACKSTOP_SECONDS,
   WATCH_SCRIPT,
   WRITE_FILE_SCRIPT,
-  buildWriteBatchTar,
-  cannotWriteMessage,
   writeBatchError,
   writeBatchScript,
   writtenBeforeFailure,
@@ -106,7 +118,9 @@ import {
   type SandboxResources,
   type ShellExit,
   type ShellLimits,
+  type ShellMounts,
   type ShellOptions,
+  type StagedFile,
   type WatchDirHandle,
   type WatchDirOptions,
   withoutAliasGuard,
@@ -192,6 +206,11 @@ export interface DockerExecutorOptions {
    * the true copy below, never to a broken home.
    */
   homeOverlay?: boolean;
+  /**
+   * The private sources' entry limit — MOUNT_PRIVATE_MAX_ENTRIES unless a
+   * test lowers it to reach the edge with a handful of directories.
+   */
+  mountMaxEntries?: number;
   log?: (msg: string, fields?: object) => void;
 }
 
@@ -780,22 +799,7 @@ export class DockerExecutor implements Executor {
   async start(sandboxId: string, opts?: ShellOptions): Promise<void> {
     const found = await this.inspect(sandboxId);
     if (found === null) {
-      // The container object is gone — a routine `docker container prune`
-      // eats exited containers — but the disk survives, and the disk is the
-      // sandbox's data. Rebuild the replaceable shell around it.
-      if (!(await this.diskExists(sandboxId))) {
-        throw new Error(`disk ${sandboxId} is absent, cannot start`);
-      }
-      // Dormice#23: the rebuild's own disk steps ride the launch's timing,
-      // inside the same run — so its one summary covers everything between
-      // "no shell" and "running", a disk step that throws included.
-      await new LaunchTimer(this.log, sandboxId, 'start').run(async (timer) => {
-        await timer.step('disk_mount', () => this.ensureMounted(sandboxId));
-        await timer.step('home_overlay', () =>
-          this.ensureHomeOverlayForStart(sandboxId),
-        );
-        await this.launchSteps(sandboxId, opts, 'start', timer);
-      });
+      await this.rebuildShell(sandboxId, opts);
       return;
     }
     const actual = containerStateFromDocker(found.status);
@@ -809,6 +813,30 @@ export class DockerExecutor implements Executor {
     // surviving container still binds its mountpoint, so the merged view
     // must exist again before the start, not after.
     await this.ensureHomeOverlayForStart(sandboxId);
+    // Dormice#33 review F1: Docker re-resolves bind sources at every start,
+    // and the sandbox ran since this shell's birth checked its declared
+    // sources. One that cannot be proven safe again is never handed to
+    // Docker: the shell goes, and a fresh one is built from the derived
+    // sources — the birth's checks skip (and report) what is still unsafe.
+    // A shell without declared binds is never looked at (P5).
+    const unproven = await unprovenDeclaredBinds(sandboxId, found.binds, {
+      dataDir: this.opts.dataDir,
+      homeRoot: () => this.homeRootOf(sandboxId),
+    });
+    if (unproven.length > 0) {
+      this.log('sandbox.mount_reverify_failed', {
+        sandboxId,
+        containerId: found.id,
+        unproven,
+      });
+      await deadline(
+        this.docker.getContainer(found.id).remove({ force: true }),
+        VERB_DEADLINE_SECONDS,
+        `remove of ${sandboxId}`,
+      );
+      await this.rebuildShell(sandboxId, opts);
+      return;
+    }
     // Before start: on an exited container the update rewrites HostConfig
     // and the new cap is what the container starts under.
     await this.convergeAtWake(found, sandboxId, 'before start');
@@ -820,6 +848,39 @@ export class DockerExecutor implements Executor {
     this.logSessionMounts(sandboxId, found, 'start');
     // A fresh cgroup every start: the knob does not survive the exit.
     await this.setOomGroup(found.id, sandboxId);
+  }
+
+  /**
+   * start() without a usable container object: the container is gone — a
+   * routine `docker container prune` eats exited containers — or was just
+   * removed because a declared source could not be proven again; the disk
+   * survives, and the disk is the sandbox's data. Rebuild the replaceable
+   * shell around it.
+   */
+  private async rebuildShell(
+    sandboxId: string,
+    opts: ShellOptions | undefined,
+  ): Promise<void> {
+    if (!(await this.diskExists(sandboxId))) {
+      throw new Error(`disk ${sandboxId} is absent, cannot start`);
+    }
+    // Dormice#23: the rebuild's own disk steps ride the launch's timing,
+    // inside the same run — so its one summary covers everything between
+    // "no shell" and "running", a disk step that throws included.
+    await new LaunchTimer(this.log, sandboxId, 'start').run(async (timer) => {
+      await timer.step('disk_mount', () => this.ensureMounted(sandboxId));
+      await timer.step('home_overlay', () =>
+        this.ensureHomeOverlayForStart(sandboxId),
+      );
+      await this.launchSteps(sandboxId, opts, 'start', timer);
+    });
+  }
+
+  /** The HOME root on the disk — legacy: the mountpoint; overlay: upper (persistentBinds' derivation). */
+  private async homeRootOf(sandboxId: string): Promise<string> {
+    return (await this.readHomeOverlayMarker(sandboxId)) === null
+      ? this.mountDir(sandboxId)
+      : this.overlayUpperDir(sandboxId);
   }
 
   /**
@@ -1681,6 +1742,85 @@ export class DockerExecutor implements Executor {
       if (isDockerApiError(err) && err.statusCode === 404) return null;
       throw err;
     }
+  }
+
+  async mountsOf(
+    sandboxId: string,
+    opts?: { converge?: boolean },
+  ): Promise<ShellMounts | null> {
+    try {
+      const info = await deadline(
+        this.docker.getContainer(containerName(sandboxId)).inspect(),
+        QUERY_DEADLINE_SECONDS,
+        `inspect of ${sandboxId}`,
+      );
+      // Review F3 part 1: the HOME root a sessions tuple is held to is the
+      // disk's own word — its overlay marker. After a host reboot an
+      // exited shell's disk is not mounted, the marker unreadable, and the
+      // root would read as the legacy one: a correct overlay tuple judged
+      // drifted, a healthy shell swapped. So the convergence mounts a
+      // shell's disk first when the shell is not running — start()'s own
+      // first step, idempotent; a running or paused shell's disk is
+      // mounted already. A plain read mounts nothing.
+      if (
+        opts?.converge === true &&
+        containerStateFromDocker(info.State?.Status ?? '') === 'stopped' &&
+        (await this.diskExists(sandboxId))
+      ) {
+        await this.ensureMounted(sandboxId);
+      }
+      const ctx = {
+        dataDir: this.opts.dataDir,
+        homeRoot: () => this.homeRootOf(sandboxId),
+        ensureOwnDir: (dir: string) => this.ensureOwnDir(dir),
+        maxEntries: this.opts.mountMaxEntries,
+      };
+      return await readShellMounts(
+        sandboxId,
+        info.Config?.Labels,
+        info.HostConfig?.Binds,
+        {
+          ...ctx,
+          log: this.log,
+          reprepare: opts?.converge
+            ? async (target, declared) => {
+                // Never make a sessions directory on the bare host
+                // directory a disk that failed to mount leaves behind.
+                if (!(await this.isMounted(this.mountDir(sandboxId)))) {
+                  throw new Error(`disk ${sandboxId} is not mounted`);
+                }
+                await prepareDeclaredTarget(sandboxId, target, declared, ctx);
+              }
+            : undefined,
+        },
+      );
+    } catch (err) {
+      if (isDockerApiError(err) && err.statusCode === 404) return null;
+      throw err;
+    }
+  }
+
+  async stageMountFiles(
+    sandboxId: string,
+    mount: string,
+    files: StagedFile[],
+  ): Promise<{ stagedBytes: number }> {
+    if (!(await this.diskExists(sandboxId))) {
+      throw new Error(`disk ${sandboxId} is absent, cannot stage`);
+    }
+    return stagePrivateFiles({
+      dataDir: this.opts.dataDir,
+      sandboxId,
+      mount,
+      files,
+      quotaBytes: MOUNT_PRIVATE_QUOTA_BYTES,
+      maxEntries: this.opts.mountMaxEntries,
+      log: this.log,
+    });
+  }
+
+  stagedBytesOf(sandboxId: string): Promise<Record<string, number>> {
+    return stagedBytesOf(this.opts.dataDir, sandboxId);
   }
 
   async exitOf(sandboxId: string): Promise<ShellExit | null> {
@@ -3028,6 +3168,9 @@ export class DockerExecutor implements Executor {
     // when it pulls — a first sandbox of a large template waits — and the
     // prefetch (node-config.ts) is what makes that rare.
     await timer.step('image', () => this.ensureImage(image));
+    // Dormice#33 review F3 part 2: the declared targets whose source this
+    // birth could not prepare, recorded on the shell (UNPREPARED_LABEL).
+    let unprepared: string[] = [];
     const hostConfig: ContainerHostConfig = {
       // The security set: gVisor keeps sandbox code off the real
       // kernel, Init reaps zombies, PidsLimit bounds the sandbox's
@@ -3067,6 +3210,18 @@ export class DockerExecutor implements Executor {
       Binds: await timer.step('binds', async () => [
         `${await this.activeHomeMount(sandboxId)}:/home/user`,
         ...(await this.persistentBinds(sandboxId)),
+        // Dormice#33: the declared mounts, appended — no declaration, no
+        // entry, the two lines above byte-for-byte what they were (P5).
+        ...(await declaredBinds(sandboxId, opts?.mounts, {
+          dataDir: this.opts.dataDir,
+          homeRoot: () => this.homeRootOf(sandboxId),
+          ensureOwnDir: (dir) => this.ensureOwnDir(dir),
+          log: this.log,
+          maxEntries: this.opts.mountMaxEntries,
+        }).then((d) => {
+          unprepared = d.unprepared;
+          return d.binds;
+        })),
       ]),
       // Life and death belong to the daemon's state machine; Docker
       // must not resurrect anything on its own.
@@ -3082,7 +3237,10 @@ export class DockerExecutor implements Executor {
             name: containerName(sandboxId),
             Image: image,
             Cmd: ['sleep', 'infinity'],
-            Labels: { [SANDBOX_LABEL]: sandboxId },
+            Labels: {
+              [SANDBOX_LABEL]: sandboxId,
+              ...declaredLabels(opts?.mounts, unprepared),
+            },
             HostConfig: hostConfig,
           }),
           VERB_DEADLINE_SECONDS,
@@ -3138,8 +3296,12 @@ export class DockerExecutor implements Executor {
     // Docker supplies the backing directory at launch and in its existing
     // inspect reply at wake. Unpause resumes the same mount namespace.
     for (const bind of shell.binds ?? []) {
-      const [backingDir, mountPath] = bind.split(':');
-      if (!backingDir || !mountPath?.startsWith('/mnt/session/')) continue;
+      const [backingDir, mountPath, mode] = bind.split(':');
+      if (!backingDir || !mountPath) continue;
+      // Dormice#33: declared binds (/mnt/l0/*, /mnt/session/sessions) are
+      // named as such, with their mode; the stock lines stay as they were.
+      const declared = isDeclaredTarget(mountPath);
+      if (!declared && !mountPath.startsWith('/mnt/session/')) continue;
       this.log(trigger === 'start' ? 'sandbox.remount' : 'sandbox.mount', {
         sandboxId,
         containerId: shell.id,
@@ -3148,7 +3310,8 @@ export class DockerExecutor implements Executor {
         filesystem: '9p',
         mountPath,
         backingDir,
-        source: 'docker_bind',
+        source: declared ? 'declared_bind' : 'docker_bind',
+        ...(declared ? { mode: mode === 'ro' ? 'ro' : 'rw' } : {}),
       });
     }
   }
@@ -3278,6 +3441,13 @@ export class DockerExecutor implements Executor {
     // The mountpoint dir itself: kernel memory held the mount, this dir is
     // the plain leftover (session delta died with the img above).
     await rm(overlayMnt, { recursive: true, force: true });
+    // Dormice#33: the private mount sources are sandbox state kept off the
+    // disk (cache semantics, design §2.1) — they go with it.
+    await removePrivateMounts({
+      dataDir: this.opts.dataDir,
+      sandboxId,
+      log: this.log,
+    });
   }
 
   /**

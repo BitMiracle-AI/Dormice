@@ -68,7 +68,7 @@ export function resolveSandboxPath(path: string): string {
   return `/${parts.join('/')}`;
 }
 
-const fileContentSchema = z
+export const fileContentSchema = z
   .base64()
   .refine((value) => base64DecodedBytes(value) <= FILE_SIZE_LIMIT_BYTES, {
     message: `file content exceeds the ${FILE_SIZE_LIMIT_BYTES}-byte limit`,

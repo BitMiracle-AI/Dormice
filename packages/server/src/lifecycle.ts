@@ -15,6 +15,7 @@ import { resolveImage } from './db/templates';
 import type { WatcherTable } from './e2b/watcher-table';
 import type { Executor, ShellExit } from './executor/executor';
 import { lifecycleMetrics, meterStage } from './lifecycle-metrics';
+import { mountsStale, shellMountsOf } from './mounts';
 import { resolveSpec, shellSpecOf } from './spec';
 
 /**
@@ -407,13 +408,26 @@ async function coldWake(
     born !== null && born === next
       ? await step('limitsOf', () => executor.limitsOf(row.id))
       : null;
-  const stale =
+  const shellStale =
     (born !== null && born !== next) ||
     (limits !== null &&
       (limits.nanoCpus !== wantNanoCpus ||
         limits.memoryBytes !== wantMemoryBytes ||
         (row.state === 'stopped' &&
           limits.rootfsBytes !== ROOTFS_LIMIT_GB * 1024 ** 3)));
+  // Dormice#33: the declared-mounts dimension. A row that never declared
+  // anything (NULL) is never asked — its wake makes exactly the calls and
+  // logs exactly the steps it always did (P5). Consulted only when the
+  // shell is otherwise current, like limits after image.
+  const mounts =
+    born !== null && !shellStale && row.mounts !== null
+      ? await step('mountsOf', () =>
+          // The convergence's read: mounts a stopped shell's disk first
+          // (F3 part 1) and retries recorded-unprepared targets (part 2).
+          executor.mountsOf(row.id, { converge: true }),
+        )
+      : null;
+  const stale = shellStale || mountsStale(row, mounts);
   const fresh = stale
     ? await step('rebuild', () => rebuildSandbox(db, executor, row, watchers))
     : row;
@@ -430,6 +444,7 @@ async function coldWake(
     executor.start(fresh.id, {
       image: resolveImage(db, fresh.template),
       ...shellSpecOf(fresh),
+      ...shellMountsOf(fresh),
     }),
   );
   await watchers?.reapDeferred(fresh.id);

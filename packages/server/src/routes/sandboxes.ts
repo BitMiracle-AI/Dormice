@@ -29,10 +29,16 @@ import {
   resolveSandboxPath,
   type Sandbox,
   type SandboxMetadata,
+  type SandboxMounts,
   type SandboxResourceDefaults,
   type SandboxSpecOverride,
+  stageMountFilesErrorSchema,
+  stageMountFilesRequestSchema,
+  stageMountFilesResponseSchema,
   updateMetadataRequestSchema,
   updateMetadataResponseSchema,
+  updateMountsRequestSchema,
+  updateMountsResponseSchema,
   updatePolicyRequestSchema,
   updatePolicyResponseSchema,
   updateSpecRequestSchema,
@@ -57,6 +63,7 @@ import {
   setDiskGb,
   touch,
   updateMetadata,
+  updateMounts,
   updatePolicy,
   updateSpec,
   updateTemplate,
@@ -72,8 +79,11 @@ import {
   FileNotFoundError,
   FileTooLargeError,
   ImagePullError,
+  MountPublishError,
+  MountStageError,
   NotAFileError,
   PermissionDeniedError,
+  type ShellMounts,
 } from '../executor/executor';
 import { resolveBucketSeconds, resolveWindow } from '../history';
 import { httpError } from '../http-error';
@@ -89,6 +99,16 @@ import {
   lifecycleMetrics,
   meterStage,
 } from '../lifecycle-metrics';
+import {
+  canonicalMounts,
+  isEmptyMounts,
+  l0Target,
+  mountsEqual,
+  mountsView,
+  parseMounts,
+  serializeMounts,
+  unknownDatasets,
+} from '../mounts';
 import { logSandboxOperations } from '../operation-log';
 import { ArchiveDisabledError, resolvePolicy } from '../policy';
 import { runInUse } from '../sandbox-use';
@@ -113,6 +133,10 @@ type AcquireOutcome =
       /** Whether this acquire ran the home prefill (only ever on create). */
       prefilled: boolean;
       row: SandboxRow;
+      /** The shell's mounts reading, taken in the slot — only for a row with a declaration. */
+      shell?: ShellMounts | null;
+      /** The private sources' staged bytes, read in the slot — only for a row declaring one. */
+      staged?: Record<string, number>;
     }
   | { status: 'restoring'; row: SandboxRow; progress: RestoreProgress };
 
@@ -137,6 +161,8 @@ function toSandbox(
   row: SandboxRow,
   self: Self,
   defaults: SandboxResourceDefaults,
+  shell?: ShellMounts | null,
+  staged?: Record<string, number>,
 ): Sandbox {
   return {
     id: row.id,
@@ -166,6 +192,10 @@ function toSandbox(
             cause: row.lastExitCause,
           }
         : null,
+    // Dormice#33: always present on a daemon that understands mounts — its
+    // absence is how a caller tells an older node, which silently drops the
+    // acquire key (design §1.6 #4).
+    mounts: mountsView(row, shell, staged),
   };
 }
 
@@ -197,8 +227,47 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
 
   // The single-row view: defaults read live so a console edit shows in the
   // very next response. List responses read the defaults once instead.
-  const view = (row: SandboxRow) =>
-    toSandbox(row, self, readRuntimeSettings(db).sandboxDefaults);
+  const view = (
+    row: SandboxRow,
+    shell?: ShellMounts | null,
+    staged?: Record<string, number>,
+  ) =>
+    toSandbox(
+      row,
+      self,
+      readRuntimeSettings(db).sandboxDefaults,
+      shell,
+      staged,
+    );
+
+  // The acquire answer's mounts reading: a pure observation of the shell,
+  // taken only for a row that declared something — a row without a
+  // declaration never costs an inspect (P5).
+  const shellMountsFor = async (row: SandboxRow) =>
+    row.mounts !== null ? executor.mountsOf(row.id) : undefined;
+
+  // Review decision ⑦: the acquire answer also reads how much each
+  // private source holds — the sources are a cache an archive drops, so a
+  // restored sandbox answers 0 and its caller knows to stage again. Only
+  // for a row declaring a private mount (P5); a read that fails costs the
+  // answer its stagedBytes, never the acquire.
+  const stagedFor = async (
+    row: SandboxRow,
+  ): Promise<Record<string, number> | undefined> => {
+    const declared = parseMounts(row.mounts);
+    if (!declared?.readonly?.some((m) => m.source.kind === 'private')) {
+      return undefined;
+    }
+    try {
+      return await executor.stagedBytesOf(row.id);
+    } catch (error) {
+      app.log.warn(
+        { id: row.id, err: error },
+        'sandbox.staged_bytes_unreadable',
+      );
+      return undefined;
+    }
+  };
 
   // Both verbs run inside the key's queue slot (see KeyedQueue): each is a
   // check followed by an act with seconds of executor work in between, and
@@ -213,6 +282,7 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     template: string | null,
     metadata: string | null,
     spec: SandboxSpecOverride | undefined,
+    mounts: SandboxMounts | undefined,
     reqId: string,
   ): Promise<AcquireOutcome> {
     const existing = findByName(db, name);
@@ -250,13 +320,17 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       // then refresh the idle clock — an acquire is what "activity" means.
       // Requested template and metadata are not applied: like policy, they
       // take effect only when this acquire creates the sandbox (metadata
-      // has its own update verb, updateMetadata).
+      // has its own update verb, updateMetadata). Mounts likewise: a
+      // declaration lands only at birth; updateMounts is its update verb.
       const awake = await wakeSandbox(db, executor, existing, watchers);
+      const row = touch(db, awake.id);
       return {
         status: 'ready',
         created: false,
         prefilled: false,
-        row: touch(db, awake.id),
+        row,
+        shell: await shellMountsFor(row),
+        staged: await stagedFor(row),
       };
     }
 
@@ -280,28 +354,39 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     const prefillHome =
       template !== null &&
       config.DORMICE_HOME_PREFILL_TEMPLATES.includes(template);
+    // Dormice#33: an empty declaration is no declaration — the executor is
+    // asked exactly what it always was, and the row stores NULL (P5).
+    const declared =
+      mounts !== undefined && !isEmptyMounts(mounts)
+        ? canonicalMounts(mounts)
+        : undefined;
     await executor.create(id, {
       image: resolveImage(db, template),
       prefillHome,
       ...spec,
+      ...(declared ? { mounts: declared } : {}),
       // The phases inside the executor log against the ledger name and
       // this request, not the bare id — a 30s birth must be readable as
       // pull vs prefill vs launch from the journal alone (Dormice#4).
       origin: { name, reqId },
     });
+    const row = createSandbox(db, {
+      id,
+      name,
+      nodeId: config.DORMICE_NODE_ID,
+      policy,
+      template,
+      metadata,
+      spec,
+      mounts: declared ? serializeMounts(declared) : null,
+    });
     return {
       status: 'ready',
       created: true,
       prefilled: prefillHome,
-      row: createSandbox(db, {
-        id,
-        name,
-        nodeId: config.DORMICE_NODE_ID,
-        policy,
-        template,
-        metadata,
-        spec,
-      }),
+      row,
+      shell: await shellMountsFor(row),
+      staged: await stagedFor(row),
     };
   }
 
@@ -376,7 +461,14 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       },
     },
     async (request, reply) => {
-      const { name, policy: override, template, metadata, spec } = request.body;
+      const {
+        name,
+        policy: override,
+        template,
+        metadata,
+        spec,
+        mounts,
+      } = request.body;
 
       // Validate the policy before taking the key's slot, so a queued
       // rejection can only come from the work itself, never from another
@@ -417,6 +509,16 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
         });
       }
 
+      // Same placement again (Dormice#33): shape errors are the schema's
+      // 400; an unknown dataset is this check's — on the wake path too,
+      // where the declaration would not apply.
+      const unknown = unknownDatasets(mounts);
+      if (unknown.length > 0) {
+        return reply.code(400).send({
+          message: `unknown dataset '${unknown[0]}' — dataset mounts need the dataset registered on this node (not available yet)`,
+        });
+      }
+
       // Queue wait vs slot work split at the task's own first line: the
       // wait is contention on the name's slot (a retry held behind a slow
       // birth reads as wait, not work), the rest is provisioning. Both
@@ -435,6 +537,7 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
               template ?? null,
               serializeMetadata(metadata),
               spec,
+              mounts,
               request.id,
             );
           } catch (error) {
@@ -488,7 +591,7 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       return {
         status: 'ready' as const,
         created: outcome.created,
-        sandbox: view(outcome.row),
+        sandbox: view(outcome.row, outcome.shell, outcome.staged),
       };
     },
   );
@@ -1083,6 +1186,166 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
         { label: 'updateSpec' },
       );
       return { sandbox: view(row) };
+    },
+  );
+
+  // Dormice#33: the declaration's update verb — updateSpec's manners. A
+  // pure ledger write (replace, not merge): no container work, no wake, no
+  // touch; the next cold wake's convergence swaps the shell, and
+  // rebuildSandbox is the "now" door. Legal in every state: like spec, the
+  // declaration is a ledger attribute an archived sandbox carries across
+  // its restore.
+  app.post(
+    '/updateMounts',
+    {
+      schema: {
+        body: updateMountsRequestSchema,
+        response: {
+          200: updateMountsResponseSchema,
+          400: z.object({ message: z.string() }),
+        },
+      },
+    },
+    async (request, reply) => {
+      const { name, mounts } = request.body;
+      // acquire's placement: needs no row, answers before the slot.
+      const unknown = unknownDatasets(mounts);
+      if (unknown.length > 0) {
+        return reply.code(400).send({
+          message: `unknown dataset '${unknown[0]}' — dataset mounts need the dataset registered on this node (not available yet)`,
+        });
+      }
+      const row = await locks.run(
+        name,
+        async () => {
+          const existing = findByName(db, name);
+          if (!existing) {
+            throw httpError(
+              404,
+              `no sandbox named "${name}" — acquire it first`,
+            );
+          }
+          const current = parseMounts(existing.mounts);
+          if (mountsEqual(current, mounts)) {
+            // The goal state already holds; a no-op writes no history.
+            return existing;
+          }
+          // A row that never declared anything and is asked for nothing
+          // stays NULL (caught above); one that did and is cleared keeps a
+          // non-NULL "{}", so its next wake still asks the shell and swaps
+          // the declared binds away.
+          const updated = updateMounts(
+            db,
+            existing.id,
+            serializeMounts(mounts),
+          );
+          request.log.info(
+            {
+              sandbox: name,
+              id: updated.id,
+              from: existing.mounts,
+              to: updated.mounts,
+            },
+            'sandbox mounts changed; applies at the next cold wake',
+          );
+          return updated;
+        },
+        { label: 'updateMounts' },
+      );
+      return { sandbox: view(row) };
+    },
+  );
+
+  // Dormice#33: host-side staging into a private read-only mount (design
+  // §2.1 stage 1a). Never enters the container — any container state, or
+  // none, will do — so it neither wakes nor touches: staging is not the
+  // sandbox's activity. Exclusive slot: it must not race a destroy or an
+  // archive removing the sources, and two batches into one sandbox's
+  // quota must not interleave.
+  app.post(
+    '/stageMountFiles',
+    {
+      // writeFiles' body ceiling: a batch of base64 files is the same shape.
+      bodyLimit: WRITE_FILES_BODY_LIMIT_BYTES,
+      schema: {
+        body: stageMountFilesRequestSchema,
+        response: {
+          200: stageMountFilesResponseSchema,
+          400: z.object({ message: z.string() }),
+          409: z.object({ message: z.string() }),
+          413: z.object({ message: z.string() }),
+          500: stageMountFilesErrorSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const { name, mount, files } = request.body;
+      return locks.run(
+        name,
+        async () => {
+          const existing = usableRow(name);
+          const declared = parseMounts(existing.mounts);
+          const entry = declared?.readonly?.find((m) => m.name === mount);
+          if (entry?.source.kind !== 'private') {
+            throw httpError(
+              400,
+              `sandbox "${name}" declares no private read-only mount "${mount}" — declare it (acquire or updateMounts) first`,
+            );
+          }
+          let stagedBytes: number;
+          try {
+            ({ stagedBytes } = await executor.stageMountFiles(
+              existing.id,
+              mount,
+              files.map((f) => ({
+                path: f.path,
+                content: Buffer.from(f.contentBase64, 'base64'),
+              })),
+            ));
+          } catch (error) {
+            if (error instanceof MountStageError) {
+              throw httpError(
+                error.reason === 'quota' ? 413 : 400,
+                error.message,
+              );
+            }
+            if (error instanceof MountPublishError) {
+              // Review F5 part 2: a host error mid-publish — or before it,
+              // with a take-back the host refused (r5) — is ours (5xx).
+              // Each file holds its old or its new bytes, never torn; the
+              // body names which, path by path as the request gave them
+              // (r4), and the batch retried whole converges: leftover
+              // temps are tried again for removal before the retry's quota
+              // check (r5). Its unpublished paths alone only when the
+              // message offers them (r6): not when `unpublished` is empty
+              // (a directory fsync failed after every rename), nor when a
+              // directory fsync failed too, nor after a failure before
+              // publishing (r7: no directory synced at all).
+              request.log.error(
+                {
+                  err: error,
+                  sandbox: name,
+                  mount,
+                  published: error.published.length,
+                  unpublished: error.unpublished.length,
+                },
+                'request failed',
+              );
+              return reply.code(500).send({
+                message: error.message,
+                published: error.published,
+                unpublished: error.unpublished,
+              });
+            }
+            throw error;
+          }
+          return {
+            files: files.map((f) => ({ path: `${l0Target(mount)}/${f.path}` })),
+            stagedBytes,
+          };
+        },
+        { label: 'stageMountFiles' },
+      );
     },
   );
 

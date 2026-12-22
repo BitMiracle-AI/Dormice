@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { SandboxMounts } from '@dormice/shared';
 
 /**
  * What a container runtime can observe about a container. Coarser than the
@@ -340,6 +341,127 @@ export interface ShellOptions {
   cpus?: number;
   /** Memory cap of this shell, GiB; absent means the executor's live default. */
   memoryGb?: number;
+  /**
+   * Declared mounts this shell is born with (Dormice#33), canonical and
+   * non-empty (mounts.ts shellMountsOf); absent means none — the shell's
+   * Binds are then exactly the home bind and the persist binds, byte for
+   * byte what they were before declared mounts existed (P5). Like the
+   * image, a property of the shell fixed at its birth.
+   */
+  mounts?: SandboxMounts;
+}
+
+/**
+ * The declared mounts of a shell as the runtime holds them — imageOf's
+ * and limitsOf's sibling, read by the wake convergence and the acquire
+ * answer.
+ */
+export interface ShellMounts {
+  /**
+   * The declaration the shell was born for (its birth intent — the docker
+   * executor's label); null for a shell born without one.
+   */
+  declared: SandboxMounts | null;
+  /**
+   * What the shell's actual Binds hold, per declared container target
+   * (`/mnt/l0/<name>`, `/mnt/session/sessions`): every target `declared`
+   * names, plus any declared-target bind the shell carries that its
+   * declaration does not account for (always drifted). Review F3: the
+   * convergence trusts the tuples, not the label alone.
+   */
+  targets: Record<string, ShellMountVerdict>;
+}
+
+/**
+ * How a shell carries one declared target:
+ *   mounted — exactly the (source, target, mode) bind the daemon derives
+ *   skipped — no bind, and the source cannot be used right now (a link or
+ *             a non-directory where it must be): a safe skip, which a
+ *             rebuild would only repeat — so it never triggers one
+ *   unprepared — no bind, because the shell's birth failed to PREPARE
+ *             the source (a host error making the sessions directory, no
+ *             room under the private sources' entry limit — review F3
+ *             part 2) and it is still not there (or probing it still fails
+ *             with a host error, r4): a rebuild would only fail
+ *             the same way, so it never triggers one; the wake convergence
+ *             retries the preparation instead, and the target turns
+ *             drifted (one swap) once that succeeds
+ *   drifted — anything else: a different tuple, a bind the declaration
+ *             does not account for, or no bind while the source is usable
+ *             now (or merely absent, which a birth makes); the wake
+ *             convergence swaps the shell
+ */
+export type ShellMountVerdict =
+  | 'mounted'
+  | 'skipped'
+  | 'unprepared'
+  | 'drifted';
+
+/** One file of a stageMountFiles batch: a path relative to the mount, and its bytes. */
+export interface StagedFile {
+  path: string;
+  content: Buffer;
+}
+
+/**
+ * stageMountFiles refused the batch for a reason that is the caller's —
+ * a path that runs into something that is not a regular file or directory
+ * ('conflict'), a path the host cannot spell (past PATH_MAX once rooted
+ * under the node's data dir — 'invalid', review F5), or a batch that would
+ * push the sandbox's private sources past MOUNT_PRIVATE_QUOTA_BYTES /
+ * MOUNT_PRIVATE_MAX_ENTRIES ('quota'). Refused before anything of the
+ * batch is made or written — but the temps an earlier failed staging of
+ * the sandbox left behind may already have been swept (r5), so the tree
+ * is as it was less those (r6). Routes map it to a 4xx.
+ */
+export class MountStageError extends Error {
+  constructor(
+    message: string,
+    readonly reason: 'conflict' | 'invalid' | 'quota',
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * stageMountFiles failed with the host's fault (review F5 part 2), not
+ * the caller's: while PUBLISHING — every file written and fsynced to its
+ * temp, the renames begun — or (r5) before any rename landed but with a
+ * take-back the host refused, so the tree is not as it was and a 4xx
+ * would lie. Each rename is atomic on its own (design §2.1: single-file
+ * atomic, not batch atomic), so `published` files hold their new bytes
+ * and `unpublished` ones their old (or none). Every temp not renamed and
+ * every directory the call made is removed, best-effort: one that cannot
+ * be is logged sandbox.mount_cleanup_failed and counted in the message
+ * (r4). Both lists are paths relative to the mount, as the batch gave
+ * them; a file the target already held byte for byte counts as
+ * published. Retrying the batch WHOLE always converges, at the quota's
+ * edge too: such files cost nothing and are not rewritten (r4), every
+ * directory the batch lands in is synced again, and a temp a failed
+ * cleanup left is tried again for removal by the next staging before its
+ * quota check (r5). Staging only the `unpublished` ones converges too —
+ * but only when it is non-empty AND the published ones' directories were
+ * synced (r6): a directory fsync failing after every rename leaves
+ * `unpublished` empty (all published, durability unconfirmed — the batch
+ * whole is the only retry), and one failing after a rename failed is
+ * named in the message, which then offers the batch whole alone (the
+ * unpublished ones may land in other directories). A failure before any
+ * rename (r7) syncs no directory, so its `published` — files the target
+ * already held — are bytes in place, durability unconfirmed: the batch
+ * whole is its only retry too. The bound: a leftover
+ * the host keeps refusing to remove stays counted (logged each time)
+ * until it can be removed, an archive or a destroy; a leftover empty
+ * directory stays one entry until the source is reclaimed. Routes map it
+ * to a 500 whose body carries both lists.
+ */
+export class MountPublishError extends Error {
+  constructor(
+    message: string,
+    readonly published: string[],
+    readonly unpublished: string[],
+  ) {
+    super(message);
+  }
 }
 
 /**
@@ -622,6 +744,70 @@ export interface Executor {
    * ledger to swap shells whose limits drifted from the spec in force.
    */
   limitsOf(sandboxId: string): Promise<ShellLimits | null>;
+  /**
+   * The declared mounts of the sandbox's current shell — imageOf's and
+   * limitsOf's sibling, same rules: a property of the shell, null when no
+   * container object exists, a pure read that never wakes anything. The
+   * wake convergence compares `declared` against the ledger's declaration
+   * to swap a shell born for different mounts. `converge` (the cold
+   * wake's own read, which is about to start the shell anyway) lifts the
+   * "pure read" for the two things the verdicts depend on (review F3):
+   * a shell that is not running has its disk mounted first, exactly as
+   * start() would — after a host reboot the disk is not mounted, its
+   * overlay marker unreadable, and the HOME root a sessions tuple is held
+   * to would read as the legacy one, a correct overlay tuple as drifted
+   * (part 1); and targets the shell's birth recorded unprepared have their
+   * preparation retried (part 2, see ShellMountVerdict). Without it the
+   * read makes and mounts nothing.
+   */
+  mountsOf(
+    sandboxId: string,
+    opts?: { converge?: boolean },
+  ): Promise<ShellMounts | null>;
+  /**
+   * Writes files into one of the sandbox's private read-only mount
+   * sources, HOST-side (design §2.1 stage 1a): never through the
+   * container, so it works in any container state — or with none — and
+   * never wakes anything. Paths are relative to the mount; parents are
+   * created; the batch is one set — a path given twice or running through
+   * another of the batch is MountStageError('conflict') (review F7); every
+   * file is written to a short same-directory temp, fsynced, and only when
+   * all are written renamed into place — a refusal or a failed write
+   * publishes nothing; the renames publish file by file, each one atomic
+   * (design §2.1), and a failure among them removes every temp not yet
+   * renamed and throws MountPublishError naming what was and was not
+   * published (review F5; retrying the batch whole converges — a file
+   * whose target already holds exactly its bytes is left untouched and
+   * costs no quota, r4; a temp a refused cleanup left is removed before
+   * the next staging's quota check, r5; a take-back refused before any
+   * rename is that same MountPublishError, nothing published, r5) — and
+   * only ever as a regular file: a path running into anything else throws
+   * MountStageError('conflict'); a path whose full host path would pass
+   * PATH_MAX, or a segment spelled like a staging temp
+   * (MOUNT_STAGE_TEMP_NAME, reserved — r5), throws
+   * MountStageError('invalid'). The batch is refused
+   * up front with MountStageError('quota') when, at its PEAK (replaced
+   * files and their temps coexist), it would push the sandbox's private
+   * sources past MOUNT_PRIVATE_QUOTA_BYTES or MOUNT_PRIVATE_MAX_ENTRIES
+   * (review F6); a file already holding its incoming bytes is not part of
+   * that peak. The disk must
+   * exist ("disk ... is absent, cannot stage"). Answers the bytes held in
+   * the sandbox's private sources afterwards, every mount summed.
+   */
+  stageMountFiles(
+    sandboxId: string,
+    mount: string,
+    files: StagedFile[],
+  ): Promise<{ stagedBytes: number }>;
+  /**
+   * The read side of staging (review decision ⑦): the bytes each
+   * private mount source holds right now, by mount name — a source never
+   * staged into (or emptied by an archive, a restore, a removed disk: the
+   * sources are a cache outside the disk) is absent from the record. A
+   * pure host-side read: never wakes, never creates a directory. Throws
+   * when the sources' host chain is not provably real directories.
+   */
+  stagedBytesOf(sandboxId: string): Promise<Record<string, number>>;
   /**
    * How the shell's processes ended — only meaningful for a stopped shell,
    * so null for anything else: absent (no shell), running or paused (not
