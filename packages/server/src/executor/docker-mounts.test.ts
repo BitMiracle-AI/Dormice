@@ -33,7 +33,7 @@ import {
   UNPREPARED_LABEL,
   UnsafeMountSourceError,
 } from './docker-mounts';
-import { MountStageError } from './executor';
+import { MountPublishError, MountStageError } from './executor';
 
 /**
  * The host's mount table, for the tests that need one (review F3 part 1:
@@ -63,7 +63,7 @@ vi.mock('execa', () => ({
 vi.mock('node:fs/promises', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:fs/promises')>();
   // Not root here: chown becomes a no-op instead of EPERM. rename is the
-  // real one, spied.
+  // real one, spied so a test can fail one publish (review F5 part 2).
   return {
     ...original,
     chown: vi.fn(async () => {}),
@@ -838,7 +838,7 @@ describe('stageMountFiles (host side)', () => {
         { path: p, content: Buffer.from('x') },
       ]);
       await expect(refused).rejects.toThrow(MountStageError);
-      await expect(refused).rejects.toMatchObject({ reason: 'conflict' });
+      await expect(refused).rejects.toMatchObject({ reason: 'invalid' });
     }
   });
 
@@ -873,6 +873,107 @@ describe('stageMountFiles (host side)', () => {
   /** Every path below dir, relative — the whole tree, to assert a refusal left it as it was. */
   const treeOf = async (dir: string): Promise<string[]> =>
     (await readdir(dir, { recursive: true })).map(String).sort();
+
+  /** A relative path whose staging spells a host path of exactly `bytes` bytes (the target itself the longest). */
+  const pathOfBytes = (mountDir: string, bytes: number): string => {
+    const segs: string[] = [];
+    let remaining = bytes - Buffer.byteLength(mountDir) - 1;
+    while (remaining > 250) {
+      segs.push('d'.repeat(150));
+      remaining -= 151;
+    }
+    segs.push('f'.repeat(remaining));
+    return segs.join('/');
+  };
+
+  it('review F5 (r3): a path whose full host path passes PATH_MAX is refused up front — ASCII or multibyte, many segments each legal — nothing made', async () => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    const before = await treeOf(path.join(dataDir, 'mounts'));
+    for (const p of [
+      pathOfBytes(source, 4096),
+      Array.from({ length: 30 }, () => 's'.repeat(200)).join('/'),
+      // 1402 JS characters, 4162 UTF-8 bytes: every segment 180 bytes.
+      Array.from({ length: 23 }, () => '€'.repeat(60)).join('/'),
+    ]) {
+      const refused = executor.stageMountFiles('sb1', 'attachments', [
+        { path: 'ok', content: Buffer.from('x') },
+        { path: p, content: Buffer.from('x') },
+      ]);
+      await expect(refused).rejects.toThrow(MountStageError);
+      await expect(refused).rejects.toMatchObject({ reason: 'invalid' });
+    }
+    expect(await treeOf(path.join(dataDir, 'mounts'))).toEqual(before);
+  });
+
+  it.skipIf(process.platform !== 'linux')(
+    'review F5 (r3): a host path of exactly MOUNT_PATH_MAX_BYTES stages; one byte more is refused',
+    async () => {
+      const { executor, dataDir } = await harness();
+      await executor.create('sb1', { mounts: ATTACHMENTS });
+      const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+      const p = pathOfBytes(source, 4095);
+      await executor.stageMountFiles('sb1', 'attachments', [
+        { path: p, content: Buffer.from('edge') },
+      ]);
+      expect(await readFile(path.join(source, p), 'utf8')).toBe('edge');
+      await expect(
+        executor.stageMountFiles('sb1', 'attachments', [
+          { path: pathOfBytes(source, 4096), content: Buffer.from('x') },
+        ]),
+      ).rejects.toMatchObject({ reason: 'invalid' });
+    },
+  );
+
+  it('review F5 part 2 (r3): a rename failing midway publishes file by file — published ones new, the rest old, every unpublished temp and made directory removed; the retry converges', async () => {
+    const { executor, dataDir, lines } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    await executor.stageMountFiles('sb1', 'attachments', [
+      { path: 'keep', content: Buffer.from('old') },
+    ]);
+    const real = (
+      await vi.importActual<typeof import('node:fs/promises')>(
+        'node:fs/promises',
+      )
+    ).rename;
+    vi.mocked(rename)
+      .mockImplementationOnce(real)
+      .mockImplementationOnce(async () => {
+        throw Object.assign(new Error('EIO: i/o error, rename'), {
+          code: 'EIO',
+        });
+      });
+    const batch = [
+      { path: 'a', content: Buffer.from('new-a') },
+      { path: 'keep', content: Buffer.from('new') },
+      { path: 'sub/dir/c', content: Buffer.from('new-c') },
+    ];
+    const failed = executor.stageMountFiles('sb1', 'attachments', batch);
+    await expect(failed).rejects.toThrow(MountPublishError);
+    await expect(failed).rejects.toMatchObject({
+      published: ['a'],
+      unpublished: ['keep', 'sub/dir/c'],
+      message: expect.stringMatching(/retry the batch/),
+    });
+    expect(await readFile(path.join(source, 'a'), 'utf8')).toBe('new-a');
+    expect(await readFile(path.join(source, 'keep'), 'utf8')).toBe('old');
+    // No temp anywhere, and the directories only the unpublished file
+    // needed are gone with it.
+    expect(await treeOf(source)).toEqual(['a', 'keep']);
+    expect(
+      lines.find((l) => l.msg === 'sandbox.mount_publish_failed')?.fields,
+    ).toMatchObject({ sandboxId: 'sb1', published: 1, unpublished: 2 });
+    // The batch is idempotent: retried whole, it converges.
+    expect(await executor.stageMountFiles('sb1', 'attachments', batch)).toEqual(
+      { stagedBytes: 13 },
+    );
+    expect(await readFile(path.join(source, 'keep'), 'utf8')).toBe('new');
+    expect(await readFile(path.join(source, 'sub/dir/c'), 'utf8')).toBe(
+      'new-c',
+    );
+  });
 
   it("review F6 (r3): a new mount's own source directories are counted before any is made — a refusal leaves the tree exactly as it was", async () => {
     const { executor, dataDir } = await harness();

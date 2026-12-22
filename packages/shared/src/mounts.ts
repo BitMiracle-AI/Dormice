@@ -84,6 +84,17 @@ export const MOUNT_STAGE_MAX_FILES = 1_024;
  */
 export const MOUNT_PATH_SEGMENT_MAX_BYTES = 255;
 
+/**
+ * The longest host path the daemon will spell, in UTF-8 bytes — Linux
+ * PATH_MAX (4096) less its terminating NUL. A staged file's path is
+ * bounded by it twice (review F5): the schema bounds the relative path in
+ * BYTES (a JS length of 4096 can be three times that in UTF-8), and the
+ * daemon bounds the full host path — data dir, source directory, the file
+ * and its temp — before anything is made, so an over-long path is a 400,
+ * never an ENAMETOOLONG 500.
+ */
+export const MOUNT_PATH_MAX_BYTES = 4095;
+
 export const mountSourceSchema = z.discriminatedUnion('kind', [
   /** A per-sandbox directory the daemon fills host-side (stageMountFiles). */
   z.object({ kind: z.literal('private') }),

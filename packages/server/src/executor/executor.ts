@@ -404,14 +404,38 @@ export interface StagedFile {
 
 /**
  * stageMountFiles refused the batch for a reason that is the caller's —
- * a path that runs into something that is not a regular file or directory,
- * or a batch that would push the sandbox's private sources past
- * MOUNT_PRIVATE_QUOTA_BYTES. Routes map it to a 4xx.
+ * a path that runs into something that is not a regular file or directory
+ * ('conflict'), a path the host cannot spell (past PATH_MAX once rooted
+ * under the node's data dir — 'invalid', review F5), or a batch that would
+ * push the sandbox's private sources past MOUNT_PRIVATE_QUOTA_BYTES /
+ * MOUNT_PRIVATE_MAX_ENTRIES ('quota'). Refused before anything is made or
+ * written. Routes map it to a 4xx.
  */
 export class MountStageError extends Error {
   constructor(
     message: string,
-    readonly reason: 'conflict' | 'quota',
+    readonly reason: 'conflict' | 'invalid' | 'quota',
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * stageMountFiles failed while PUBLISHING (review F5 part 2): every file
+ * was written and fsynced to its temp, and the renames into place had
+ * begun. Each rename is atomic on its own (design §2.1: single-file
+ * atomic, not batch atomic), so `published` files hold their new bytes
+ * and `unpublished` ones their old (or none) — every temp not renamed has
+ * been removed. A directory fsync failing after every rename leaves
+ * `unpublished` empty: all published, durability unconfirmed. The batch is
+ * idempotent: retrying it whole converges. Routes map it to a 5xx that
+ * says so.
+ */
+export class MountPublishError extends Error {
+  constructor(
+    message: string,
+    readonly published: string[],
+    readonly unpublished: string[],
   ) {
     super(message);
   }
@@ -725,9 +749,14 @@ export interface Executor {
    * created; the batch is one set — a path given twice or running through
    * another of the batch is MountStageError('conflict') (review F7); every
    * file is written to a short same-directory temp, fsynced, and only when
-   * all are written renamed into place — a failure publishes nothing
-   * (review F5) — and only ever as a regular file: a path running into
-   * anything else throws MountStageError('conflict'). The batch is refused
+   * all are written renamed into place — a refusal or a failed write
+   * publishes nothing; the renames publish file by file, each one atomic
+   * (design §2.1), and a failure among them removes every temp not yet
+   * renamed and throws MountPublishError naming what was and was not
+   * published (review F5; the batch is idempotent — retry it whole) — and
+   * only ever as a regular file: a path running into anything else throws
+   * MountStageError('conflict'); a path whose full host path would pass
+   * PATH_MAX throws MountStageError('invalid'). The batch is refused
    * up front with MountStageError('quota') when, at its PEAK (replaced
    * files and their temps coexist), it would push the sandbox's private
    * sources past MOUNT_PRIVATE_QUOTA_BYTES or MOUNT_PRIVATE_MAX_ENTRIES

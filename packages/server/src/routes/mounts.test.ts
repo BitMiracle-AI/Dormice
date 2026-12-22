@@ -9,6 +9,7 @@ import { MemStore } from '../archive/mem-store';
 import { loadConfig } from '../config';
 import { migrateDb, openDb } from '../db/db';
 import { findByName } from '../db/ledger';
+import { MountPublishError } from '../executor/executor';
 import { FakeExecutor } from '../executor/fake';
 import { KeyedQueue } from '../keyed-queue';
 import { setLifecycleLogger } from '../lifecycle';
@@ -659,6 +660,10 @@ describe('POST /stageMountFiles', () => {
     ['a path running through another of the batch (review F7)', ['x', 'x/y']],
     ['a segment past 255 bytes (review F5)', ['n'.repeat(256)]],
     [
+      'a multibyte path past 4095 UTF-8 bytes though under 4096 JS characters (review F5, r3)',
+      [Array.from({ length: 23 }, () => '€'.repeat(60)).join('/')],
+    ],
+    [
       'more than MOUNT_STAGE_MAX_FILES files (review F6)',
       Array.from({ length: 1025 }, (_, i) => `f${i}`),
     ],
@@ -678,6 +683,25 @@ describe('POST /stageMountFiles', () => {
         executor.mountFileOf(sandbox.id, 'attachments', p),
       ).toBeUndefined();
     }
+  });
+
+  it('review F5 part 2: a publish failure is a 500 naming what was and was not published', async () => {
+    const { app, executor } = testApp();
+    await acquire(app, { name: 'alice', mounts: ATTACHMENTS });
+    vi.spyOn(executor, 'stageMountFiles').mockRejectedValueOnce(
+      new MountPublishError(
+        'mount attachments: publishing failed after 1 of 2 files (EIO); each file holds its old or its new bytes, every unpublished temp is removed — retry the batch',
+        ['a'],
+        ['b'],
+      ),
+    );
+    const res = await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files: ['a', 'b'].map((p) => ({ path: p, contentBase64: b64(p) })),
+    });
+    expect(res.statusCode).toBe(500);
+    expect(res.json().message).toMatch(/after 1 of 2 files.*retry the batch/);
   });
 
   it('review F5: names that merely start with dots, and a 255-byte segment, stage with a 200 — schema and daemon apply one rule', async () => {

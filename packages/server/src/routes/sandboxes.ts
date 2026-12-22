@@ -78,6 +78,7 @@ import {
   FileNotFoundError,
   FileTooLargeError,
   ImagePullError,
+  MountPublishError,
   MountStageError,
   NotAFileError,
   PermissionDeniedError,
@@ -1305,6 +1306,12 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
                 error.reason === 'quota' ? 413 : 400,
                 error.message,
               );
+            }
+            if (error instanceof MountPublishError) {
+              // Review F5 part 2: a host error mid-publish is ours (5xx),
+              // and its message names what was published — each file old
+              // or new, never torn, no temp left; the batch is idempotent.
+              throw httpError(500, error.message);
             }
             throw error;
           }

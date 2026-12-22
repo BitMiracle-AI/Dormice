@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { fileContentSchema } from './files';
 import {
+  MOUNT_PATH_MAX_BYTES,
   MOUNT_PATH_SEGMENT_MAX_BYTES,
   MOUNT_STAGE_MAX_FILES,
   mountNameSchema,
@@ -38,15 +39,19 @@ export type UpdateMountsResponse = z.infer<typeof updateMountsResponseSchema>;
 /**
  * A file's path inside one private mount: relative, `/`-separated, no
  * empty, `.` or `..` segment, no NUL, no segment longer than
- * MOUNT_PATH_SEGMENT_MAX_BYTES — it can only name something under the
+ * MOUNT_PATH_SEGMENT_MAX_BYTES, no more than MOUNT_PATH_MAX_BYTES in all
+ * (UTF-8 bytes, not JS length) — it can only name something under the
  * mount's own directory, and the daemon applies exactly this rule again
- * (review F5): a segment merely starting with dots, like `..notes`, is an
- * ordinary name on both sides.
+ * (review F5), plus the full host path's own bound. Only `.` and `..`
+ * themselves are special: a name that merely starts with a dot (`..notes`,
+ * `...`, `.env`) is an ordinary name on both sides.
  */
 export const mountFilePathSchema = z
   .string()
   .min(1)
-  .max(4096)
+  .refine((p) => new TextEncoder().encode(p).length <= MOUNT_PATH_MAX_BYTES, {
+    message: `mount file path must be at most ${MOUNT_PATH_MAX_BYTES} bytes`,
+  })
   .refine(
     (p) =>
       !p.includes('\0') &&
@@ -103,16 +108,22 @@ function batchConflict(paths: string[]): string | null {
  * it does not refresh the idle clock. Inside the sandbox the files appear
  * under `/mnt/l0/<mount>/`, read-only.
  *
- * Each file is published atomically (same-directory temp file, fsync,
- * rename); parents are created; an existing file is replaced. Only regular
- * files are ever written: a path that runs into a directory or anything
- * else that is not a regular file is refused. The batch is one
- * set (review F7): each path at most once, none running through another
- * of the batch — a 400 otherwise — and the answer lists every input, each
- * published. Every file is written to a short same-directory temp first;
- * only when all are written are they renamed into place, so a refusal or
- * a failed write publishes nothing. The sandbox's private sources
- * together are capped at MOUNT_PRIVATE_QUOTA_BYTES and
+ * Each file is published atomically ON ITS OWN (same-directory temp file,
+ * fsync, rename — design §2.1: single-file atomic, not batch atomic);
+ * parents are created; an existing file is replaced. Only regular files
+ * are ever written: a path that runs into a directory or anything else
+ * that is not a regular file is refused. The batch is one set (review
+ * F7): each path at most once, none running through another of the batch
+ * — a 400 otherwise — and the answer lists every input, each published.
+ * Every file is written to a short same-directory temp first; only when
+ * all are written are they renamed into place, so a refusal (4xx) or a
+ * failed write publishes nothing. A failure DURING the renames (a host
+ * error — review F5) is a 500 that names the files already published and
+ * those not: each holds either its old bytes or its new ones, never a
+ * mix, and every temp not renamed has been removed. The batch is
+ * idempotent — retry it whole. A path whose full host path would pass
+ * MOUNT_PATH_MAX_BYTES is a 400 before anything is made. The sandbox's
+ * private sources together are capped at MOUNT_PRIVATE_QUOTA_BYTES and
  * MOUNT_PRIVATE_MAX_ENTRIES, both checked at the staging PEAK — an
  * overwritten file and its replacement coexist until the rename, so
  * replacing 3 GiB with 3 GiB needs 6 GiB of quota for that moment (413).

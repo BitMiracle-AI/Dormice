@@ -7,10 +7,12 @@ import {
   realpath,
   rename,
   rm,
+  rmdir,
 } from 'node:fs/promises';
 import path from 'node:path';
 import {
   L0_MOUNT_ROOT,
+  MOUNT_PATH_MAX_BYTES,
   MOUNT_PATH_SEGMENT_MAX_BYTES,
   MOUNT_PRIVATE_MAX_ENTRIES,
   type SandboxMounts,
@@ -18,6 +20,7 @@ import {
 } from '@dormice/shared';
 import { parseMounts, serializeMounts } from '../mounts';
 import {
+  MountPublishError,
   MountStageError,
   type ShellMounts,
   type ShellMountVerdict,
@@ -764,18 +767,51 @@ function segmentsOf(rel: string): string[] {
         Buffer.byteLength(s) > MOUNT_PATH_SEGMENT_MAX_BYTES,
     )
   ) {
-    throw new MountStageError(`invalid mount path: ${rel}`, 'conflict');
+    throw new MountStageError(`invalid mount path: ${rel}`, 'invalid');
   }
   return segs;
 }
 
+/** The temp's basename: fixed length whatever the target's (review F5 — a 255-byte name plus a prefix would be ENAMETOOLONG). */
+const STAGE_TEMP_BYTES = Buffer.byteLength('.stage-0123456789abcdef.tmp');
+
 /**
  * The temp a file is written to before its rename: same directory (rename
- * stays atomic), short and fixed-length whatever the target's basename
- * (review F5 — a 255-byte name plus a prefix would be ENAMETOOLONG).
+ * stays atomic), short and fixed-length (STAGE_TEMP_BYTES).
  */
 function stageTempName(): string {
   return `.stage-${randomBytes(8).toString('hex')}.tmp`;
+}
+
+/**
+ * Review F5: the longest host path staging `target` spells — the target
+ * itself, or its temp beside it — in UTF-8 bytes. The schema bounds only
+ * the relative path; this is the bound the kernel applies.
+ */
+function hostPathBytes(target: string): number {
+  return Math.max(
+    Buffer.byteLength(target),
+    Buffer.byteLength(path.dirname(target)) + 1 + STAGE_TEMP_BYTES,
+  );
+}
+
+/**
+ * ENAMETOOLONG as the caller's 400 — a host whose own PATH_MAX is shorter
+ * than MOUNT_PATH_MAX_BYTES (not Linux) still never answers 500.
+ */
+function nameTooLong(mount: string, err: unknown): MountStageError | null {
+  return (err as NodeJS.ErrnoException)?.code === 'ENAMETOOLONG'
+    ? new MountStageError(
+        `mount ${mount}: ${(err as Error).message}`,
+        'invalid',
+      )
+    : null;
+}
+
+/** Removes the directories a failed staging made, deepest first; one that is not empty stays. */
+async function removeMadeDirs(made: Iterable<string>): Promise<void> {
+  const dirs = [...made].sort((a, b) => b.length - a.length);
+  for (const d of dirs) await rmdir(d).catch(() => {});
 }
 
 /**
@@ -784,14 +820,19 @@ function stageTempName(): string {
  * another path of the batch, is a conflict — the schema already refused
  * both, refused again here. The whole batch is checked before anything is
  * made or written (review F6: the source's own directories included) —
- * conflicts first, then the quota at the staging PEAK: every replaced file and its replacement coexist until the
+ * conflicts and host-path lengths first (F5), then the quota at the
+ * staging PEAK: every replaced file and its replacement coexist until the
  * renames, so the bytes held before plus every incoming byte must fit,
  * and so must the entries held before plus every temp, every new
  * directory of the batch and the source's own missing `l0`/`<name>`
  * levels. A refusal leaves the tree exactly as it was. Then two phases:
  * every file written to a short same-directory temp ('wx', fsynced) — any
- * failure removes the temps and publishes nothing — then every temp
- * renamed over its target and each directory fsynced. Only regular files are ever created; a path that
+ * failure removes the temps and the directories this call made, and
+ * publishes nothing — then every temp renamed over its target and each
+ * directory fsynced. Each rename is atomic on its own (design §2.1:
+ * single-file atomic); a failure among them removes every temp not yet
+ * renamed and throws MountPublishError naming what was published and what
+ * was not (F5 part 2). Only regular files are ever created; a path that
  * runs through anything that is not a real directory, or ends on anything
  * that is not a regular file, is a conflict. Callers serialize per
  * sandbox (the routes' keyed lock).
@@ -831,6 +872,14 @@ export async function stagePrivateFiles(opts: {
         );
       }
     }
+    // F5: before any lstat could answer ENAMETOOLONG.
+    const bytes = hostPathBytes(path.join(mountDir, rel));
+    if (bytes > MOUNT_PATH_MAX_BYTES) {
+      throw new MountStageError(
+        `mount ${mount}: ${rel} needs a ${bytes}-byte host path, limit ${MOUNT_PATH_MAX_BYTES}`,
+        'invalid',
+      );
+    }
   }
   // F2 + F6: the chain dataDir/mounts/<id>/l0/<mount> is proven — every
   // level that exists a real directory — but nothing is made yet; the
@@ -846,7 +895,12 @@ export async function stagePrivateFiles(opts: {
     for (let i = 0; i < segs.length; i++) {
       cur = path.join(cur, segs[i] as string);
       const last = i === segs.length - 1;
-      const st = sourceAdds > 0 ? null : await lstatOrNull(cur);
+      const st =
+        sourceAdds > 0
+          ? null
+          : await lstatOrNull(cur).catch((err) => {
+              throw nameTooLong(mount, err) ?? err;
+            });
       if (st === null) {
         for (let j = i + 1; j < segs.length; j++) {
           newDirs.add(segs.slice(0, j).join('/'));
@@ -881,15 +935,21 @@ export async function stagePrivateFiles(opts: {
   }
   await ensurePrivateSource(dataDir, sandboxId, mount);
   // Phase 1: every file into its temp. Nothing is published yet.
-  const written: Array<{ tmp: string; target: string }> = [];
+  const written: Array<{ rel: string; tmp: string; target: string }> = [];
+  const madeDirs = new Set<string>();
   try {
     for (const [rel, content] of batch) {
       const target = path.join(mountDir, rel);
       const dir = path.dirname(target);
-      await mkdir(dir, { recursive: true, mode: 0o755 });
+      const first = await mkdir(dir, { recursive: true, mode: 0o755 });
+      if (first !== undefined) {
+        for (let d = dir; d.length >= first.length; d = path.dirname(d)) {
+          madeDirs.add(d);
+        }
+      }
       const tmp = path.join(dir, stageTempName());
       const fh = await open(tmp, 'wx', 0o644);
-      written.push({ tmp, target });
+      written.push({ rel, tmp, target });
       try {
         await fh.writeFile(content);
         await fh.sync();
@@ -901,21 +961,66 @@ export async function stagePrivateFiles(opts: {
     await Promise.all(
       written.map(({ tmp }) => rm(tmp, { force: true }).catch(() => {})),
     );
-    throw err;
+    await removeMadeDirs(madeDirs);
+    throw nameTooLong(mount, err) ?? err;
   }
-  // Phase 2: the renames, then each touched directory made durable.
+  // Phase 2: the renames — each one atomic on its own — then each touched
+  // directory made durable.
+  const published: string[] = [];
   const dirs = new Set<string>();
-  for (const { tmp, target } of written) {
-    await rename(tmp, target);
-    dirs.add(path.dirname(target));
-  }
-  for (const dir of dirs) {
-    const dh = await open(dir, 'r');
-    try {
-      await dh.sync();
-    } finally {
-      await dh.close();
+  const syncDirs = async () => {
+    for (const dir of dirs) {
+      const dh = await open(dir, 'r');
+      try {
+        await dh.sync();
+      } finally {
+        await dh.close();
+      }
     }
+  };
+  try {
+    for (const { rel, tmp, target } of written) {
+      await rename(tmp, target);
+      published.push(rel);
+      dirs.add(path.dirname(target));
+    }
+  } catch (err) {
+    const unpublished = written.slice(published.length);
+    await Promise.all(
+      unpublished.map(({ tmp }) => rm(tmp, { force: true }).catch(() => {})),
+    );
+    await removeMadeDirs(madeDirs);
+    await syncDirs().catch(() => {});
+    const reason = err instanceof Error ? err.message : String(err);
+    opts.log('sandbox.mount_publish_failed', {
+      sandboxId,
+      mount,
+      published: published.length,
+      unpublished: unpublished.length,
+      reason,
+    });
+    throw new MountPublishError(
+      `mount ${mount}: publishing failed after ${published.length} of ${written.length} files (${reason}); each file holds its old or its new bytes, every unpublished temp is removed — retry the batch`,
+      published,
+      unpublished.map((w) => w.rel),
+    );
+  }
+  try {
+    await syncDirs();
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    opts.log('sandbox.mount_publish_failed', {
+      sandboxId,
+      mount,
+      published: published.length,
+      unpublished: 0,
+      reason,
+    });
+    throw new MountPublishError(
+      `mount ${mount}: all ${published.length} files published, but making them durable failed (${reason}) — retry the batch`,
+      published,
+      [],
+    );
   }
   const stagedBytes = before.bytes - replaced + incoming;
   opts.log('sandbox.mount_staged', {
