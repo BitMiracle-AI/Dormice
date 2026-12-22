@@ -8,7 +8,8 @@ import { DockerExecutor } from './docker';
 /**
  * Declared mounts inside a real runsc sandbox (Dormice#33; design
  * scripts/audit/31-s3-mount-binds-design.md §3 S0/P1): a private source is
- * visible read-only — EROFS even for in-sandbox root — staging while the
+ * visible read-only — EROFS for in-sandbox root, EACCES first for the
+ * uid-1000 user (the source is root-owned 0755) — staging while the
  * sandbox runs is visible inside, the sessions mount writes through to
  * the sandbox's own disk, and destroy takes the private source along.
  * Armed exactly like the executor contract exam (Linux, Docker + gVisor,
@@ -65,10 +66,16 @@ describe.skipIf(!armed)('declared mounts under runsc (real engine)', () => {
         'hello l0',
       );
 
-      for (const user of ['user', 'root']) {
+      // Refused for both. The uid-1000 user hits the root-owned 0755
+      // source's permission check first (EACCES); root, past it, hits the
+      // read-only bind (EROFS) — Dormice#34 S0.1, both runsc versions.
+      for (const [user, refusal] of [
+        ['user', /Permission denied/],
+        ['root', /Read-only file system/],
+      ] as const) {
         const write = await sh('touch /mnt/l0/attachments/x 2>&1', user);
         expect(write.exitCode).not.toBe(0);
-        expect(write.stdout).toMatch(/Read-only file system/);
+        expect(write.stdout).toMatch(refusal);
       }
 
       expect(
@@ -89,7 +96,10 @@ describe.skipIf(!armed)('declared mounts under runsc (real engine)', () => {
           readonly: [{ name: 'attachments', source: { kind: 'private' } }],
           sessions: true,
         },
-        mounted: ['/mnt/l0/attachments', '/mnt/session/sessions'],
+        targets: {
+          '/mnt/l0/attachments': 'mounted',
+          '/mnt/session/sessions': 'mounted',
+        },
       });
     } finally {
       await executor.destroy(id).catch(() => {});
