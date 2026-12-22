@@ -264,11 +264,13 @@ while not os.path.exists(STOP) and time.monotonic() < DEADLINE:
         c["oserror"] += 1; continue
     ver, _, rest = b.partition(b"\n"); p, _, h = rest.rpartition(b"\n")
     if ver.isdigit() and h == hashlib.sha256(p).hexdigest().encode():
-        v = int(ver); c["ok"] += 1; last = v
+        v = int(ver); c["ok"] += 1
         if first is None: first = v
-        elif v < first: c["regress"] += 1
+        elif v < last: c["regress"] += 1    # 与上一有效版本比较：高于首版的局部回退（如 0→2→1→…）也判
+        last = v
     else:
         c["torn"] += 1
+print("exit", "stop" if os.path.exists(STOP) else "deadline")   # 正常收尾（stop）与 900s 截止（deadline）区分，供判定区分无效轮
 try:
     b = open(F, "rb").read()
     ver, _, rest = b.partition(b"\n"); p, _, h = rest.rpartition(b"\n")
@@ -297,7 +299,7 @@ cat "$R"
 
 | 步骤 | 命令 | 预期 | 判定 |
 | --- | --- | --- | --- |
-| P1.1 同挂载原子替换 + 宿主并发读 | 上方驱动块（读者先就绪、写者前台、stop 收尾） | `ok`>0、`torn`/`regress`/`absent_after_first` 全 0、末次读 `final 1999 True`（`absent_before_first` 允许） | FAIL：`torn>0`（半截/混版）、`regress>0`、`absent_after_first>0`（首版发布后目录项瞬失 = 替换非原子）、末次读非 True、`writer_rc`≠0（写者失败该轮计无效，重跑）；整轮 `ok=0`（只有 absent）→ 如实判「替换未观测到」，不得静默计 PASS，修复同步/写者后重跑；出现混版即 C4 升级为强制 |
+| P1.1 同挂载原子替换 + 宿主并发读 | 上方驱动块（读者先就绪、写者前台、stop 收尾） | `exit stop` 且 `ok`>0、`torn`/`regress`/`oserror`/`absent_after_first` 全 0、末次读 `final 1999 True`（`absent_before_first` 允许） | FAIL：`torn>0`（半截/混版）、`regress>0`（含高于首版的局部回退，判据=与上一有效版本比较）、`absent_after_first>0`（首版发布后目录项瞬失 = 替换非原子）、末次读非 True 或版本 ≠1999（`writer_rc`=0 时写者已完整跑完，终版必为 1999）；该轮计**无效重跑**：`writer_rc`≠0、`oserror>0`（读者异常轮）、`exit deadline`（900s 截止先于 stop，读者未覆盖完整写者生命周期）、`READER_NOT_READY`；整轮 `ok=0`（只有 absent）→ 如实判「替换未观测到」，不得静默计 PASS，修复同步/写者后重跑；出现混版即 C4 升级为强制 |
 | P1.2 目录 rename 可见性 | `$X mv /mnt/session/sessions/s1/d /mnt/session/sessions/s1/d2`；宿主 `ls $D/mnt/s/.dormice/sessions/s1` | 立即看到 `d2`、无 `d` | 延迟 >1s 记录 |
 | P1.3 替换时宿主持有旧 fd | 宿主 `python3 -c "f=open('…/s1/f','rb');import time;time.sleep(3);print(len(f.read()))" &`；沙箱随即 `os.replace` 新版本 | 宿主旧 fd 读到旧版本完整长度 | 读到截断 → FAIL |
 | P1.4 rename 覆盖目录内已开文件（沙箱内） | 沙箱进程 A 持 fd，进程 B `os.replace` 覆盖 | A 继续读旧 inode | 与 Linux 不一致 → 记录 |
