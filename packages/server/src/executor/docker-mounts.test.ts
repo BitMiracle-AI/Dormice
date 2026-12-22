@@ -20,9 +20,12 @@ import { fileURLToPath } from 'node:url';
 import type { SandboxMounts } from '@dormice/shared';
 import type Docker from 'dockerode';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildApp } from '../app';
+import { loadConfig } from '../config';
 import { migrateDb, openDb } from '../db/db';
 import { createSandbox, updateMounts } from '../db/ledger';
 import { resolveBaseImage } from '../db/templates';
+import { KeyedQueue } from '../keyed-queue';
 import { freezeSandbox, setLifecycleLogger, wakeSandbox } from '../lifecycle';
 import { serializeMounts } from '../mounts';
 import { configureNode } from '../testing';
@@ -110,7 +113,11 @@ const ATTACHMENTS: SandboxMounts = {
   readonly: [{ name: 'attachments', source: { kind: 'private' } }],
 };
 
-async function harness() {
+/** Every path below `dir`, sorted — a whole tree compared before and after. */
+const treeOf = async (dir: string): Promise<string[]> =>
+  (await readdir(dir, { recursive: true })).map(String).sort();
+
+async function harness(opts: { mountMaxEntries?: number } = {}) {
   const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-mounts-'));
   roots.push(dataDir);
   const db = openDb(':memory:');
@@ -180,6 +187,9 @@ async function harness() {
       resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
       pidsLimit: () => 4096,
       reclaimTimeoutSeconds: 1,
+      ...(opts.mountMaxEntries === undefined
+        ? {}
+        : { mountMaxEntries: opts.mountMaxEntries }),
       log: (msg, fields) => lines.push({ msg, fields }),
     },
     docker,
@@ -729,13 +739,14 @@ describe('private source directories under the entry limit at birth (review F6, 
     await executor.create('sb1', { mounts: ATTACHMENTS });
     const l0 = path.join(dataDir, 'mounts', 'sb1', 'l0');
     const lines: Array<{ msg: string; fields?: object }> = [];
-    // Held: l0, attachments = 2; `notes` would make it 3.
+    // Held: the root sb1, l0, attachments = 3 (r4: the root counts);
+    // `notes` would make it 4.
     const out = await declaredBinds('sb1', NOTES, {
       dataDir,
       homeRoot: async () => mnt,
       ensureOwnDir: async () => true,
       log: (msg, fields) => lines.push({ msg, fields }),
-      maxEntries: 2,
+      maxEntries: 3,
     });
     expect(out).toEqual({
       binds: [`${l0}/attachments:/mnt/l0/attachments:ro`],
@@ -769,6 +780,148 @@ describe('private source directories under the entry limit at birth (review F6, 
       lines.find((l) => l.msg === 'sandbox.mount_source_reclaimed')?.fields,
     ).toMatchObject({ sandboxId: 'sb1', mount: 'attachments' });
     expect(await executor.stagedBytesOf('sb1')).toEqual({ notes: 0 });
+  });
+
+  const THREE_NEW: SandboxMounts = {
+    readonly: ['notes', 'refs', 'logs'].map((name) => ({
+      name,
+      source: { kind: 'private' as const },
+    })),
+  };
+
+  it('r4: a first birth whose sources do not fit makes none of them — not even the source root; every name recorded unprepared', async () => {
+    const { executor, dataDir, created } = await harness({
+      mountMaxEntries: 4,
+    });
+    // The root sb1, l0 and three names = 5 entries, limit 4.
+    await executor.create('sb1', { mounts: THREE_NEW });
+    expect(await readdir(dataDir)).not.toContain('mounts');
+    expect(JSON.parse(created[0]?.Labels?.[UNPREPARED_LABEL] ?? '[]')).toEqual([
+      '/mnt/l0/logs',
+      '/mnt/l0/notes',
+      '/mnt/l0/refs',
+    ]);
+  });
+
+  it('r4: a birth planned whole — keeping one full source and adding three names past the limit reclaims nothing and makes nothing; the kept name still binds', async () => {
+    const { executor, dataDir, mnt } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    await executor.stageMountFiles('sb1', 'attachments', [
+      { path: 'big', content: Buffer.from('payload') },
+    ]);
+    const mounts = path.join(dataDir, 'mounts');
+    const l0 = path.join(mounts, 'sb1', 'l0');
+    // A leftover of an earlier name: reclaimable, but the plan as a whole
+    // (5 held, 1 reclaimable, 3 new = 7) is past 6 — so it stays too.
+    await mkdir(path.join(l0, 'old'));
+    const before = await treeOf(mounts);
+    const lines: Array<{ msg: string; fields?: object }> = [];
+    const out = await declaredBinds(
+      'sb1',
+      {
+        readonly: [
+          { name: 'attachments', source: { kind: 'private' } },
+          ...(THREE_NEW.readonly ?? []),
+        ],
+      },
+      {
+        dataDir,
+        homeRoot: async () => mnt,
+        ensureOwnDir: async () => true,
+        log: (msg, fields) => lines.push({ msg, fields }),
+        maxEntries: 6,
+      },
+    );
+    expect(out).toEqual({
+      binds: [`${l0}/attachments:/mnt/l0/attachments:ro`],
+      unprepared: ['/mnt/l0/notes', '/mnt/l0/refs', '/mnt/l0/logs'],
+    });
+    expect(await treeOf(mounts)).toEqual(before);
+    expect(
+      lines.find((l) => l.msg === 'sandbox.mounts_prepare_refused')?.fields,
+    ).toMatchObject({ held: 5, reclaimable: 1, adds: 3, limit: 6 });
+    expect(lines.some((l) => l.msg === 'sandbox.mount_source_reclaimed')).toBe(
+      false,
+    );
+  });
+
+  it('r4: what a birth reclaims is counted in its plan — a switch that fits only once the old cache goes reclaims it and makes every new name', async () => {
+    const { executor, dataDir, mnt } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    await executor.stageMountFiles('sb1', 'attachments', [
+      { path: 'big', content: Buffer.from('payload') },
+    ]);
+    const l0 = path.join(dataDir, 'mounts', 'sb1', 'l0');
+    // 4 held − 2 reclaimed (attachments, big) + 3 new = 5.
+    const out = await declaredBinds('sb1', THREE_NEW, {
+      dataDir,
+      homeRoot: async () => mnt,
+      ensureOwnDir: async () => true,
+      log: () => {},
+      maxEntries: 5,
+    });
+    expect(out.unprepared).toEqual([]);
+    expect((await readdir(l0)).sort()).toEqual(['logs', 'notes', 'refs']);
+  });
+
+  it('r4: a private name switched through HTTP updateMounts, past the limit at the cold wake — the whole tree unchanged, the new names unprepared, the old cache kept; wake after wake keeps the shell', async () => {
+    const { db, executor, created, dataDir, lines } = await harness({
+      mountMaxEntries: 4,
+    });
+    rowFor(db, ATTACHMENTS);
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    await executor.stageMountFiles('sb1', 'attachments', [
+      { path: 'big', content: Buffer.from('payload') },
+    ]);
+    const config = loadConfig({
+      DORMICE_DB_PATH: ':memory:',
+      DORMICE_NODE_ID: 'node-test',
+      DORMICE_API_TOKEN: 'test-token-test-token-test-token',
+    });
+    const app = buildApp({
+      config,
+      db,
+      executor,
+      locks: new KeyedQueue(),
+      logger: false,
+    });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/updateMounts',
+      headers: { authorization: 'Bearer test-token-test-token-test-token' },
+      payload: { name: 'userbox', mounts: THREE_NEW },
+    });
+    expect(res.statusCode).toBe(200);
+    const mounts = path.join(dataDir, 'mounts');
+    const before = await treeOf(mounts);
+    // 4 held (sb1, l0, attachments, big) − 2 reclaimable + 3 new = 5 > 4.
+    await freezeAndWake(db, executor);
+    expect(created).toHaveLength(2);
+    expect(await treeOf(mounts)).toEqual(before);
+    expect(JSON.parse(created[1]?.Labels?.[UNPREPARED_LABEL] ?? '[]')).toEqual([
+      '/mnt/l0/logs',
+      '/mnt/l0/notes',
+      '/mnt/l0/refs',
+    ]);
+    expect(
+      (created[1]?.HostConfig?.Binds ?? []).some((b) => b.includes('/mnt/l0/')),
+    ).toBe(false);
+    // The retry each cold wake only plans: still no room, nothing made,
+    // the shell kept.
+    await freezeAndWake(db, executor);
+    expect(created).toHaveLength(2);
+    expect(await treeOf(mounts)).toEqual(before);
+    expect(
+      lines.filter((l) => l.msg === 'sandbox.mount_prepare_failed'),
+    ).toHaveLength(3);
+    expect(await executor.mountsOf('sb1')).toMatchObject({
+      targets: {
+        '/mnt/l0/notes': 'unprepared',
+        '/mnt/l0/refs': 'unprepared',
+        '/mnt/l0/logs': 'unprepared',
+      },
+    });
+    await app.close();
   });
 
   it('a reclaim never follows a link planted among the sources', async () => {
@@ -901,12 +1054,13 @@ describe('stageMountFiles (host side)', () => {
         maxEntries,
         log: () => {},
       });
-    // Held: l0, attachments = 2. Batch: 2 new directories + 2 files = 6.
-    await expect(stage(['d/e/f', 'g'], 5)).rejects.toMatchObject({
+    // Held: the root, l0, attachments = 3 (r4). Batch: 2 new directories
+    // + 2 files = 7.
+    await expect(stage(['d/e/f', 'g'], 6)).rejects.toMatchObject({
       reason: 'quota',
     });
-    expect(await stage(['d/e/f', 'g'], 6)).toEqual({ stagedBytes: 0 });
-    // Held 6; overwriting g (with other bytes) needs its temp alongside: 7.
+    expect(await stage(['d/e/f', 'g'], 7)).toEqual({ stagedBytes: 0 });
+    // Held 7; overwriting g (with other bytes) needs its temp alongside: 8.
     const overwrite = (maxEntries: number) =>
       stagePrivateFiles({
         dataDir,
@@ -917,10 +1071,10 @@ describe('stageMountFiles (host side)', () => {
         maxEntries,
         log: () => {},
       });
-    await expect(overwrite(6)).rejects.toMatchObject({ reason: 'quota' });
+    await expect(overwrite(7)).rejects.toMatchObject({ reason: 'quota' });
+    expect(await overwrite(8)).toEqual({ stagedBytes: 1 });
+    // The bytes g already holds need no temp: 7 held is enough (r4).
     expect(await overwrite(7)).toEqual({ stagedBytes: 1 });
-    // The bytes g already holds need no temp: 6 held is enough (r4).
-    expect(await overwrite(6)).toEqual({ stagedBytes: 1 });
   });
 
   it('review F5: names that merely start with dots stage like any name; a NAME_MAX segment stages (the temp name is short); one byte more is a conflict, never ENAMETOOLONG', async () => {
@@ -983,9 +1137,6 @@ describe('stageMountFiles (host side)', () => {
   );
 
   /** Every path below dir, relative — the whole tree, to assert a refusal left it as it was. */
-  const treeOf = async (dir: string): Promise<string[]> =>
-    (await readdir(dir, { recursive: true })).map(String).sort();
-
   /** A relative path whose staging spells a host path of exactly `bytes` bytes (the target itself the longest). */
   const pathOfBytes = (mountDir: string, bytes: number): string => {
     const segs: string[] = [];
@@ -1191,8 +1342,8 @@ describe('stageMountFiles (host side)', () => {
     await executor.create('sb1', { mounts: ATTACHMENTS });
     const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
     const fs = await actualFs();
-    // Held: l0, attachments = 2 entries, 0 bytes. The batch's peak: 2
-    // bytes, 2 + 2 temps = 4 entries — exactly the limits.
+    // Held: the root, l0, attachments = 3 entries, 0 bytes. The batch's
+    // peak: 2 bytes, 3 + 2 temps = 5 entries — exactly the limits.
     const stage = () =>
       stagePrivateFiles({
         dataDir,
@@ -1203,7 +1354,7 @@ describe('stageMountFiles (host side)', () => {
           { path: 'b', content: Buffer.from('b') },
         ],
         quotaBytes: 2,
-        maxEntries: 4,
+        maxEntries: 5,
         log: () => {},
       });
     vi.mocked(rename)
@@ -1215,8 +1366,8 @@ describe('stageMountFiles (host side)', () => {
       published: ['a'],
       unpublished: ['b'],
     });
-    // Now held: 1 byte, 3 entries. Counting `a` again would need 3 bytes
-    // and 5 entries — the original batch could never be retried.
+    // Now held: 1 byte, 4 entries. Counting `a` again would need 3 bytes
+    // and 6 entries — the original batch could never be retried.
     expect(await stage()).toEqual({ stagedBytes: 2 });
     expect(await readFile(path.join(source, 'a'), 'utf8')).toBe('a');
     expect(await readFile(path.join(source, 'b'), 'utf8')).toBe('b');
@@ -1332,8 +1483,8 @@ describe('stageMountFiles (host side)', () => {
     await executor.create('sb1', { mounts: ATTACHMENTS });
     const mounts = path.join(dataDir, 'mounts');
     const before = await treeOf(mounts);
-    // Held: l0, attachments = 2. Staging one file into the not-yet-made
-    // `notes` source: its directory + the file = 2 more.
+    // Held: the root, l0, attachments = 3. Staging one file into the
+    // not-yet-made `notes` source: its directory + the file = 2 more.
     const stage = (maxEntries: number) =>
       stagePrivateFiles({
         dataDir,
@@ -1344,9 +1495,9 @@ describe('stageMountFiles (host side)', () => {
         maxEntries,
         log: () => {},
       });
-    await expect(stage(3)).rejects.toMatchObject({ reason: 'quota' });
+    await expect(stage(4)).rejects.toMatchObject({ reason: 'quota' });
     expect(await treeOf(mounts)).toEqual(before);
-    expect(await stage(4)).toEqual({ stagedBytes: 0 });
+    expect(await stage(5)).toEqual({ stagedBytes: 0 });
     expect(await readdir(path.join(mounts, 'sb1', 'l0'))).toEqual(
       expect.arrayContaining(['attachments', 'notes']),
     );

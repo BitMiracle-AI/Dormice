@@ -215,8 +215,10 @@ export async function ensurePrivateSource(
 }
 
 /**
- * Entries held below dataDir/mounts/<id> right now (the source root
- * itself not counted), over a proven chain; nothing when it is absent.
+ * Entries the sandbox's private sources hold right now, the source root
+ * dataDir/mounts/<id> ITSELF included (review F6, r4: the root is the
+ * sandbox's directory as much as any below it), over a proven chain;
+ * nothing when it is absent.
  */
 async function privateUsage(
   dataDir: string,
@@ -225,46 +227,105 @@ async function privateUsage(
   if ((await realDirChain(dataDir, privateSegs(sandboxId))) === 'absent') {
     return { bytes: 0, entries: 0 };
   }
-  return treeUsage(privateMountsRoot(dataDir, sandboxId));
+  const below = await treeUsage(privateMountsRoot(dataDir, sandboxId));
+  return { bytes: below.bytes, entries: below.entries + 1 };
 }
 
 /**
  * The entries making the private source mounts/<id>/l0/<name> would add:
- * its missing `l0` and `<name>` levels — the levels below the source root
- * the entry limit counts. Read-only (review F6: counted before anything
- * is made).
+ * its missing `<id>`, `l0` and `<name>` levels — every level the entry
+ * limit counts (the node-wide dataDir/mounts is nobody's). Read-only
+ * (review F6: counted before anything is made).
  */
 async function newSourceEntries(
   dataDir: string,
   sandboxId: string,
   name: string,
 ): Promise<number> {
-  return Math.min(2, await missingDirs(dataDir, privateSegs(sandboxId, name)));
+  return Math.min(3, await missingDirs(dataDir, privateSegs(sandboxId, name)));
 }
 
 /**
- * ensurePrivateSource under the entry limit (review F6): the levels it
- * would make are counted against what the sandbox's private sources hold
- * BEFORE any is made, so a refusal (MountPrepareError) leaves the tree as
- * it was. The birth's and the convergence's door; staging runs the same
- * count with its files in it.
+ * A birth's private sources, planned whole before anything is touched
+ * (review F6, r4). `need` is what the sandbox's private sources would hold
+ * afterwards: what they hold now (the root included), minus every source
+ * of a name the declaration no longer carries (reclaimed — `reclaim`),
+ * plus every directory the birth would make — the root, `l0` and each
+ * declared name still missing (`missing`). `fits` says whether that is
+ * within the limit; a plan that makes nothing always fits. A declared name
+ * whose source is there but not a real directory is `unsafe` (a safe
+ * skip, never made through). UnsafeMountSourceError when the chain down to
+ * `l0` itself is not real directories. Read-only.
  */
-export async function preparePrivateSource(
+interface PrivatePlan {
+  held: number;
+  freed: number;
+  adds: number;
+  need: number;
+  fits: boolean;
+  reclaim: string[];
+  missing: Set<string>;
+  unsafe: Set<string>;
+}
+
+async function planPrivateSources(
   dataDir: string,
   sandboxId: string,
-  name: string,
-  maxEntries: number = MOUNT_PRIVATE_MAX_ENTRIES,
-): Promise<string> {
-  const adds = await newSourceEntries(dataDir, sandboxId, name);
-  if (adds > 0) {
-    const held = (await privateUsage(dataDir, sandboxId)).entries;
-    if (held + adds > maxEntries) {
-      throw new MountPrepareError(
-        `private source ${name} needs ${adds} new entries; ${sandboxId}'s private mounts hold ${held}, limit ${maxEntries}`,
-      );
+  names: readonly string[],
+  maxEntries: number,
+): Promise<PrivatePlan> {
+  const l0Segs = [...privateSegs(sandboxId), 'l0'];
+  // dataDir/mounts, <id>, l0: the last two are the sandbox's.
+  const chainMissing = Math.min(2, await missingDirs(dataDir, l0Segs));
+  const l0 = path.join(dataDir, ...l0Segs);
+  const keep = new Set(names);
+  const reclaim: string[] = [];
+  const missing = new Set<string>();
+  const unsafe = new Set<string>();
+  let freed = 0;
+  const present = new Set<string>();
+  if (chainMissing === 0) {
+    for (const entry of await readdir(l0)) {
+      const st = await lstat(path.join(l0, entry));
+      if (keep.has(entry)) {
+        present.add(entry);
+        if (!st.isDirectory()) unsafe.add(entry);
+        continue;
+      }
+      reclaim.push(entry);
+      freed +=
+        1 +
+        (st.isDirectory()
+          ? (await treeUsage(path.join(l0, entry))).entries
+          : 0);
     }
   }
-  return ensurePrivateSource(dataDir, sandboxId, name);
+  for (const name of names) if (!present.has(name)) missing.add(name);
+  const adds = names.length === 0 ? 0 : chainMissing + missing.size;
+  const held = (await privateUsage(dataDir, sandboxId)).entries;
+  const need = held - freed + adds;
+  return {
+    held,
+    freed,
+    adds,
+    need,
+    fits: adds === 0 || need <= maxEntries,
+    reclaim,
+    missing,
+    unsafe,
+  };
+}
+
+/** The refusal a plan that does not fit answers for each name it would have made. */
+function planRefusal(
+  sandboxId: string,
+  name: string,
+  plan: PrivatePlan,
+  maxEntries: number,
+): MountPrepareError {
+  return new MountPrepareError(
+    `private source ${name}: the birth's private sources need ${plan.need} entries (${plan.held} held, ${plan.freed} reclaimable, ${plan.adds} new), limit ${maxEntries} — ${sandboxId}'s tree left as it was`,
+  );
 }
 
 /**
@@ -274,33 +335,18 @@ export async function preparePrivateSource(
  * container exists), and the sources are cache (design §2.1): an archive
  * drops them the same way. Without it a sandbox that filled one mount and
  * switched names could never make the new one, and every name it ever
- * declared would keep its directory. Only a proven chain is touched; a
- * refusal is a line, never a failed birth.
+ * declared would keep its directory. Only the names a plan found under a
+ * proven `l0`; rm never follows a link it is handed.
  */
-async function reclaimUndeclaredSources(
+async function reclaimSources(
   dataDir: string,
   sandboxId: string,
-  keep: ReadonlySet<string>,
+  names: readonly string[],
   log: (msg: string, fields?: object) => void,
 ): Promise<void> {
-  const segs = [...privateSegs(sandboxId), 'l0'];
-  const l0 = path.join(dataDir, ...segs);
-  try {
-    if ((await realDirChain(dataDir, segs)) === 'absent') return;
-  } catch (err) {
-    if (!(err instanceof UnsafeMountSourceError)) throw err;
-    log('sandbox.mounts_remove_refused', {
-      sandboxId,
-      backingDir: l0,
-      reason: err.message,
-    });
-    return;
-  }
-  for (const name of await readdir(l0)) {
-    if (keep.has(name)) continue;
+  const l0 = path.join(dataDir, ...privateSegs(sandboxId), 'l0');
+  for (const name of names) {
     const backingDir = path.join(l0, name);
-    // rm never follows a link it is handed: a planted one goes, its
-    // target stays.
     await rm(backingDir, { recursive: true, force: true });
     log('sandbox.mount_source_reclaimed', {
       sandboxId,
@@ -373,10 +419,18 @@ export interface DeclaredBinds {
 /**
  * The binds a declaration adds to a shell, appended after the stock ones.
  * No declaration → none (the P5 guarantee lives here and in the caller's
- * spread). Private sources of names the declaration no longer carries are
- * reclaimed first (review F6). Readonly sources are daemon-owned: one the
- * entry limit has no room for is skipped and recorded unprepared, any
- * other failure fails the birth. The sessions source lives on
+ * spread). The private sources are planned whole before any is touched
+ * (review F6, r4): what the sandbox holds (its source root included),
+ * minus the sources of names the declaration no longer carries, plus every
+ * directory the birth would make. Within the entry limit, those sources
+ * are reclaimed and the missing ones made; past it, nothing is reclaimed
+ * or made — names already there still bind, the missing ones are skipped
+ * recorded unprepared (sandbox.mounts_prepare_refused). Readonly sources
+ * are daemon-owned: a link or non-directory among them is a safe skip, any
+ * other failure fails the birth. Clearing a declaration (`{}`) births no
+ * plan at all, so nothing is reclaimed: an old cache stays — and keeps
+ * counting against the entry and byte limits — until a birth with a
+ * non-empty declaration, an archive or a destroy. The sessions source lives on
  * sandbox-controlled disk content and is a seed, never a gate: a planted
  * symlink skips it (a safe skip, exactly as persistentBinds does), a host
  * error preparing it skips it recorded unprepared (review F3 part 2).
@@ -403,46 +457,77 @@ export async function declaredBinds(
       reason: err instanceof Error ? err.message : String(err),
     });
   };
-  await reclaimUndeclaredSources(
-    ctx.dataDir,
-    sandboxId,
-    new Set(
-      (mounts.readonly ?? []).flatMap((m) =>
-        m.source.kind === 'private' ? [m.name] : [],
-      ),
-    ),
-    ctx.log,
-  );
-  for (const m of mounts.readonly ?? []) {
-    const target = `${L0_MOUNT_ROOT}/${m.name}`;
+  const readonly = mounts.readonly ?? [];
+  for (const m of readonly) {
     if (m.source.kind === 'dataset') {
       // Stage 1b (design §2.1): the fleet dataset registry and
       // ensureDatasetSnapshot do not exist yet. The routes refuse every
       // dataset name before a birth gets here; reaching this is a caller
-      // that skipped them.
+      // that skipped them — refused before anything is touched.
       throw new Error(
         `${sandboxId}: dataset mount ${m.name} (${m.source.dataset}) — dataset snapshots are not implemented on this node yet`,
       );
     }
-    // Root-owned, 0755: the sandbox reads it, only the daemon writes it.
-    // Made and proven one level at a time under dataDir (F2), counted
-    // against the entry limit before any level is made (F6).
-    try {
-      const dir = await preparePrivateSource(
-        ctx.dataDir,
-        sandboxId,
-        m.name,
-        ctx.maxEntries,
+  }
+  const names = readonly.map((m) => m.name);
+  const maxEntries = ctx.maxEntries ?? MOUNT_PRIVATE_MAX_ENTRIES;
+  // Review F6 (r4): one plan for the whole birth — reclaim and every new
+  // directory counted together, before any is touched. It fits: reclaim,
+  // then make. It does not: nothing is reclaimed or made — the names
+  // already there still bind, the missing ones are recorded unprepared.
+  let plan: PrivatePlan | null = null;
+  try {
+    plan = await planPrivateSources(ctx.dataDir, sandboxId, names, maxEntries);
+  } catch (err) {
+    if (!(err instanceof UnsafeMountSourceError)) throw err;
+    ctx.log('sandbox.mounts_remove_refused', {
+      sandboxId,
+      backingDir: path.join(privateMountsRoot(ctx.dataDir, sandboxId), 'l0'),
+      reason: err.message,
+    });
+    for (const name of names) {
+      skip(
+        `${L0_MOUNT_ROOT}/${name}`,
+        privateMountDir(ctx.dataDir, sandboxId, name),
+        err,
+        'unsafe',
       );
-      out.binds.push(`${dir}:${target}:ro`);
-    } catch (err) {
-      const backingDir = privateMountDir(ctx.dataDir, sandboxId, m.name);
-      if (err instanceof UnsafeMountSourceError) {
+    }
+  }
+  if (plan !== null) {
+    if (plan.fits) {
+      await reclaimSources(ctx.dataDir, sandboxId, plan.reclaim, ctx.log);
+    } else {
+      ctx.log('sandbox.mounts_prepare_refused', {
+        sandboxId,
+        held: plan.held,
+        reclaimable: plan.freed,
+        adds: plan.adds,
+        limit: maxEntries,
+        missing: [...plan.missing],
+      });
+    }
+    for (const name of names) {
+      const target = `${L0_MOUNT_ROOT}/${name}`;
+      const backingDir = privateMountDir(ctx.dataDir, sandboxId, name);
+      if (!plan.fits && plan.missing.has(name)) {
+        skip(
+          target,
+          backingDir,
+          planRefusal(sandboxId, name, plan, maxEntries),
+          'unprepared',
+        );
+        continue;
+      }
+      // Root-owned, 0755: the sandbox reads it, only the daemon writes
+      // it. Made (only when the plan fits) and proven one level at a time
+      // under dataDir (F2).
+      try {
+        const dir = await ensurePrivateSource(ctx.dataDir, sandboxId, name);
+        out.binds.push(`${dir}:${target}:ro`);
+      } catch (err) {
+        if (!(err instanceof UnsafeMountSourceError)) throw err;
         skip(target, backingDir, err, 'unsafe');
-      } else if (err instanceof MountPrepareError) {
-        skip(target, backingDir, err, 'unprepared');
-      } else {
-        throw err;
       }
     }
   }
@@ -467,14 +552,17 @@ export async function declaredBinds(
 }
 
 /**
- * Prepares one declared target's source again, exactly as a birth would —
- * the convergence's retry for a target its shell's birth recorded
+ * Prepares one declared target's source again, as a birth for `declared`
+ * would — the convergence's retry for a target its shell's birth recorded
  * unprepared (review F3 part 2). Throws whatever the birth's preparation
- * would have skipped on.
+ * would have skipped on. A private target is only PLANNED here (review F6,
+ * r4): the birth's whole plan for `declared` must fit now, but nothing is
+ * reclaimed or made — the swap's own birth does that, all of it or none.
  */
 export async function prepareDeclaredTarget(
   sandboxId: string,
   target: string,
+  declared: SandboxMounts | null,
   ctx: Omit<DeclaredBindsContext, 'log'>,
 ): Promise<void> {
   if (target === SESSIONS_MOUNT_TARGET) {
@@ -487,7 +575,27 @@ export async function prepareDeclaredTarget(
   if (!L0_NAME.test(name)) {
     throw new UnsafeMountSourceError(`${target} is no declared target`);
   }
-  await preparePrivateSource(ctx.dataDir, sandboxId, name, ctx.maxEntries);
+  const names = (declared?.readonly ?? []).flatMap((m) =>
+    m.source.kind === 'private' ? [m.name] : [],
+  );
+  if (!names.includes(name)) {
+    throw new UnsafeMountSourceError(`${target} is no declared target`);
+  }
+  const maxEntries = ctx.maxEntries ?? MOUNT_PRIVATE_MAX_ENTRIES;
+  const plan = await planPrivateSources(
+    ctx.dataDir,
+    sandboxId,
+    names,
+    maxEntries,
+  );
+  if (plan.unsafe.has(name)) {
+    throw new UnsafeMountSourceError(
+      `${privateMountDir(ctx.dataDir, sandboxId, name)} is not a directory`,
+    );
+  }
+  if (!plan.fits && plan.missing.has(name)) {
+    throw planRefusal(sandboxId, name, plan, maxEntries);
+  }
 }
 
 /** Where a declared target's source must be: the Binds string the daemon derives, and its chain under dataDir. */
@@ -638,8 +746,11 @@ export async function readShellMounts(
     dataDir: string;
     homeRoot: () => Promise<string>;
     log: (msg: string, fields?: object) => void;
-    /** Retries a recorded-unprepared target's preparation (prepareDeclaredTarget); absent = read-only. */
-    reprepare?: (target: string) => Promise<void>;
+    /** Retries a recorded-unprepared target's preparation for the label's declaration (prepareDeclaredTarget); absent = read-only. */
+    reprepare?: (
+      target: string,
+      declared: SandboxMounts | null,
+    ) => Promise<void>;
   },
 ): Promise<ShellMounts> {
   const label = labels?.[MOUNTS_LABEL];
@@ -702,7 +813,7 @@ export async function readShellMounts(
     if (found === 'ok' || !unprepared.has(target)) return 'drifted';
     if (ctx.reprepare === undefined) return 'unprepared';
     try {
-      await ctx.reprepare(target);
+      await ctx.reprepare(target, declared);
       return 'drifted';
     } catch (err) {
       if (err instanceof UnsafeMountSourceError) return 'skipped';
@@ -881,8 +992,9 @@ async function takeBack(
  * staging PEAK: every replaced file and its replacement coexist until the
  * renames, so the bytes held before plus every incoming byte must fit,
  * and so must the entries held before plus every temp, every new
- * directory of the batch and the source's own missing `l0`/`<name>`
- * levels. A refusal leaves the tree exactly as it was. Then two phases:
+ * directory of the batch and the source's own missing `<id>`/`l0`/`<name>`
+ * levels (the source root `<id>` counts as an entry, r4). A refusal
+ * leaves the tree exactly as it was. Then two phases:
  * every file written to a short same-directory temp ('wx', fsynced) — any
  * failure removes the temps and every directory this call made, the
  * source's own levels included, and publishes nothing — then every temp
@@ -1002,7 +1114,13 @@ export async function stagePrivateFiles(opts: {
     }
     for (const [rel, b] of batch) if (!same.has(rel)) incoming += b.length;
     const temps = batch.size - same.size;
-    before = await treeUsage(root);
+    // The source root itself is an entry too (r4) — held when it exists,
+    // one of sourceAdds when it does not.
+    const below = await treeUsage(root);
+    before = {
+      bytes: below.bytes,
+      entries: below.entries + (sourceAdds < 3 ? 1 : 0),
+    };
     const peakBytes = before.bytes + incoming;
     if (peakBytes > quotaBytes) {
       throw new MountStageError(

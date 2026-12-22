@@ -66,7 +66,8 @@ export const MOUNT_PRIVATE_QUOTA_BYTES = 4 * 1024 ** 3;
 
 /**
  * At most this many entries (files and directories, every private mount
- * of the sandbox together) in its private sources. The byte quota cannot
+ * of the sandbox together, its source root dataDir/mounts/<id> and `l0`
+ * included — r4) in its private sources. The byte quota cannot
  * see an empty file or a directory, but each costs the shared data disk an
  * inode and a directory block; this bounds them (review F6). Checked at
  * the staging peak: temp files and the files they replace both count.

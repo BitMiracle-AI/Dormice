@@ -218,10 +218,10 @@ class FakeProcessIO {
   }
 }
 
-/** The container targets a declaration names: /mnt/l0/<name> per readonly entry, then the sessions target. */
 /**
  * The entries a fake private mount holds: its directory, every file and
- * every directory the files imply — the docker tree's count minus `l0`.
+ * every directory the files imply — the docker tree's count minus the
+ * source root and `l0` (FAKE_SOURCE_LEVELS, counted once per sandbox).
  */
 function fakeEntries(paths: Iterable<string>): number {
   const dirs = new Set<string>();
@@ -234,6 +234,10 @@ function fakeEntries(paths: Iterable<string>): number {
   return 1 + files + dirs.size;
 }
 
+/** The docker tree's mounts/<id> and l0: two entries once a sandbox has any private source (review F6, r4). */
+const FAKE_SOURCE_LEVELS = 2;
+
+/** The container targets a declaration names: /mnt/l0/<name> per readonly entry, then the sessions target. */
 function declaredTargets(declared: SandboxMounts | null): string[] {
   return [
     ...(declared?.readonly ?? []).map((m) => `${L0_MOUNT_ROOT}/${m.name}`),
@@ -659,6 +663,7 @@ export class FakeExecutor implements Executor {
     const next = new Map(current);
     for (const f of files) next.set(f.path, f.content);
     const peakEntries =
+      FAKE_SOURCE_LEVELS +
       entries -
       (byMount.has(mount) ? fakeEntries(current.keys()) : 0) +
       fakeEntries(next.keys()) +

@@ -206,6 +206,11 @@ export interface DockerExecutorOptions {
    * the true copy below, never to a broken home.
    */
   homeOverlay?: boolean;
+  /**
+   * The private sources' entry limit — MOUNT_PRIVATE_MAX_ENTRIES unless a
+   * test lowers it to reach the edge with a handful of directories.
+   */
+  mountMaxEntries?: number;
   log?: (msg: string, fields?: object) => void;
 }
 
@@ -1768,6 +1773,7 @@ export class DockerExecutor implements Executor {
         dataDir: this.opts.dataDir,
         homeRoot: () => this.homeRootOf(sandboxId),
         ensureOwnDir: (dir: string) => this.ensureOwnDir(dir),
+        maxEntries: this.opts.mountMaxEntries,
       };
       return await readShellMounts(
         sandboxId,
@@ -1777,13 +1783,13 @@ export class DockerExecutor implements Executor {
           ...ctx,
           log: this.log,
           reprepare: opts?.converge
-            ? async (target) => {
+            ? async (target, declared) => {
                 // Never make a sessions directory on the bare host
                 // directory a disk that failed to mount leaves behind.
                 if (!(await this.isMounted(this.mountDir(sandboxId)))) {
                   throw new Error(`disk ${sandboxId} is not mounted`);
                 }
-                await prepareDeclaredTarget(sandboxId, target, ctx);
+                await prepareDeclaredTarget(sandboxId, target, declared, ctx);
               }
             : undefined,
         },
@@ -1808,6 +1814,7 @@ export class DockerExecutor implements Executor {
       mount,
       files,
       quotaBytes: MOUNT_PRIVATE_QUOTA_BYTES,
+      maxEntries: this.opts.mountMaxEntries,
       log: this.log,
     });
   }
@@ -3210,6 +3217,7 @@ export class DockerExecutor implements Executor {
           homeRoot: () => this.homeRootOf(sandboxId),
           ensureOwnDir: (dir) => this.ensureOwnDir(dir),
           log: this.log,
+          maxEntries: this.opts.mountMaxEntries,
         }).then((d) => {
           unprepared = d.unprepared;
           return d.binds;
