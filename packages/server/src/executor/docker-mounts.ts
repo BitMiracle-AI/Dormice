@@ -252,10 +252,14 @@ async function newSourceEntries(
  * of a name the declaration no longer carries (reclaimed — `reclaim`),
  * plus every directory the birth would make — the root, `l0` and each
  * declared name still missing (`missing`). `fits` says whether that is
- * within the limit; a plan that makes nothing always fits. A declared name
- * whose source is there but not a real directory is `unsafe` (a safe
- * skip, never made through). UnsafeMountSourceError when the chain down to
- * `l0` itself is not real directories. Read-only.
+ * within the limit. A plan that makes nothing always fits and is never
+ * counted (r5): no source's contents are read — `held`, `freed` and
+ * `need` stay 0 — so a birth that only keeps the names already there
+ * (adding sessions, dropping a name) binds them as it always could, even
+ * when a cached file below them cannot be lstat'ed. A declared name whose
+ * source is there but not a real directory is `unsafe` (a safe skip,
+ * never made through). UnsafeMountSourceError when the chain down to `l0`
+ * itself is not real directories. Read-only.
  */
 interface PrivatePlan {
   held: number;
@@ -280,11 +284,12 @@ async function planPrivateSources(
   const l0 = path.join(dataDir, ...l0Segs);
   const keep = new Set(names);
   const reclaim: string[] = [];
+  const reclaimDirs: string[] = [];
   const missing = new Set<string>();
   const unsafe = new Set<string>();
-  let freed = 0;
   const present = new Set<string>();
   if (chainMissing === 0) {
+    // One level only: the sources themselves, never what they hold.
     for (const entry of await readdir(l0)) {
       const st = await lstat(path.join(l0, entry));
       if (keep.has(entry)) {
@@ -293,27 +298,25 @@ async function planPrivateSources(
         continue;
       }
       reclaim.push(entry);
-      freed +=
-        1 +
-        (st.isDirectory()
-          ? (await treeUsage(path.join(l0, entry))).entries
-          : 0);
+      if (st.isDirectory()) reclaimDirs.push(entry);
     }
   }
   for (const name of names) if (!present.has(name)) missing.add(name);
   const adds = names.length === 0 ? 0 : chainMissing + missing.size;
+  const plan = { adds, reclaim, missing, unsafe };
+  if (adds === 0) {
+    // Review F6 (r5): nothing to make, nothing to budget — a recursive
+    // count here could only turn a birth that needs no room into a failed
+    // one (an lstat EIO on an old cached file after the old shell is gone).
+    return { ...plan, held: 0, freed: 0, need: 0, fits: true };
+  }
+  let freed = reclaim.length;
+  for (const entry of reclaimDirs) {
+    freed += (await treeUsage(path.join(l0, entry))).entries;
+  }
   const held = (await privateUsage(dataDir, sandboxId)).entries;
   const need = held - freed + adds;
-  return {
-    held,
-    freed,
-    adds,
-    need,
-    fits: adds === 0 || need <= maxEntries,
-    reclaim,
-    missing,
-    unsafe,
-  };
+  return { ...plan, held, freed, need, fits: need <= maxEntries };
 }
 
 /** The refusal a plan that does not fit answers for each name it would have made. */
@@ -425,7 +428,8 @@ export interface DeclaredBinds {
  * directory the birth would make. Within the entry limit, those sources
  * are reclaimed and the missing ones made; past it, nothing is reclaimed
  * or made — names already there still bind, the missing ones are skipped
- * recorded unprepared (sandbox.mounts_prepare_refused). Readonly sources
+ * recorded unprepared (sandbox.mounts_prepare_refused). A birth that makes
+ * no new directory is not counted at all (r5): it binds what is there. Readonly sources
  * are daemon-owned: a link or non-directory among them is a safe skip, any
  * other failure fails the birth. Clearing a declaration (`{}`) births no
  * plan at all, so nothing is reclaimed: an old cache stays — and keeps

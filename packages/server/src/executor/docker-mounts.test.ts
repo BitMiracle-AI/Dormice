@@ -924,6 +924,88 @@ describe('private source directories under the entry limit at birth (review F6, 
     await app.close();
   });
 
+  it('r5: a cold wake that keeps the private name and only adds sessions never scans the kept cache — an lstat EIO on an old cached file still births the new shell with both binds', async () => {
+    const { db, executor, created, dataDir, mnt, stock } = await harness();
+    rowFor(db, ATTACHMENTS);
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    await executor.stageMountFiles('sb1', 'attachments', [
+      { path: 'cached/old', content: Buffer.from('payload') },
+    ]);
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    const cached = path.join(source, 'cached', 'old');
+    const real = (
+      await vi.importActual<typeof import('node:fs/promises')>(
+        'node:fs/promises',
+      )
+    ).lstat;
+    vi.mocked(lstat).mockImplementation(((p: Parameters<typeof real>[0]) =>
+      String(p) === cached
+        ? Promise.reject(
+            Object.assign(new Error(`EIO: i/o error, lstat '${cached}'`), {
+              code: 'EIO',
+            }),
+          )
+        : real(p)) as typeof real);
+    const withSessions: SandboxMounts = { ...ATTACHMENTS, sessions: true };
+    updateMounts(db, 'sb1', serializeMounts(withSessions));
+    const woken = await freezeAndWake(db, executor);
+    expect(woken.state).toBe('active');
+    // The old shell removed, the new one built — nothing made or counted
+    // for the kept name, so the unreadable cache never came into it.
+    expect(created).toHaveLength(2);
+    expect(created[1]?.HostConfig?.Binds).toEqual([
+      ...stock,
+      `${source}:/mnt/l0/attachments:ro`,
+      `${mnt}/.dormice/sessions:/mnt/session/sessions`,
+    ]);
+    expect(created[1]?.Labels?.[UNPREPARED_LABEL]).toBeUndefined();
+    expect(
+      vi.mocked(lstat).mock.calls.some(([p]) => String(p) === cached),
+    ).toBe(false);
+    vi.mocked(lstat).mockImplementation(real);
+    expect(await readFile(cached, 'utf8')).toBe('payload');
+    expect(await executor.mountsOf('sb1')).toEqual({
+      declared: withSessions,
+      targets: {
+        '/mnt/l0/attachments': 'mounted',
+        '/mnt/session/sessions': 'mounted',
+      },
+    });
+  });
+
+  it('r5: a birth that adds a name still counts the whole tree first — the kept cache included', async () => {
+    const { executor, dataDir, mnt } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    await executor.stageMountFiles('sb1', 'attachments', [
+      { path: 'big', content: Buffer.from('payload') },
+    ]);
+    const mounts = path.join(dataDir, 'mounts');
+    const before = await treeOf(mounts);
+    const lines: Array<{ msg: string; fields?: object }> = [];
+    // Held: sb1, l0, attachments, big = 4; `notes` makes 5, limit 4.
+    const out = await declaredBinds(
+      'sb1',
+      {
+        readonly: [
+          { name: 'attachments', source: { kind: 'private' } },
+          { name: 'notes', source: { kind: 'private' } },
+        ],
+      },
+      {
+        dataDir,
+        homeRoot: async () => mnt,
+        ensureOwnDir: async () => true,
+        log: (msg, fields) => lines.push({ msg, fields }),
+        maxEntries: 4,
+      },
+    );
+    expect(out.unprepared).toEqual(['/mnt/l0/notes']);
+    expect(await treeOf(mounts)).toEqual(before);
+    expect(
+      lines.find((l) => l.msg === 'sandbox.mounts_prepare_refused')?.fields,
+    ).toMatchObject({ held: 4, reclaimable: 0, adds: 1, limit: 4 });
+  });
+
   it('a reclaim never follows a link planted among the sources', async () => {
     const { executor, dataDir, mnt } = await harness();
     await executor.create('sb1', { mounts: ATTACHMENTS });
