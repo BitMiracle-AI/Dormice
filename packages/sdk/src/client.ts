@@ -157,7 +157,10 @@ export interface AcquireSandboxOptions {
    * Only kinds and logical names travel — host paths are the daemon's
    * business. Creation-time only — redeclare through updateMounts. A daemon
    * that predates mounts drops the key silently; the response's
-   * `sandbox.mounts` view is present exactly when the daemon understood it.
+   * `sandbox.mounts` view is present exactly when the daemon understood it
+   * (design §1.6), so a non-empty declaration answered without that view
+   * throws DormiceUnsupportedError instead of resolving as if the mounts
+   * were there. Calls without a declaration are unaffected.
    */
   mounts?: SandboxMounts;
 }
@@ -171,6 +174,29 @@ export class DormiceApiError extends Error {
     this.name = 'DormiceApiError';
     this.status = status;
   }
+}
+
+/**
+ * The daemon answered, but without a capability the call relied on — it
+ * predates the feature (review F4: an old node drops `mounts` silently and
+ * answers 200). The sandbox the call acquired exists, without the feature;
+ * `sandboxId` names it so the caller can release or keep it knowingly.
+ */
+export class DormiceUnsupportedError extends Error {
+  readonly capability: string;
+  readonly sandboxId: string;
+
+  constructor(capability: string, sandboxId: string, message: string) {
+    super(message);
+    this.name = 'DormiceUnsupportedError';
+    this.capability = capability;
+    this.sandboxId = sandboxId;
+  }
+}
+
+/** A declaration that asks for anything — `{}` and absent keys ask for nothing (the daemon stores NULL). */
+function declaresMounts(mounts: SandboxMounts | undefined): boolean {
+  return (mounts?.readonly?.length ?? 0) > 0 || mounts?.sessions === true;
 }
 
 export class Dormice {
@@ -206,7 +232,22 @@ export class Dormice {
     });
     // Never trust the wire blindly: parsing against the shared schema makes
     // a version-skewed or misbehaving server fail loudly right here.
-    return acquireResponseSchema.parse(data);
+    const answer = acquireResponseSchema.parse(data);
+    // Version skew the schema cannot see: `mounts` is optional on the
+    // wire, and every daemon that understands declarations answers it on
+    // every sandbox view (design §1.6). Its absence after a declaration
+    // means the daemon dropped the key — loud, never a silent success.
+    if (
+      declaresMounts(options?.mounts) &&
+      answer.sandbox.mounts === undefined
+    ) {
+      throw new DormiceUnsupportedError(
+        'mounts',
+        answer.sandbox.id,
+        `the daemon answering acquireSandbox(${JSON.stringify(name)}) does not support declared mounts; sandbox ${answer.sandbox.id} was acquired without them`,
+      );
+    }
+    return answer;
   }
 
   /**

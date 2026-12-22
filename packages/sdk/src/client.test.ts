@@ -21,7 +21,7 @@ import {
   fetch as undiciFetch,
 } from 'undici';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Dormice } from './client';
+import { Dormice, DormiceUnsupportedError } from './client';
 
 const TOKEN = 'test-token-test-token-test-token';
 // Tests live inside the monorepo, so the server's migrations are reachable
@@ -377,6 +377,65 @@ describe('Dormice.acquireSandbox over real HTTP', () => {
     await expect(
       client.updateMounts('no-such-key', null),
     ).rejects.toMatchObject({ name: 'DormiceApiError', status: 404 });
+  });
+
+  it('review F4: an old daemon that drops the mounts key fails a declaring acquire loudly; calls without a declaration stay as they were', async () => {
+    // An old node: the real daemon's answer, minus the capability field.
+    const old = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      delete body.mounts;
+      const answer = await app.inject({
+        method: 'POST',
+        url: req.url ?? '/',
+        headers: { authorization: `Bearer ${TOKEN}` },
+        payload: body,
+      });
+      const json = answer.json();
+      if (json.sandbox) delete json.sandbox.mounts;
+      res.writeHead(answer.statusCode, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(json));
+    });
+    await new Promise<void>((resolve) => old.listen(0, '127.0.0.1', resolve));
+    const address = old.address();
+    if (typeof address !== 'object' || address === null) {
+      throw new Error('expected a TCP address');
+    }
+    try {
+      const skewed = new Dormice({
+        endpoint: `http://127.0.0.1:${address.port}`,
+        token: TOKEN,
+      });
+      for (const mounts of [
+        { readonly: [{ name: 'refs', source: { kind: 'private' as const } }] },
+        { sessions: true },
+      ]) {
+        const refused = skewed.acquireSandbox('f4-old-node', { mounts });
+        await expect(refused).rejects.toThrow(DormiceUnsupportedError);
+        await expect(refused).rejects.toMatchObject({
+          capability: 'mounts',
+          sandboxId: expect.any(String),
+        });
+      }
+      // No declaration, or one that asks for nothing: the old answer is fine.
+      const plain = await skewed.acquireSandbox('f4-old-node');
+      expect(plain.sandbox.mounts).toBeUndefined();
+      expect(
+        (
+          await skewed.acquireSandbox('f4-old-node', {
+            mounts: { readonly: [] },
+          })
+        ).sandbox.mounts,
+      ).toBeUndefined();
+      // The same declaration against the current daemon resolves.
+      const current = await client.acquireSandbox('f4-new-node', {
+        mounts: { sessions: true },
+      });
+      expect(current.sandbox.mounts?.sessions).toBeDefined();
+    } finally {
+      old.close();
+    }
   });
 
   it('releases a sandbox and reports idempotently', async () => {
