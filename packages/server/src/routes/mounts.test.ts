@@ -748,6 +748,46 @@ describe('POST /stageMountFiles', () => {
     });
     expect(res.statusCode).toBe(500);
     expect(res.json().message).toMatch(/after 1 of 2 files.*retry the batch/);
+    // r4: the body lists them, path by path as the request gave them.
+    expect(res.json().published).toEqual(['a']);
+    expect(res.json().unpublished).toEqual(['b']);
+  });
+
+  it('r4 F5 part 2: any other 5xx keeps the message-only body', async () => {
+    const { app, executor } = testApp();
+    await acquire(app, { name: 'alice', mounts: ATTACHMENTS });
+    vi.spyOn(executor, 'stageMountFiles').mockRejectedValueOnce(
+      new Error('disk exploded'),
+    );
+    const res = await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files: [{ path: 'a', contentBase64: b64('a') }],
+    });
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toEqual({ message: 'disk exploded' });
+  });
+
+  it('r4 F5 part 2: the batch retried whole costs nothing for the files it already published — the fake mirrors it', async () => {
+    const executor = new FakeExecutor();
+    executor.mountQuotaBytes = 2;
+    const { app } = testApp(executor);
+    await acquire(app, { name: 'alice', mounts: ATTACHMENTS });
+    const files = ['a', 'b'].map((p) => ({ path: p, contentBase64: b64(p) }));
+    const first = await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files,
+    });
+    expect(first.statusCode).toBe(200);
+    // The same batch again: 2 held, nothing incoming.
+    const again = await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'attachments',
+      files,
+    });
+    expect(again.statusCode).toBe(200);
+    expect(again.json().stagedBytes).toBe(2);
   });
 
   it('review F5: names that merely start with dots, and a 255-byte segment, stage with a 200 — schema and daemon apply one rule', async () => {

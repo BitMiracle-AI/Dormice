@@ -427,10 +427,14 @@ export class MountStageError extends Error {
  * begun. Each rename is atomic on its own (design §2.1: single-file
  * atomic, not batch atomic), so `published` files hold their new bytes
  * and `unpublished` ones their old (or none) — every temp not renamed has
- * been removed. A directory fsync failing after every rename leaves
- * `unpublished` empty: all published, durability unconfirmed. The batch is
- * idempotent: retrying it whole converges. Routes map it to a 5xx that
- * says so.
+ * been removed, best-effort (one that cannot be is logged
+ * sandbox.mount_cleanup_failed and named in the message, r4). A directory
+ * fsync failing after every rename leaves `unpublished` empty: all
+ * published, durability unconfirmed. Both lists are paths relative to the
+ * mount, as the batch gave them; a file the target already held byte for
+ * byte counts as published. Retrying the batch whole converges, at the
+ * quota's edge too: such files cost nothing and are not rewritten (r4).
+ * Routes map it to a 500 whose body carries both lists.
  */
 export class MountPublishError extends Error {
   constructor(
@@ -754,14 +758,17 @@ export interface Executor {
    * publishes nothing; the renames publish file by file, each one atomic
    * (design §2.1), and a failure among them removes every temp not yet
    * renamed and throws MountPublishError naming what was and was not
-   * published (review F5; the batch is idempotent — retry it whole) — and
+   * published (review F5; retrying the batch whole converges — a file
+   * whose target already holds exactly its bytes is left untouched and
+   * costs no quota, r4) — and
    * only ever as a regular file: a path running into anything else throws
    * MountStageError('conflict'); a path whose full host path would pass
    * PATH_MAX throws MountStageError('invalid'). The batch is refused
    * up front with MountStageError('quota') when, at its PEAK (replaced
    * files and their temps coexist), it would push the sandbox's private
    * sources past MOUNT_PRIVATE_QUOTA_BYTES or MOUNT_PRIVATE_MAX_ENTRIES
-   * (review F6). The disk must
+   * (review F6); a file already holding its incoming bytes is not part of
+   * that peak. The disk must
    * exist ("disk ... is absent, cannot stage"). Answers the bytes held in
    * the sandbox's private sources afterwards, every mount summed.
    */

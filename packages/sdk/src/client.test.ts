@@ -379,6 +379,43 @@ describe('Dormice.acquireSandbox over real HTTP', () => {
     ).rejects.toMatchObject({ name: 'DormiceApiError', status: 404 });
   });
 
+  it('r4 F5 part 2: an error body travels on DormiceApiError — the publish lists of a stageMountFiles 500 reach the caller', async () => {
+    const failing = createServer((_req, res) => {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          message: 'mount refs: publishing failed after 1 of 2 files',
+          published: ['a'],
+          unpublished: ['b'],
+        }),
+      );
+    });
+    await new Promise<void>((resolve) =>
+      failing.listen(0, '127.0.0.1', resolve),
+    );
+    try {
+      const address = failing.address();
+      if (address === null || typeof address === 'string') throw new Error();
+      const viaFailing = new Dormice({
+        endpoint: `http://127.0.0.1:${address.port}`,
+        token: TOKEN,
+      });
+      await expect(
+        viaFailing.stageMountFiles('k', 'refs', [
+          { path: 'a', content: 'a' },
+          { path: 'b', content: 'b' },
+        ]),
+      ).rejects.toMatchObject({
+        name: 'DormiceApiError',
+        status: 500,
+        message: 'mount refs: publishing failed after 1 of 2 files',
+        body: { published: ['a'], unpublished: ['b'] },
+      });
+    } finally {
+      await new Promise<void>((resolve) => failing.close(() => resolve()));
+    }
+  });
+
   it('review F4: an old daemon that drops the mounts key fails a declaring acquire loudly; calls without a declaration stay as they were', async () => {
     // An old node: the real daemon's answer, minus the capability field.
     const old = createServer(async (req, res) => {

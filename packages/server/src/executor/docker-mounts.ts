@@ -4,6 +4,7 @@ import {
   mkdir,
   open,
   readdir,
+  readFile,
   realpath,
   rename,
   rm,
@@ -831,17 +832,43 @@ function nameTooLong(mount: string, err: unknown): MountStageError | null {
 /**
  * Takes back what a failed staging made: its temps, then the directories
  * it made — the source's own levels included (review F5 part 1, r4) —
- * deepest first; one that is not empty (a published file in it) stays.
+ * deepest first; one that is not empty (a published file in it) stays, as
+ * it should. Best effort, never silent (F5 part 2, r4): what could not be
+ * removed is answered — and logged sandbox.mount_cleanup_failed — so no
+ * caller promises a cleanup the host refused.
  */
 async function takeBack(
   temps: Iterable<string>,
   made: Iterable<string>,
-): Promise<void> {
+  log: (msg: string, fields?: object) => void,
+  where: { sandboxId: string; mount: string },
+): Promise<string[]> {
+  const left: Array<{ path: string; reason: string }> = [];
+  const reasonOf = (err: unknown) =>
+    err instanceof Error ? err.message : String(err);
   await Promise.all(
-    [...temps].map((tmp) => rm(tmp, { force: true }).catch(() => {})),
+    [...temps].map((tmp) =>
+      rm(tmp, { force: true }).catch((err) => {
+        left.push({ path: tmp, reason: reasonOf(err) });
+      }),
+    ),
   );
   const dirs = [...made].sort((a, b) => b.length - a.length);
-  for (const d of dirs) await rmdir(d).catch(() => {});
+  for (const d of dirs) {
+    await rmdir(d).catch((err) => {
+      const code = (err as NodeJS.ErrnoException).code;
+      // Not empty: a published file (or a temp already reported) keeps
+      // it. Gone: nothing to take back.
+      if (code === 'ENOTEMPTY' || code === 'EEXIST' || code === 'ENOENT') {
+        return;
+      }
+      left.push({ path: d, reason: reasonOf(err) });
+    });
+  }
+  if (left.length > 0) {
+    log('sandbox.mount_cleanup_failed', { ...where, left });
+  }
+  return left.map((l) => l.path);
 }
 
 /**
@@ -923,6 +950,12 @@ export async function stagePrivateFiles(opts: {
   // published takes back exactly that (review F5 part 1, r4).
   const made = new Set<string>();
   const written: Array<{ rel: string; tmp: string; target: string }> = [];
+  // Review F5 part 2 (r4): files whose target already holds exactly the
+  // incoming bytes — published by an earlier attempt of this very batch.
+  // They cost no temp, no byte and no entry, and are not rewritten, so the
+  // original batch retried whole needs no more room at its peak than its
+  // first attempt did: the retry converges at the quota's edge too.
+  const same = new Set<string>();
   let before: TreeUsage;
   let replaced = 0;
   let incoming = 0;
@@ -953,10 +986,22 @@ export async function stagePrivateFiles(opts: {
             'conflict',
           );
         }
-        if (last) replaced += st.size;
+        if (last) {
+          const content = batch.get(rel) as Buffer;
+          if (
+            st.size === content.length &&
+            (await readFile(cur)).equals(content)
+          ) {
+            // Already exactly these bytes: left as it is (r4).
+            same.add(rel);
+          } else {
+            replaced += st.size;
+          }
+        }
       }
     }
-    for (const b of batch.values()) incoming += b.length;
+    for (const [rel, b] of batch) if (!same.has(rel)) incoming += b.length;
+    const temps = batch.size - same.size;
     before = await treeUsage(root);
     const peakBytes = before.bytes + incoming;
     if (peakBytes > quotaBytes) {
@@ -965,10 +1010,10 @@ export async function stagePrivateFiles(opts: {
         'quota',
       );
     }
-    const peakEntries = before.entries + sourceAdds + newDirs.size + batch.size;
+    const peakEntries = before.entries + sourceAdds + newDirs.size + temps;
     if (peakEntries > maxEntries) {
       throw new MountStageError(
-        `staging needs ${peakEntries} entries at its peak in ${sandboxId}'s private mounts (${before.entries} held, ${sourceAdds} for the source, ${newDirs.size} directories, ${batch.size} files), limit ${maxEntries}`,
+        `staging needs ${peakEntries} entries at its peak in ${sandboxId}'s private mounts (${before.entries} held, ${sourceAdds} for the source, ${newDirs.size} directories, ${temps} files), limit ${maxEntries}`,
         'quota',
       );
     }
@@ -984,6 +1029,7 @@ export async function stagePrivateFiles(opts: {
     // batch's directories are made one level at a time, each recorded —
     // a recursive mkdir failing halfway would leave levels nobody knows.
     for (const [rel, content] of batch) {
+      if (same.has(rel)) continue;
       const target = path.join(mountDir, rel);
       let dir = mountDir;
       for (const seg of rel.split('/').slice(0, -1)) {
@@ -1009,6 +1055,8 @@ export async function stagePrivateFiles(opts: {
     await takeBack(
       written.map((w) => w.tmp),
       made,
+      opts.log,
+      { sandboxId, mount },
     );
     // A host whose own PATH_MAX is shorter than MOUNT_PATH_MAX_BYTES
     // answers ENAMETOOLONG from any step above — the source's levels, the
@@ -1018,7 +1066,11 @@ export async function stagePrivateFiles(opts: {
   // Phase 2: the renames — each one atomic on its own — then each touched
   // directory made durable.
   const published: string[] = [];
-  const dirs = new Set<string>();
+  // Every directory the batch lands in — an already-identical file's too:
+  // a retry after a failed directory fsync is what makes that durable.
+  const dirs = new Set<string>(
+    [...same].map((rel) => path.dirname(path.join(mountDir, rel))),
+  );
   const syncDirs = async () => {
     for (const dir of dirs) {
       const dh = await open(dir, 'r');
@@ -1037,16 +1089,23 @@ export async function stagePrivateFiles(opts: {
     }
   } catch (err) {
     const unpublished = written.slice(published.length);
-    await takeBack(
+    const left = await takeBack(
       unpublished.map((w) => w.tmp),
       made,
+      opts.log,
+      { sandboxId, mount },
     );
     // Nothing published: the batch failed as a whole, before any target
     // changed — ENAMETOOLONG there (a temp that fit, a target that does
     // not on this host) is the caller's 400 like any refusal (F5 part 1).
     const refused = published.length === 0 ? nameTooLong(mount, err) : null;
     if (refused !== null) throw refused;
-    await syncDirs().catch(() => {});
+    // The published ones made durable as far as the host lets us; a
+    // failure here is reported with the rest, never swallowed (r4).
+    const syncFailed = await syncDirs().then(
+      () => null,
+      (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    );
     const reason = err instanceof Error ? err.message : String(err);
     opts.log('sandbox.mount_publish_failed', {
       sandboxId,
@@ -1054,10 +1113,20 @@ export async function stagePrivateFiles(opts: {
       published: published.length,
       unpublished: unpublished.length,
       reason,
+      ...(syncFailed === null ? {} : { syncFailed }),
+      ...(left.length === 0 ? {} : { leftover: left.length }),
     });
+    const cleanup =
+      left.length === 0
+        ? 'every unpublished temp is removed'
+        : `${left.length} leftover temp(s) or directories could not be removed (logged sandbox.mount_cleanup_failed; they count against the quota until the source is reclaimed)`;
+    const durable =
+      syncFailed === null
+        ? ''
+        : `; making the published ones durable failed too (${syncFailed})`;
     throw new MountPublishError(
-      `mount ${mount}: publishing failed after ${published.length} of ${written.length} files (${reason}); each file holds its old or its new bytes, every unpublished temp is removed — retry the batch`,
-      published,
+      `mount ${mount}: publishing failed after ${published.length} of ${published.length + same.size + unpublished.length} files (${reason}); each file holds its old or its new bytes, ${cleanup}${durable} — retry the batch whole (already-published files are not rewritten and cost no quota) or stage the unpublished ones`,
+      [...same, ...published],
       unpublished.map((w) => w.rel),
     );
   }
@@ -1073,8 +1142,8 @@ export async function stagePrivateFiles(opts: {
       reason,
     });
     throw new MountPublishError(
-      `mount ${mount}: all ${published.length} files published, but making them durable failed (${reason}) — retry the batch`,
-      published,
+      `mount ${mount}: all ${published.length + same.size} files published, but making them durable failed (${reason}) — retry the batch whole (nothing is rewritten; its directories are synced again)`,
+      [...same, ...published],
       [],
     );
   }
@@ -1083,6 +1152,7 @@ export async function stagePrivateFiles(opts: {
     sandboxId,
     mount,
     files: batch.size,
+    unchanged: same.size,
     bytes: incoming,
     stagedBytes,
   });

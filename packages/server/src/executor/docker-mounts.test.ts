@@ -9,6 +9,7 @@ import {
   readFile,
   rename,
   rm,
+  rmdir,
   stat,
   symlink,
   writeFile,
@@ -64,8 +65,8 @@ vi.mock('execa', () => ({
 vi.mock('node:fs/promises', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:fs/promises')>();
   // Not root here: chown becomes a no-op instead of EPERM. rename, lstat,
-  // mkdir and open are the real ones, spied so a test can fail one call
-  // (review F5 part 2; F3 part 2 and F5 part 1, r4).
+  // mkdir, open, rm and rmdir are the real ones, spied so a test can fail
+  // one call (review F5 part 2; F3 part 2 and F5, r4).
   return {
     ...original,
     chown: vi.fn(async () => {}),
@@ -73,6 +74,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     lstat: vi.fn(original.lstat),
     mkdir: vi.fn(original.mkdir),
     open: vi.fn(original.open),
+    rm: vi.fn(original.rm),
+    rmdir: vi.fn(original.rmdir),
   };
 });
 
@@ -96,6 +99,8 @@ afterEach(async () => {
   vi.mocked(lstat).mockReset();
   vi.mocked(mkdir).mockReset();
   vi.mocked(open).mockReset();
+  vi.mocked(rm).mockReset();
+  vi.mocked(rmdir).mockReset();
   await Promise.all(
     roots.splice(0).map((r) => rm(r, { recursive: true, force: true })),
   );
@@ -861,23 +866,25 @@ describe('stageMountFiles (host side)', () => {
   it('review F6: the quota holds at the staging peak — an overwrite needs room for old and new together', async () => {
     const { executor, dataDir } = await harness();
     await executor.create('sb1', { mounts: ATTACHMENTS });
-    const stage = (bytes: number) =>
+    const stage = (bytes: number, fill: number) =>
       stagePrivateFiles({
         dataDir,
         sandboxId: 'sb1',
         mount: 'attachments',
-        files: [{ path: 'a', content: Buffer.alloc(bytes) }],
+        files: [{ path: 'a', content: Buffer.alloc(bytes, fill) }],
         quotaBytes: 10,
         log: () => {},
       });
-    expect(await stage(6)).toEqual({ stagedBytes: 6 });
+    expect(await stage(6, 1)).toEqual({ stagedBytes: 6 });
     // 6 held + 6 incoming = 12 at the moment before the rename.
-    const refused = stage(6);
+    const refused = stage(6, 2);
     await expect(refused).rejects.toMatchObject({ reason: 'quota' });
     const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
     expect((await stat(path.join(source, 'a'))).size).toBe(6);
+    // The very bytes it holds cost nothing: not rewritten (r4).
+    expect(await stage(6, 1)).toEqual({ stagedBytes: 6 });
     // 6 + 4 = 10 fits; afterwards only the 4 remain.
-    expect(await stage(4)).toEqual({ stagedBytes: 4 });
+    expect(await stage(4, 3)).toEqual({ stagedBytes: 4 });
     expect(await readdir(source)).toEqual(['a']);
   });
 
@@ -899,9 +906,21 @@ describe('stageMountFiles (host side)', () => {
       reason: 'quota',
     });
     expect(await stage(['d/e/f', 'g'], 6)).toEqual({ stagedBytes: 0 });
-    // Held 6; overwriting g needs its temp alongside: 7.
-    await expect(stage(['g'], 6)).rejects.toMatchObject({ reason: 'quota' });
-    expect(await stage(['g'], 7)).toEqual({ stagedBytes: 0 });
+    // Held 6; overwriting g (with other bytes) needs its temp alongside: 7.
+    const overwrite = (maxEntries: number) =>
+      stagePrivateFiles({
+        dataDir,
+        sandboxId: 'sb1',
+        mount: 'attachments',
+        files: [{ path: 'g', content: Buffer.from('x') }],
+        quotaBytes: 10,
+        maxEntries,
+        log: () => {},
+      });
+    await expect(overwrite(6)).rejects.toMatchObject({ reason: 'quota' });
+    expect(await overwrite(7)).toEqual({ stagedBytes: 1 });
+    // The bytes g already holds need no temp: 6 held is enough (r4).
+    expect(await overwrite(6)).toEqual({ stagedBytes: 1 });
   });
 
   it('review F5: names that merely start with dots stage like any name; a NAME_MAX segment stages (the temp name is short); one byte more is a conflict, never ENAMETOOLONG', async () => {
@@ -1165,6 +1184,147 @@ describe('stageMountFiles (host side)', () => {
     expect(await readFile(path.join(source, 'sub/dir/c'), 'utf8')).toBe(
       'new-c',
     );
+  });
+
+  it('review F5 part 2 (r4): the batch retried whole converges at the quota edge — what the failed try published costs nothing the second time', async () => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    const fs = await actualFs();
+    // Held: l0, attachments = 2 entries, 0 bytes. The batch's peak: 2
+    // bytes, 2 + 2 temps = 4 entries — exactly the limits.
+    const stage = () =>
+      stagePrivateFiles({
+        dataDir,
+        sandboxId: 'sb1',
+        mount: 'attachments',
+        files: [
+          { path: 'a', content: Buffer.from('a') },
+          { path: 'b', content: Buffer.from('b') },
+        ],
+        quotaBytes: 2,
+        maxEntries: 4,
+        log: () => {},
+      });
+    vi.mocked(rename)
+      .mockImplementationOnce(fs.rename)
+      .mockImplementationOnce(async () => {
+        throw errno('EIO');
+      });
+    await expect(stage()).rejects.toMatchObject({
+      published: ['a'],
+      unpublished: ['b'],
+    });
+    // Now held: 1 byte, 3 entries. Counting `a` again would need 3 bytes
+    // and 5 entries — the original batch could never be retried.
+    expect(await stage()).toEqual({ stagedBytes: 2 });
+    expect(await readFile(path.join(source, 'a'), 'utf8')).toBe('a');
+    expect(await readFile(path.join(source, 'b'), 'utf8')).toBe('b');
+    expect(await treeOf(source)).toEqual(['a', 'b']);
+  });
+
+  it('review F5 part 2 (r4): a directory fsync failing after every rename is a 500 with nothing unpublished; the batch retried whole at the exact quota syncs the directories again and succeeds', async () => {
+    const { executor, dataDir, lines } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    const fs = await actualFs();
+    const stage = () =>
+      stagePrivateFiles({
+        dataDir,
+        sandboxId: 'sb1',
+        mount: 'attachments',
+        files: [
+          { path: 'a', content: Buffer.from('aa') },
+          { path: 'sub/b', content: Buffer.from('bb') },
+        ],
+        quotaBytes: 4,
+        log: (msg, fields) => lines.push({ msg, fields }),
+      });
+    let dirOpens: string[] = [];
+    vi.mocked(open).mockImplementation((async (
+      p: Parameters<typeof fs.open>[0],
+      flags?: unknown,
+      ...rest: unknown[]
+    ) => {
+      if (flags === 'r') {
+        dirOpens.push(String(p));
+        if (String(p) === source) throw errno('EIO');
+      }
+      return (fs.open as (...a: unknown[]) => unknown)(p, flags, ...rest);
+    }) as typeof fs.open);
+    const failed = stage();
+    await expect(failed).rejects.toThrow(MountPublishError);
+    await expect(failed).rejects.toMatchObject({
+      published: ['a', 'sub/b'],
+      unpublished: [],
+      message: expect.stringMatching(/durable failed.*retry the batch whole/),
+    });
+    expect(
+      lines.find((l) => l.msg === 'sandbox.mount_publish_failed')?.fields,
+    ).toMatchObject({ published: 2, unpublished: 0 });
+    // Retried whole with 4 bytes held and a quota of 4: nothing is
+    // rewritten, every directory it lands in is synced again.
+    vi.mocked(open).mockImplementation((async (
+      p: Parameters<typeof fs.open>[0],
+      flags?: unknown,
+      ...rest: unknown[]
+    ) => {
+      if (flags === 'r') dirOpens.push(String(p));
+      return (fs.open as (...a: unknown[]) => unknown)(p, flags, ...rest);
+    }) as typeof fs.open);
+    dirOpens = [];
+    expect(await stage()).toEqual({ stagedBytes: 4 });
+    expect(dirOpens.sort()).toEqual([source, path.join(source, 'sub')]);
+    expect(
+      vi.mocked(open).mock.calls.filter(([p]) => String(p).includes('.stage-')),
+    ).toHaveLength(2); // the first try's temps only
+    expect(
+      lines.filter((l) => l.msg === 'sandbox.mount_staged').at(-1)?.fields,
+    ).toMatchObject({ files: 2, unchanged: 2, bytes: 0, stagedBytes: 4 });
+  });
+
+  it('review F5 part 2 (r4): a temp or directory the cleanup cannot remove is logged and named in the 500, never swallowed', async () => {
+    const { executor, dataDir, lines } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    const fs = await actualFs();
+    vi.mocked(rename)
+      .mockImplementationOnce(fs.rename)
+      .mockImplementationOnce(async () => {
+        throw errno('EIO');
+      });
+    vi.mocked(rm).mockImplementation(async () => {
+      throw errno('EBUSY');
+    });
+    vi.mocked(rmdir).mockImplementation(async () => {
+      throw errno('EACCES');
+    });
+    const failed = executor.stageMountFiles('sb1', 'attachments', [
+      { path: 'a', content: Buffer.from('a') },
+      { path: 'sub/b', content: Buffer.from('b') },
+    ]);
+    await expect(failed).rejects.toThrow(MountPublishError);
+    await expect(failed).rejects.toMatchObject({
+      published: ['a'],
+      unpublished: ['sub/b'],
+      message: expect.stringMatching(
+        /2 leftover temp\(s\) or directories could not be removed/,
+      ),
+    });
+    const cleanup = lines.find((l) => l.msg === 'sandbox.mount_cleanup_failed')
+      ?.fields as { left: Array<{ path: string; reason: string }> };
+    expect(cleanup).toMatchObject({ sandboxId: 'sb1', mount: 'attachments' });
+    expect(cleanup.left.map((l) => l.path)).toEqual([
+      expect.stringMatching(/sub\/\.stage-/),
+      path.join(source, 'sub'),
+    ]);
+    expect(cleanup.left.map((l) => l.reason)).toEqual([
+      expect.stringMatching(/EBUSY/),
+      expect.stringMatching(/EACCES/),
+    ]);
+    expect(
+      lines.find((l) => l.msg === 'sandbox.mount_publish_failed')?.fields,
+    ).toMatchObject({ leftover: 2 });
   });
 
   it("review F6 (r3): a new mount's own source directories are counted before any is made — a refusal leaves the tree exactly as it was", async () => {

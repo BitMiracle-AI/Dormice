@@ -118,11 +118,17 @@ function batchConflict(paths: string[]): string | null {
  * Every file is written to a short same-directory temp first; only when
  * all are written are they renamed into place, so a refusal (4xx) or a
  * failed write publishes nothing. A failure DURING the renames (a host
- * error — review F5) is a 500 that names the files already published and
- * those not: each holds either its old bytes or its new ones, never a
- * mix, and every temp not renamed has been removed. The batch is
- * idempotent — retry it whole. A path whose full host path would pass
- * MOUNT_PATH_MAX_BYTES is a 400 before anything is made. The sandbox's
+ * error — review F5) is a 500 whose body (stageMountFilesErrorSchema)
+ * lists the paths already published and those not, as the request gave
+ * them: each holds either its old bytes or its new ones, never a mix.
+ * Unpublished temps are removed best-effort — one that cannot be is
+ * logged on the node and named in the message, not hidden. Retrying the
+ * batch WHOLE converges, at the quota's edge too (r4): a file whose target
+ * already holds exactly its bytes is left as it is — no temp, no quota,
+ * not rewritten — so a retry never needs more room than the first try.
+ * A path whose full host path would pass MOUNT_PATH_MAX_BYTES — or that
+ * the host itself finds too long before anything is published — is a 400
+ * that leaves the tree as it was. The sandbox's
  * private sources together are capped at MOUNT_PRIVATE_QUOTA_BYTES and
  * MOUNT_PRIVATE_MAX_ENTRIES, both checked at the staging PEAK — an
  * overwritten file and its replacement coexist until the rename, so
@@ -171,3 +177,18 @@ export const stageMountFilesResponseSchema = z.object({
 export type StageMountFilesResponse = z.infer<
   typeof stageMountFilesResponseSchema
 >;
+
+/**
+ * The 500 body of stageMountFiles. A failure while publishing (review F5
+ * part 2) carries both lists — paths relative to the mount, as the request
+ * gave them; any other 5xx carries the message alone.
+ */
+export const stageMountFilesErrorSchema = z.object({
+  message: z.string(),
+  /** Files that hold their new bytes. */
+  published: z.array(z.string()).optional(),
+  /** Files that still hold their old bytes (or none). */
+  unpublished: z.array(z.string()).optional(),
+});
+
+export type StageMountFilesError = z.infer<typeof stageMountFilesErrorSchema>;

@@ -643,8 +643,13 @@ export class FakeExecutor implements Executor {
       for (const b of m.values()) held += b.length;
       entries += fakeEntries(m.keys());
     }
+    // A file already holding exactly its incoming bytes is left as it is
+    // — no temp, no quota (r4: the batch retried whole converges).
+    const changed = files.filter(
+      (f) => !current.get(f.path)?.equals(f.content),
+    );
     let incoming = 0;
-    for (const f of files) incoming += f.content.length;
+    for (const f of changed) incoming += f.content.length;
     if (held + incoming > this.mountQuotaBytes) {
       throw new MountStageError(
         `staging needs ${held + incoming} bytes at its peak, quota ${this.mountQuotaBytes}`,
@@ -657,7 +662,7 @@ export class FakeExecutor implements Executor {
       entries -
       (byMount.has(mount) ? fakeEntries(current.keys()) : 0) +
       fakeEntries(next.keys()) +
-      files.filter((f) => current.has(f.path)).length;
+      changed.filter((f) => current.has(f.path)).length;
     if (peakEntries > this.mountMaxEntries) {
       throw new MountStageError(
         `staging needs ${peakEntries} entries at its peak, limit ${this.mountMaxEntries}`,

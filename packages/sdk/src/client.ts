@@ -168,11 +168,20 @@ export interface AcquireSandboxOptions {
 /** A non-2xx answer from the daemon, carrying the HTTP status and the server's message. */
 export class DormiceApiError extends Error {
   readonly status: number;
+  /**
+   * The error body as the daemon sent it, when it was a JSON object —
+   * `message` and whatever else the verb names. stageMountFiles' 500 on a
+   * failure mid-publish carries `published` and `unpublished` there: the
+   * paths, as given, that hold their new bytes and those that do not
+   * (StageMountFilesError).
+   */
+  readonly body: Record<string, unknown> | undefined;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, body?: Record<string, unknown>) {
     super(message);
     this.name = 'DormiceApiError';
     this.status = status;
+    this.body = body;
   }
 }
 
@@ -564,7 +573,10 @@ export class Dormice {
    * sandbox sees them read-only at /mnt/l0/<mount>/<path>. Never wakes the
    * sandbox. Paths are relative to the mount; a path that collides with a
    * directory (or runs through a file) is a 400, past the per-sandbox quota
-   * a 413. A mount that is not declared private is a 400.
+   * a 413. A mount that is not declared private is a 400. A host failure
+   * mid-publish is a 500 whose DormiceApiError.body lists `published` and
+   * `unpublished` paths; retrying the same batch whole converges — files
+   * already holding their bytes are left alone and cost no quota.
    */
   async stageMountFiles(
     name: string,
@@ -851,20 +863,27 @@ export class Dormice {
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
-      throw new DormiceApiError(response.status, await errorMessage(response));
+      const { message, body } = await errorOf(response);
+      throw new DormiceApiError(response.status, message, body);
     }
     return response.json();
   }
 }
 
-async function errorMessage(response: Response): Promise<string> {
+async function errorOf(
+  response: Response,
+): Promise<{ message: string; body?: Record<string, unknown> }> {
+  const statusLine = `${response.status} ${response.statusText}`;
   try {
-    const data = (await response.json()) as { message?: string };
-    if (typeof data.message === 'string') {
-      return data.message;
+    const data = (await response.json()) as unknown;
+    if (typeof data === 'object' && data !== null && !Array.isArray(data)) {
+      const body = data as Record<string, unknown>;
+      const message =
+        typeof body.message === 'string' ? body.message : statusLine;
+      return { message, body };
     }
   } catch {
     // Non-JSON error body; fall through to the status line.
   }
-  return `${response.status} ${response.statusText}`;
+  return { message: statusLine };
 }

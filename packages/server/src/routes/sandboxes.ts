@@ -32,6 +32,7 @@ import {
   type SandboxMounts,
   type SandboxResourceDefaults,
   type SandboxSpecOverride,
+  stageMountFilesErrorSchema,
   stageMountFilesRequestSchema,
   stageMountFilesResponseSchema,
   updateMetadataRequestSchema,
@@ -1273,10 +1274,11 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
           400: z.object({ message: z.string() }),
           409: z.object({ message: z.string() }),
           413: z.object({ message: z.string() }),
+          500: stageMountFilesErrorSchema,
         },
       },
     },
-    async (request) => {
+    async (request, reply) => {
       const { name, mount, files } = request.body;
       return locks.run(
         name,
@@ -1308,10 +1310,25 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
               );
             }
             if (error instanceof MountPublishError) {
-              // Review F5 part 2: a host error mid-publish is ours (5xx),
-              // and its message names what was published — each file old
-              // or new, never torn, no temp left; the batch is idempotent.
-              throw httpError(500, error.message);
+              // Review F5 part 2: a host error mid-publish is ours (5xx).
+              // Each file holds its old or its new bytes, never torn; the
+              // body names which, path by path as the request gave them
+              // (r4), and the batch retried whole converges.
+              request.log.error(
+                {
+                  err: error,
+                  sandbox: name,
+                  mount,
+                  published: error.published.length,
+                  unpublished: error.unpublished.length,
+                },
+                'request failed',
+              );
+              return reply.code(500).send({
+                message: error.message,
+                published: error.published,
+                unpublished: error.unpublished,
+              });
             }
             throw error;
           }
