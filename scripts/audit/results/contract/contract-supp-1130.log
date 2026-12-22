@@ -1,0 +1,54 @@
+
+> @dormice/server@0.0.0 test /opt/pin33src/src/packages/server
+> vitest run docker-mounts.supp
+
+
+ RUN  v4.1.10 /opt/pin33src/src/packages/server
+
+ ❯ src/executor/docker-mounts.supp.test.ts (1 test | 1 failed) 1038ms
+     × ro private source, live staging, rw sessions on the disk, teardown 1032ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/executor/docker-mounts.supp.test.ts > declared mounts under runsc (real engine) > ro private source, live staging, rw sessions on the disk, teardown
+AssertionError: expected { declared: { …(2) }, …(1) } to deeply equal { declared: { …(2) }, …(1) }
+
+- Expected
++ Received
+
+@@ -8,10 +8,10 @@
+          },
+        },
+      ],
+      "sessions": true,
+    },
+-   "mounted": [
+-     "/mnt/l0/attachments",
+-     "/mnt/session/sessions",
+-   ],
++   "targets": {
++     "/mnt/l0/attachments": "mounted",
++     "/mnt/session/sessions": "mounted",
++   },
+  }
+
+ ❯ src/executor/docker-mounts.supp.test.ts:87:43
+     85|       expect(await readFile(backing, 'utf8')).toBe('out\n');
+     86|
+     87|       expect(await executor.mountsOf(id)).toEqual({
+       |                                           ^
+     88|         declared: {
+     89|           readonly: [{ name: 'attachments', source: { kind: 'private' …
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed (1)
+   Start at  16:56:47
+   Duration  2.42s (transform 581ms, setup 0ms, import 1.11s, tests 1.04s, environment 0ms)
+
+/opt/pin33src/src/packages/server:
+ ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL  @dormice/server@0.0.0 test: `vitest run docker-mounts.supp`
+Exit status 1
+SUPP-1130-EXIT=1

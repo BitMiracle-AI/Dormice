@@ -1,0 +1,21 @@
+=== rerun-p3 start 2026-12-22T13:26:49+00:00 runtime=runsc-0622 ===
+57c4be7dfc365b5f99b6ab1767bf7790772f91275bc7adfada7346c864e7b5e7
+--- P3.1 8x exec O_APPEND ---
+python3: can't open file '/tmp/p3w.py': [Errno 2] No such file or directory
+python3: can't open file '/tmp/p3w.py': [Errno 2] No such file or directory
+python3: can't open file '/tmp/p3w.py': [Errno 2] No such file or directory
+python3: can't open file '/tmp/p3w.py': [Errno 2] No such file or directory
+python3: can't open file '/tmp/p3w.py': [Errno 2] No such file or directory
+python3: can't open file '/tmp/p3w.py': [Errno 2] No such file or directory
+python3: can't open file '/tmp/p3w.py': [Errno 2] No such file or directory
+python3: can't open file '/tmp/p3w.py': [Errno 2] No such file or directory
+--- P3.2 跨边界 O_APPEND ---
+python3: can't open file '/tmp/p3w.py': [Errno 2] No such file or directory
+python3: can't open file '/tmp/p3w.py': [Errno 2] No such file or directory
+python3: can't open file '/tmp/p3w.py': [Errno 2] No such file or directory
+python3: can't open file '/tmp/p3w.py': [Errno 2] No such file or directory
+--- P4.2 mv fallback 1GiB ---
+-rw-r--r-- 1 1000 root 1073741824 Dec 22 13:27 /mnt/session/sessions/s1/big
+p4.2_mv_rc=0 elapsed_ms=4923
+=== rerun-p3 done 2026-12-22T13:27:21+00:00 ===
+P3FIX-COMPLETE

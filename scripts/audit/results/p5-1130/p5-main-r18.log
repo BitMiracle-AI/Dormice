@@ -1,0 +1,3 @@
+variant=main round=18 window=28s ack=13653 powercut=OK
+VERIFY variant=main round=18 ack=13653 {"variant": "main", "ack": 13653, "dirent_lost": 0, "ack_lost": 0, "ack_lost_list": [], "dirent_lost_list": [], "tail_partial": false, "note": "", "crc_bad": []}
+ROUND-DONE variant=main round=18 ack=13653

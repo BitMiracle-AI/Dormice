@@ -1,0 +1,9 @@
+WRITER_FAIL variant=main round=1
+WRITER_FAIL variant=main round=1
+variant=main round=1 window=12s ack=4111 powercut=OK
+Connection to 127.0.0.1 closed by remote host.
+VERIFY variant=main round=1 ack=4111 
+ROUND-DONE variant=main round=1 ack=4111
+variant=main round=1 window=29s ack=15748 powercut=OK
+VERIFY variant=main round=1 ack=15748 {"error":"verify-ssh-failed"}
+ROUND-DONE variant=main round=1 ack=15748

@@ -1,0 +1,404 @@
+
+> @dormice/server@0.0.0 test /opt/pin33src/src/packages/server
+> vitest run docker-mounts.real docker.contract docker-prefill.contract
+
+
+ RUN  v4.1.10 /opt/pin33src/src/packages/server
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +0.0s] stage: creating helper container
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +1.1s] stage: writing 160MB HOME inside helper
+
+ ❯ src/executor/docker-mounts.real.test.ts (1 test | 1 failed) 1976ms
+     × ro private source, live staging, rw sessions on the disk, teardown 1951ms
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +2.6s] stage: donor md5
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +4.0s] stage: committing donor image
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +5.6s] stage: donor image committed
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +5.9s] create: starting full birth
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +5.9s] executor: create 73dc5371-8867-474e-8d0a-68cc46be553f: image ready in 3ms (present)
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +5.9s] executor: prefill started for 73dc5371-8867-474e-8d0a-68cc46be553f from dormice-prefill-big:latest
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +7.1s] executor: prefilled 73dc5371-8867-474e-8d0a-68cc46be553f /home/user from dormice-prefill-big:latest in 1135ms
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +7.1s] executor: sandbox.launch.step
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +7.1s] executor: sandbox.launch.step
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +7.2s] executor: sandbox.launch.step
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +7.5s] executor: sandbox.launch.step
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +7.5s] executor: sandbox.mount
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +7.5s] executor: sandbox.launch.step
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +7.5s] executor: sandbox.launch
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +7.5s] executor: create 73dc5371-8867-474e-8d0a-68cc46be553f: ready in 1659ms — image 3ms (present), disk 69ms, prefill 1208ms, launch 375ms
+
+ ✓ src/executor/docker-prefill.contract.test.ts (1 test) 8713ms
+     ✓ a 160MB HOME arrives byte-exact with owners and nesting preserved  8467ms
+ ❯ src/executor/docker.contract.test.ts (117 tests | 70 failed) 121745ms
+       ✓ walks the full container lifecycle  3967ms
+       ✓ containerState reads one container as it is now, and null without one  2338ms
+       ✓ rejects creating the same container twice  990ms
+       ✓ rejects operations from the wrong state  698ms
+       ✓ rejects operations on absent containers 14ms
+       ✓ destroys a container from any state  13263ms
+       ✓ rejects destroying an absent container 125ms
+       ✓ start rebuilds the container from a surviving disk  3576ms
+       ✓ destroy of a vanished container still takes the leftover disk  639ms
+       ✓ rejects starting a sandbox that has no disk 11ms
+       × removeContainer swaps the shell: container gone, disk kept, start rebuilds with data intact 528ms
+       × fork#174: /workspace and /mnt/session/outputs survive a rebuild (removeContainer -> start) 578ms
+       × fork#174: /workspace files survive freeze -> stop -> start (the wake rebuilds the shell) 565ms
+       ✓ removeContainer takes the container down from any state  1441ms
+       ✓ removeContainer: an absent container is the goal state beside a disk, a complaint without one  1308ms
+       ✓ the disk lives with the container: born on create, kept through stop, gone on destroy  1028ms
+       ✓ removeDisk is idempotent: an absent disk already is the goal state 51ms
+       ✓ lists every container as an observation, not a live reference  1662ms
+       ✓ resolvePortTarget answers for a running sandbox and refuses the wrong state  1189ms
+       ✓ exitOf reads how a shell that died on its own ended, and nothing for a live, stopped or absent one  4169ms
+       ✓ convergePidsLimit touches a running shell only — paused, stopped, exited and absent are the wake's business  1213ms
+       ✓ create boots the requested image  643ms
+       ✓ create without an image boots the base image  582ms
+       × a rebuilt shell boots the requested image over the same disk 584ms
+       ✓ starting an existing container never changes its image  1032ms
+       ✓ imageOf reads the born image in any state, exited included  810ms
+       ✓ imageOf answers null when no shell exists, never a guess  1960ms
+       × a round-trip restores the disk contents 631ms
+       ✓ exporting a running sandbox refuses  599ms
+       ✓ exporting without a disk refuses 18ms
+       ✓ importing over an existing disk refuses  751ms
+       × import reports monotonic progress ending at 1 653ms
+       ✓ the exported archive is a real, nonempty file  705ms
+       × exec runs a command and returns its buffered result 897ms
+       × exec reports a nonzero exit code as a result, not an error 895ms
+       × exec answers an unknown command with bash's own 127 570ms
+       × exec honors cwd and defaults to /home/user 607ms
+       × exec passes env vars through 571ms
+       ✓ rejects exec on a container that is not running  1863ms
+       × the timeout kills the command in-container: exit 137 615ms
+       × exec caps each stream and reports the truncation 519ms
+       × exec runs as user (uid 1000) unless told otherwise 570ms
+       ✓ exec with user:'root' runs as uid 0  813ms
+       × execStream delivers output live, chunk by chunk 622ms
+       × execStream reports a nonzero exit through wait, not an error 678ms
+       × execStream timeout kills in-container; chunks already delivered stay delivered 620ms
+       × wait() resolving means every output chunk was already delivered 722ms
+       × execStream stdin round-trips: sendStdin chunks echo back, closeStdin is EOF 648ms
+       × execStream closeStdin with nothing written ends the command cleanly 720ms
+       × sendStdin on a command started without stdin refuses honestly 641ms
+       × sendStdin after closeStdin refuses: stdin is closed 685ms
+       × signal SIGKILL lands as exit 137; delivered chunks stay delivered 659ms
+       × signal SIGTERM lands as exit 143 686ms
+       × execStream emits nothing before it resolves 637ms
+       × a running command survives freeze/unfreeze and completes afterwards 750ms
+       × a PTY session echoes input and runs what is typed 670ms
+       ✓ execStream with user:'root' streams as root; a root process can be signaled  1040ms
+       ✓ a PTY with user:'root' is a root shell  961ms
+       × resizePty changes what stty size reports 616ms
+       × a PTY dies to SIGKILL as 137; a plain command has no PTY to resize 679ms
+       × stopping the sandbox settles a running command in bounded time 578ms
+       × writeFiles then readFile round-trips text 597ms
+       × file content round-trips byte-exact, binary included 579ms
+       × writeFiles writes the whole batch 613ms
+       × relative paths resolve against /home/user 654ms
+       × writeFiles creates missing parent directories 632ms
+       × writing an existing path overwrites it 677ms
+       × files live on the disk: they survive stop, start, even a vanished container 646ms
+       × readFile on a missing path throws FileNotFoundError 593ms
+       × readFile on a directory throws NotAFileError 991ms
+       × writeFiles onto a directory throws NotAFileError 961ms
+       × writeFiles fails fast in array order: the files before the refusal stay written, the ones after never land 1420ms
+       × readFile refuses an over-limit file with its actual size, never truncates 795ms
+       ✓ rejects file operations on a container that is not running  1036ms
+       × the streaming file path is the uncapped one: over-limit content round-trips byte-exact 681ms
+       × a slow consumer receives every byte before the streaming read resolves 716ms
+       × a byte range slices the stream exactly — offset and length, byte math 759ms
+       × streaming file verbs throw the same typed errors as the buffered ones 802ms
+       × statEntry reports a file with its real metadata 937ms
+       × statEntry reports directories and refuses missing paths 668ms
+       × listDir walks exactly as deep as asked, sorted by path 653ms
+       × listDir refuses files and missing paths with the right errors 976ms
+       × makeDir creates with parents, and reports "already there" as false 695ms
+       × move renames a file and refuses a missing source 607ms
+       × remove takes a file, takes a tree, refuses what is not there 645ms
+       × a watcher sees a new file as create and write, an overwrite as write 852ms
+       × a watcher sees removals, and a move as rename plus create 646ms
+       × subtree events reach a recursive watcher only, with subdir-relative names 639ms
+       × a recursive watcher follows directories created after it started 619ms
+       × stop() ends delivery; the watcher does not call onEnd for its own stop 524ms
+       × watchDir refuses a missing path and a file path with the typed errors 526ms
+       × the container stopping ends the watcher through onEnd 572ms
+       × a watcher survives freeze/unfreeze and reports changes made after 585ms
+       ✓ metrics reports sane proportions on a fresh sandbox  1551ms
+       × disk usage grows after writing a file 2000ms
+       ✓ a paused sandbox still reports metrics — observation must not require waking  2032ms
+       ✓ metrics refuses a stopped or absent sandbox  1210ms
+       ✓ starts at zero and counts each disk once  1121ms
+       ✓ a fresh disk occupies far less than its nominal size — sparseness is the overcommit  618ms
+       × actual usage grows after writing a file 545ms
+       ✓ a stopped sandbox and a vanished container still count — the disk is the body  1269ms
+       ✓ a shell is born with the limits create names, in integer physical units  746ms
+       ✓ limits default to the executor's own configuration when create names none  600ms
+       ✓ limitsOf is null when no shell exists — limits are a property of the shell  2092ms
+       ✓ a surviving shell keeps its birth limits — start() only starts  1606ms
+       ✓ growDisk grows a live disk in place; at-or-below target is a no-op  5721ms
+       ✓ growDisk on an absent disk refuses honestly 6ms
+       × create sizes the disk from diskGb; importDisk reopens at the size it is told 2013ms
+     ✓ the sweep verb moves a running shell in place; unpause and start bring HostConfig and the live cgroup to the cap  1337ms
+     × a memory-cgroup OOM kill reads as oom-killed the instant the exec stream ends 655ms
+     × a pids-cap hit reads as runtime-died the instant the exec stream ends 619ms
+     × the container's next exec is served within a probe period plus dockerd's silence, the reader still holding its first chunk 645ms
+     × writeFiles to a root-level path throws PermissionDeniedError naming a writable alternative 646ms
+     × writeFiles keeps the per-file refusal in a mixed batch: earlier files stay written (#22 batch channel) 652ms
+     × readFile of an unreadable file throws PermissionDeniedError; a writable one still reads 583ms
+     ✓ a live holder under the mount makes destroy report busy with the image untouched; a retry after it exits leaves no layer behind  639ms
+     ✓ one birth reads as image, disk, prefill and launch, each in ms  670ms
+
+⎯⎯⎯⎯⎯⎯ Failed Tests 71 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/executor/docker-mounts.real.test.ts > declared mounts under runsc (real engine) > ro private source, live staging, rw sessions on the disk, teardown
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > lifecycle and disks > removeContainer swaps the shell: container gone, disk kept, start rebuilds with data intact
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > lifecycle and disks > fork#174: /workspace and /mnt/session/outputs survive a rebuild (removeContainer -> start)
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > lifecycle and disks > fork#174: /workspace files survive freeze -> stop -> start (the wake rebuilds the shell)
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > image > a rebuilt shell boots the requested image over the same disk
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > disk transfer > a round-trip restores the disk contents
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > disk transfer > import reports monotonic progress ending at 1
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > exec > exec runs a command and returns its buffered result
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > exec > exec reports a nonzero exit code as a result, not an error
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > exec > exec answers an unknown command with bash's own 127
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > exec > exec honors cwd and defaults to /home/user
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > exec > exec passes env vars through
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > exec > the timeout kills the command in-container: exit 137
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > exec > exec caps each stream and reports the truncation
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > exec > exec runs as user (uid 1000) unless told otherwise
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > execStream and PTY > execStream delivers output live, chunk by chunk
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > execStream and PTY > execStream reports a nonzero exit through wait, not an error
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > execStream and PTY > execStream timeout kills in-container; chunks already delivered stay delivered
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > execStream and PTY > wait() resolving means every output chunk was already delivered
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > execStream and PTY > execStream stdin round-trips: sendStdin chunks echo back, closeStdin is EOF
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > execStream and PTY > execStream closeStdin with nothing written ends the command cleanly
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > execStream and PTY > sendStdin on a command started without stdin refuses honestly
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > execStream and PTY > sendStdin after closeStdin refuses: stdin is closed
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > execStream and PTY > signal SIGKILL lands as exit 137; delivered chunks stay delivered
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > execStream and PTY > signal SIGTERM lands as exit 143
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > execStream and PTY > execStream emits nothing before it resolves
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > execStream and PTY > a running command survives freeze/unfreeze and completes afterwards
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > execStream and PTY > a PTY session echoes input and runs what is typed
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > execStream and PTY > resizePty changes what stty size reports
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > execStream and PTY > a PTY dies to SIGKILL as 137; a plain command has no PTY to resize
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > execStream and PTY > stopping the sandbox settles a running command in bounded time
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > files > writeFiles then readFile round-trips text
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > files > file content round-trips byte-exact, binary included
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > files > writeFiles writes the whole batch
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > files > relative paths resolve against /home/user
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > files > writeFiles creates missing parent directories
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > files > writing an existing path overwrites it
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > files > files live on the disk: they survive stop, start, even a vanished container
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > files > readFile refuses an over-limit file with its actual size, never truncates
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > files > the streaming file path is the uncapped one: over-limit content round-trips byte-exact
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > files > a slow consumer receives every byte before the streaming read resolves
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > files > a byte range slices the stream exactly — offset and length, byte math
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > directory entries > statEntry reports a file with its real metadata
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > directory entries > statEntry reports directories and refuses missing paths
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > directory entries > listDir walks exactly as deep as asked, sorted by path
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > directory entries > listDir refuses files and missing paths with the right errors
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > directory entries > makeDir creates with parents, and reports "already there" as false
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > directory entries > move renames a file and refuses a missing source
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > directory entries > remove takes a file, takes a tree, refuses what is not there
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > watchDir > a watcher sees a new file as create and write, an overwrite as write
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > watchDir > a watcher sees removals, and a move as rename plus create
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > watchDir > subtree events reach a recursive watcher only, with subdir-relative names
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > watchDir > a recursive watcher follows directories created after it started
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > watchDir > stop() ends delivery; the watcher does not call onEnd for its own stop
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > watchDir > the container stopping ends the watcher through onEnd
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > watchDir > a watcher survives freeze/unfreeze and reports changes made after
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > metrics > disk usage grows after writing a file
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > diskUsage > actual usage grows after writing a file
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > per-sandbox spec > create sizes the disk from diskGb; importDisk reopens at the size it is told
+ FAIL  src/executor/docker.contract.test.ts > DockerExecutor: an exec that ends with its output unread does not park the container > the container's next exec is served within a probe period plus dockerd's silence, the reader still holding its first chunk
+ FAIL  src/executor/docker.contract.test.ts > DockerExecutor: permission refusals are structured errors with a hint > readFile of an unreadable file throws PermissionDeniedError; a writable one still reads
+Error: (HTTP code 400) unexpected - unable to find user user: no matching entries in passwd file 
+ ❯ ../../node_modules/.pnpm/docker-modem@5.0.7/node_modules/docker-modem/lib/modem.js:389:17
+ ❯ getCause ../../node_modules/.pnpm/docker-modem@5.0.7/node_modules/docker-modem/lib/modem.js:424:7
+ ❯ Modem.buildPayload ../../node_modules/.pnpm/docker-modem@5.0.7/node_modules/docker-modem/lib/modem.js:385:5
+ ❯ IncomingMessage.<anonymous> ../../node_modules/.pnpm/docker-modem@5.0.7/node_modules/docker-modem/lib/modem.js:353:16
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/71]⎯
+
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > files > readFile on a missing path throws FileNotFoundError
+AssertionError: expected Error: (HTTP code 400) unexpected - unabl… { …(3) } to be an instance of FileNotFoundError
+ ❯ src/executor/contract/files.ts:148:23
+    146|         const missing = '/home/user/absent.txt';
+    147|         const error = await ctx.executor.readFile(id, missing).catch((…
+    148|         expect(error).toBeInstanceOf(FileNotFoundError);
+       |                       ^
+    149|         expect(error.message).toBe(`no such file: ${missing}`);
+    150|       },
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/71]⎯
+
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > files > readFile on a directory throws NotAFileError
+AssertionError: expected Error: (HTTP code 400) unexpected - unabl… { …(3) } to be an instance of NotAFileError
+ ❯ src/executor/contract/files.ts:162:23
+    160|           .readFile(id, '/home/user')
+    161|           .catch((e) => e);
+    162|         expect(error).toBeInstanceOf(NotAFileError);
+       |                       ^
+    163|         expect(error.message).toBe('not a regular file: /home/user');
+    164|       },
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/71]⎯
+
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > files > writeFiles onto a directory throws NotAFileError
+AssertionError: expected Error: (HTTP code 400) unexpected - unabl… { …(3) } to be an instance of NotAFileError
+ ❯ src/executor/contract/files.ts:175:23
+    173|           .writeFiles(id, [{ path: '/home/user', content: Buffer.from(…
+    174|           .catch((e) => e);
+    175|         expect(error).toBeInstanceOf(NotAFileError);
+       |                       ^
+    176|         expect(error.message).toBe('not a regular file: /home/user');
+    177|       },
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/71]⎯
+
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > files > writeFiles fails fast in array order: the files before the refusal stay written, the ones after never land
+AssertionError: expected Error: (HTTP code 400) unexpected - unabl… { …(3) } to be an instance of NotAFileError
+ ❯ src/executor/contract/files.ts:196:23
+    194|           ])
+    195|           .catch((e) => e);
+    196|         expect(error).toBeInstanceOf(NotAFileError);
+       |                       ^
+    197|         expect(error.message).toBe('not a regular file: /home/user');
+    198|         expect(
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/71]⎯
+
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > files > streaming file verbs throw the same typed errors as the buffered ones
+AssertionError: expected Error: (HTTP code 400) unexpected - unabl… { …(3) } to be an instance of FileNotFoundError
+ ❯ src/executor/contract/files.ts:355:25
+    353|           .readFileStream(id, '/home/user/void.bin', () => {})
+    354|           .catch((e) => e);
+    355|         expect(missing).toBeInstanceOf(FileNotFoundError);
+       |                         ^
+    356|         expect(missing.message).toBe('no such file: /home/user/void.bi…
+    357|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/71]⎯
+
+ FAIL  src/executor/docker.contract.test.ts > executor contract: DockerExecutor > watchDir > watchDir refuses a missing path and a file path with the typed errors
+AssertionError: expected Error: (HTTP code 400) unexpected - unabl… { …(3) } to be an instance of FileNotFoundError
+ ❯ src/executor/contract/watch.ts:174:25
+    172|           })
+    173|           .catch((e) => e);
+    174|         expect(missing).toBeInstanceOf(FileNotFoundError);
+       |                         ^
+    175|         expect(missing.message).toBe('no such file: /home/user/nowhere…
+    176|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/71]⎯
+
+ FAIL  src/executor/docker.contract.test.ts > DockerExecutor: exitOf sees a death before Docker has marked the shell exited > a memory-cgroup OOM kill reads as oom-killed the instant the exec stream ends
+AssertionError: expected null to match object { Object (exitCode, oomKilled, ...) }
+
+- Expected:
+{
+  "exitCode": 137,
+  "oomKilled": true,
+  "runtimeDied": false,
+}
+
++ Received:
+null
+
+ ❯ src/executor/docker.contract.test.ts:232:22
+    230|         );
+    231|         const exit = await shell.executor.exitOf(shell.id);
+    232|         expect(exit).toMatchObject({
+       |                      ^
+    233|           exitCode: 137,
+    234|           oomKilled: true,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/71]⎯
+
+ FAIL  src/executor/docker.contract.test.ts > DockerExecutor: exitOf sees a death before Docker has marked the shell exited > a pids-cap hit reads as runtime-died the instant the exec stream ends
+AssertionError: expected null to match object { exitCode: 2, oomKilled: false, …(1) }
+
+- Expected:
+{
+  "exitCode": 2,
+  "oomKilled": false,
+  "runtimeDied": true,
+}
+
++ Received:
+null
+
+ ❯ src/executor/docker.contract.test.ts:252:22
+    250|         await shell.die('for i in $(seq 1 200); do sleep 300 & done; w…
+    251|         const exit = await shell.executor.exitOf(shell.id);
+    252|         expect(exit).toMatchObject({
+       |                      ^
+    253|           exitCode: 2,
+    254|           oomKilled: false,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[9/71]⎯
+
+ FAIL  src/executor/docker.contract.test.ts > DockerExecutor: permission refusals are structured errors with a hint > writeFiles to a root-level path throws PermissionDeniedError naming a writable alternative
+AssertionError: expected Error: (HTTP code 400) unexpected - unabl… { …(3) } to be an instance of PermissionDeniedError
+ ❯ src/executor/docker.contract.test.ts:363:23
+    361|           ])
+    362|           .catch((e) => e);
+    363|         expect(error).toBeInstanceOf(PermissionDeniedError);
+       |                       ^
+    364|         expect(error.message).toBe(
+    365|           'cannot write /svg/diagram.svg: the sandbox user lacks write…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[10/71]⎯
+
+ FAIL  src/executor/docker.contract.test.ts > DockerExecutor: permission refusals are structured errors with a hint > writeFiles keeps the per-file refusal in a mixed batch: earlier files stay written (#22 batch channel)
+AssertionError: expected Error: (HTTP code 400) unexpected - unabl… { …(3) } to be an instance of PermissionDeniedError
+ ❯ src/executor/docker.contract.test.ts:406:23
+    404|           ])
+    405|           .catch((e) => e);
+    406|         expect(error).toBeInstanceOf(PermissionDeniedError);
+       |                       ^
+    407|         expect(error.message).toBe(
+    408|           'cannot write /svg/diagram.svg: the sandbox user lacks write…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[11/71]⎯
+
+
+ Test Files  2 failed | 1 passed (3)
+      Tests  71 failed | 48 passed (119)
+   Start at  16:43:53
+   Duration  123.97s (transform 1.14s, setup 0ms, import 5.23s, tests 132.43s, environment 1ms)
+
+/opt/pin33src/src/packages/server:
+ ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL  @dormice/server@0.0.0 test: `vitest run docker-mounts.real docker.contract docker-prefill.contract`
+Exit status 1
+PIN33-CONTRACT-0622-EXIT=1

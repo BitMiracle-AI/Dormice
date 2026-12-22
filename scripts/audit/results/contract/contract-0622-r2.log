@@ -1,0 +1,207 @@
+
+> @dormice/server@0.0.0 test /opt/pin33src/src/packages/server
+> vitest run docker-mounts.real docker.contract docker-prefill.contract
+
+
+ RUN  v4.1.10 /opt/pin33src/src/packages/server
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +0.0s] stage: creating helper container
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +0.3s] stage: writing 160MB HOME inside helper
+
+ ❯ src/executor/docker-mounts.real.test.ts (1 test | 1 failed) 862ms
+     × ro private source, live staging, rw sessions on the disk, teardown 857ms
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +1.1s] stage: donor md5
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +1.5s] stage: committing donor image
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +2.8s] stage: donor image committed
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +2.9s] create: starting full birth
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +2.9s] executor: create 92dbea24-44aa-468d-b24c-00ad0e84004b: image ready in 3ms (present)
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +3.0s] executor: prefill started for 92dbea24-44aa-468d-b24c-00ad0e84004b from dormice-prefill-big:latest
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +3.7s] executor: prefilled 92dbea24-44aa-468d-b24c-00ad0e84004b /home/user from dormice-prefill-big:latest in 711ms
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +3.7s] executor: sandbox.launch.step
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +3.7s] executor: sandbox.launch.step
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +3.7s] executor: sandbox.launch.step
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +3.9s] executor: sandbox.launch.step
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +3.9s] executor: sandbox.mount
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +3.9s] executor: sandbox.launch.step
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +3.9s] executor: sandbox.launch
+
+stdout | src/executor/docker-prefill.contract.test.ts > DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB > a 160MB HOME arrives byte-exact with owners and nesting preserved
+[prefill-contract +3.9s] executor: create 92dbea24-44aa-468d-b24c-00ad0e84004b: ready in 987ms — image 3ms (present), disk 27ms, prefill 726ms, launch 224ms
+
+ ✓ src/executor/docker-prefill.contract.test.ts (1 test) 4604ms
+     ✓ a 160MB HOME arrives byte-exact with owners and nesting preserved  4433ms
+ ✓ src/executor/docker.contract.test.ts (117 tests) 185068ms
+       ✓ walks the full container lifecycle  1193ms
+       ✓ containerState reads one container as it is now, and null without one  1015ms
+       ✓ rejects creating the same container twice  477ms
+       ✓ rejects operations from the wrong state  458ms
+       ✓ destroys a container from any state  2800ms
+       ✓ start rebuilds the container from a surviving disk  1300ms
+       ✓ destroy of a vanished container still takes the leftover disk  504ms
+       ✓ removeContainer swaps the shell: container gone, disk kept, start rebuilds with data intact  1491ms
+       ✓ fork#174: /workspace and /mnt/session/outputs survive a rebuild (removeContainer -> start)  1822ms
+       ✓ fork#174: /workspace files survive freeze -> stop -> start (the wake rebuilds the shell)  2229ms
+       ✓ removeContainer takes the container down from any state  1662ms
+       ✓ removeContainer: an absent container is the goal state beside a disk, a complaint without one  1096ms
+       ✓ the disk lives with the container: born on create, kept through stop, gone on destroy  2465ms
+       ✓ lists every container as an observation, not a live reference  3581ms
+       ✓ resolvePortTarget answers for a running sandbox and refuses the wrong state  1487ms
+       ✓ exitOf reads how a shell that died on its own ended, and nothing for a live, stopped or absent one  4378ms
+       ✓ convergePidsLimit touches a running shell only — paused, stopped, exited and absent are the wake's business  1544ms
+       ✓ create boots the requested image  637ms
+       ✓ create without an image boots the base image  780ms
+       ✓ a rebuilt shell boots the requested image over the same disk  2401ms
+       ✓ starting an existing container never changes its image  1802ms
+       ✓ imageOf reads the born image in any state, exited included  1691ms
+       ✓ imageOf answers null when no shell exists, never a guess  1954ms
+       ✓ a round-trip restores the disk contents  3122ms
+       ✓ exporting a running sandbox refuses  933ms
+       ✓ importing over an existing disk refuses  754ms
+       ✓ import reports monotonic progress ending at 1  1099ms
+       ✓ the exported archive is a real, nonempty file  1036ms
+       ✓ exec runs a command and returns its buffered result  873ms
+       ✓ exec reports a nonzero exit code as a result, not an error  806ms
+       ✓ exec answers an unknown command with bash's own 127  699ms
+       ✓ exec honors cwd and defaults to /home/user  831ms
+       ✓ exec passes env vars through  726ms
+       ✓ rejects exec on a container that is not running  1985ms
+       ✓ the timeout kills the command in-container: exit 137  1690ms
+       ✓ exec caps each stream and reports the truncation  781ms
+       ✓ exec runs as user (uid 1000) unless told otherwise  1307ms
+       ✓ exec with user:'root' runs as uid 0  802ms
+       ✓ execStream delivers output live, chunk by chunk  1838ms
+       ✓ execStream reports a nonzero exit through wait, not an error  787ms
+       ✓ execStream timeout kills in-container; chunks already delivered stay delivered  1661ms
+       ✓ wait() resolving means every output chunk was already delivered  918ms
+       ✓ execStream stdin round-trips: sendStdin chunks echo back, closeStdin is EOF  742ms
+       ✓ execStream closeStdin with nothing written ends the command cleanly  707ms
+       ✓ sendStdin on a command started without stdin refuses honestly  754ms
+       ✓ sendStdin after closeStdin refuses: stdin is closed  670ms
+       ✓ signal SIGKILL lands as exit 137; delivered chunks stay delivered  758ms
+       ✓ signal SIGTERM lands as exit 143  705ms
+       ✓ execStream emits nothing before it resolves  662ms
+       ✓ a running command survives freeze/unfreeze and completes afterwards  1685ms
+       ✓ a PTY session echoes input and runs what is typed  749ms
+       ✓ execStream with user:'root' streams as root; a root process can be signaled  845ms
+       ✓ a PTY with user:'root' is a root shell  869ms
+       ✓ resizePty changes what stty size reports  779ms
+       ✓ a PTY dies to SIGKILL as 137; a plain command has no PTY to resize  1149ms
+       ✓ stopping the sandbox settles a running command in bounded time  610ms
+       ✓ writeFiles then readFile round-trips text  947ms
+       ✓ file content round-trips byte-exact, binary included  1057ms
+       ✓ writeFiles writes the whole batch  1473ms
+       ✓ relative paths resolve against /home/user  987ms
+       ✓ writeFiles creates missing parent directories  1113ms
+       ✓ writing an existing path overwrites it  1353ms
+       ✓ files live on the disk: they survive stop, start, even a vanished container  2245ms
+       ✓ readFile on a missing path throws FileNotFoundError  609ms
+       ✓ readFile on a directory throws NotAFileError  709ms
+       ✓ writeFiles onto a directory throws NotAFileError  784ms
+       ✓ writeFiles fails fast in array order: the files before the refusal stay written, the ones after never land  1019ms
+       ✓ readFile refuses an over-limit file with its actual size, never truncates  1329ms
+       ✓ rejects file operations on a container that is not running  625ms
+       ✓ the streaming file path is the uncapped one: over-limit content round-trips byte-exact  1276ms
+       ✓ a slow consumer receives every byte before the streaming read resolves  1364ms
+       ✓ a byte range slices the stream exactly — offset and length, byte math  1439ms
+       ✓ streaming file verbs throw the same typed errors as the buffered ones  866ms
+       ✓ statEntry reports a file with its real metadata  1000ms
+       ✓ statEntry reports directories and refuses missing paths  798ms
+       ✓ listDir walks exactly as deep as asked, sorted by path  1347ms
+       ✓ listDir refuses files and missing paths with the right errors  1117ms
+       ✓ makeDir creates with parents, and reports "already there" as false  1419ms
+       ✓ move renames a file and refuses a missing source  1516ms
+       ✓ remove takes a file, takes a tree, refuses what is not there  1751ms
+       ✓ a watcher sees a new file as create and write, an overwrite as write  1697ms
+       ✓ a watcher sees removals, and a move as rename plus create  1858ms
+       ✓ subtree events reach a recursive watcher only, with subdir-relative names  1627ms
+       ✓ a recursive watcher follows directories created after it started  1605ms
+       ✓ stop() ends delivery; the watcher does not call onEnd for its own stop  1826ms
+       ✓ watchDir refuses a missing path and a file path with the typed errors  1258ms
+       ✓ the container stopping ends the watcher through onEnd  935ms
+       ✓ a watcher survives freeze/unfreeze and reports changes made after  1343ms
+       ✓ metrics reports sane proportions on a fresh sandbox  1714ms
+       ✓ disk usage grows after writing a file  4068ms
+       ✓ a paused sandbox still reports metrics — observation must not require waking  1950ms
+       ✓ metrics refuses a stopped or absent sandbox  1298ms
+       ✓ starts at zero and counts each disk once  1132ms
+       ✓ a fresh disk occupies far less than its nominal size — sparseness is the overcommit  535ms
+       ✓ actual usage grows after writing a file  6439ms
+       ✓ a stopped sandbox and a vanished container still count — the disk is the body  1659ms
+       ✓ a shell is born with the limits create names, in integer physical units  1014ms
+       ✓ limits default to the executor's own configuration when create names none  880ms
+       ✓ limitsOf is null when no shell exists — limits are a property of the shell  3447ms
+       ✓ a surviving shell keeps its birth limits — start() only starts  2419ms
+       ✓ growDisk grows a live disk in place; at-or-below target is a no-op  5935ms
+       ✓ create sizes the disk from diskGb; importDisk reopens at the size it is told  6809ms
+     ✓ the sweep verb moves a running shell in place; unpause and start bring HostConfig and the live cgroup to the cap  6290ms
+     ✓ a memory-cgroup OOM kill reads as oom-killed the instant the exec stream ends  2593ms
+     ✓ a pids-cap hit reads as runtime-died the instant the exec stream ends  1550ms
+     ✓ the container's next exec is served within a probe period plus dockerd's silence, the reader still holding its first chunk  16078ms
+     ✓ writeFiles to a root-level path throws PermissionDeniedError naming a writable alternative  1509ms
+     ✓ writeFiles keeps the per-file refusal in a mixed batch: earlier files stay written (#22 batch channel)  1347ms
+     ✓ readFile of an unreadable file throws PermissionDeniedError; a writable one still reads  1396ms
+     ✓ a live holder under the mount makes destroy report busy with the image untouched; a retry after it exits leaves no layer behind  786ms
+     ✓ one birth reads as image, disk, prefill and launch, each in ms  671ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/executor/docker-mounts.real.test.ts > declared mounts under runsc (real engine) > ro private source, live staging, rw sessions on the disk, teardown
+AssertionError: expected 'touch: cannot touch \'/mnt/l0/attachm…' to match /Read-only file system/
+
+- Expected:
+/Read-only file system/
+
++ Received:
+"touch: cannot touch '/mnt/l0/attachments/x': Permission denied
+"
+
+ ❯ src/executor/docker-mounts.real.test.ts:71:30
+     69|         const write = await sh('touch /mnt/l0/attachments/x 2>&1', use…
+     70|         expect(write.exitCode).not.toBe(0);
+     71|         expect(write.stdout).toMatch(/Read-only file system/);
+       |                              ^
+     72|       }
+     73|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed | 2 passed (3)
+      Tests  1 failed | 118 passed (119)
+   Start at  16:50:02
+   Duration  186.21s (transform 916ms, setup 0ms, import 2.55s, tests 190.53s, environment 1ms)
+
+/opt/pin33src/src/packages/server:
+ ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL  @dormice/server@0.0.0 test: `vitest run docker-mounts.real docker.contract docker-prefill.contract`
+Exit status 1
+PIN33-CONTRACT-0622R2-EXIT=1
