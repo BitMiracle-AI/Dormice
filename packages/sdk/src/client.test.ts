@@ -346,6 +346,39 @@ describe('Dormice.acquireSandbox over real HTTP', () => {
     ).rejects.toMatchObject({ status: 400 });
   });
 
+  it('declares mounts at acquire, stages a private source, redeclares and clears them', async () => {
+    const created = await client.acquireSandbox('mounts-key', {
+      mounts: { readonly: [{ name: 'refs', source: { kind: 'private' } }] },
+    });
+    const id = created.sandbox.id;
+    expect(created.sandbox.mounts?.readonly).toEqual([
+      expect.objectContaining({ name: 'refs', target: '/mnt/l0/refs' }),
+    ]);
+
+    const staged = await client.stageMountFiles('mounts-key', 'refs', [
+      { path: 'docs/a.txt', content: 'hello 文件\n' },
+    ]);
+    expect(staged.files).toEqual([{ path: '/mnt/l0/refs/docs/a.txt' }]);
+    expect(
+      executor.mountFileOf(id, 'refs', 'docs/a.txt')?.toString('utf8'),
+    ).toBe('hello 文件\n');
+
+    const { sandbox } = await client.updateMounts('mounts-key', {
+      sessions: true,
+    });
+    expect(sandbox.id).toBe(id);
+    await client.updateMounts('mounts-key', null);
+
+    await expect(
+      client.stageMountFiles('mounts-key', 'refs', [
+        { path: 'b.txt', content: 'x' },
+      ]),
+    ).rejects.toMatchObject({ name: 'DormiceApiError', status: 400 });
+    await expect(
+      client.updateMounts('no-such-key', null),
+    ).rejects.toMatchObject({ name: 'DormiceApiError', status: 404 });
+  });
+
   it('releases a sandbox and reports idempotently', async () => {
     const created = await client.acquireSandbox('frank');
     expect(await client.destroySandbox('frank')).toEqual({ destroyed: true });

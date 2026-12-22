@@ -54,12 +54,16 @@ import {
   revokeApiKeyResponseSchema,
   type SandboxMetadata,
   type SandboxMetricsSample,
+  type SandboxMounts,
   type SandboxSpecOverride,
   type SetIngressResponse,
+  type StageMountFilesResponse,
   setIngressResponseSchema,
+  stageMountFilesResponseSchema,
   type Template,
   type UpdateApiKeyResponse,
   type UpdateMetadataResponse,
+  type UpdateMountsResponse,
   type UpdatePolicyResponse,
   type UpdateSettingsRequest,
   type UpdateSettingsResponse,
@@ -67,6 +71,7 @@ import {
   type UpdateTemplateResponse,
   updateApiKeyResponseSchema,
   updateMetadataResponseSchema,
+  updateMountsResponseSchema,
   updatePolicyResponseSchema,
   updateSettingsResponseSchema,
   updateSpecResponseSchema,
@@ -146,6 +151,15 @@ export interface AcquireSandboxOptions {
    * updateSpec (CPU/memory) or expandDisk (disk).
    */
   spec?: SandboxSpecOverride;
+  /**
+   * Declared mounts stored when this acquire creates the sandbox: read-only
+   * sources under /mnt/l0/<name> and the opt-in sessions write-through.
+   * Only kinds and logical names travel — host paths are the daemon's
+   * business. Creation-time only — redeclare through updateMounts. A daemon
+   * that predates mounts drops the key silently; the response's
+   * `sandbox.mounts` view is present exactly when the daemon understood it.
+   */
+  mounts?: SandboxMounts;
 }
 
 /** A non-2xx answer from the daemon, carrying the HTTP status and the server's message. */
@@ -188,6 +202,7 @@ export class Dormice {
       template: options?.template,
       metadata: options?.metadata,
       spec: options?.spec,
+      mounts: options?.mounts,
     });
     // Never trust the wire blindly: parsing against the shared schema makes
     // a version-skewed or misbehaving server fail loudly right here.
@@ -487,6 +502,47 @@ export class Dormice {
   ): Promise<UpdateSpecResponse> {
     const data = await this.rpc('updateSpec', { name, spec });
     return updateSpecResponseSchema.parse(data);
+  }
+
+  /**
+   * Replaces the sandbox's declared mounts — the whole declaration, not a
+   * patch; `null` clears it. A pure ledger write like updateSpec: nothing
+   * is woken, and the new binds are realized at the next cold wake, which
+   * swaps the shell (disk untouched). Unknown key: 404; unknown dataset: 400.
+   */
+  async updateMounts(
+    name: string,
+    mounts: SandboxMounts | null,
+  ): Promise<UpdateMountsResponse> {
+    const data = await this.rpc('updateMounts', { name, mounts });
+    return updateMountsResponseSchema.parse(data);
+  }
+
+  /**
+   * Stages files into one declared private mount's host-side source; the
+   * sandbox sees them read-only at /mnt/l0/<mount>/<path>. Never wakes the
+   * sandbox. Paths are relative to the mount; a path that collides with a
+   * directory (or runs through a file) is a 400, past the per-sandbox quota
+   * a 413. A mount that is not declared private is a 400.
+   */
+  async stageMountFiles(
+    name: string,
+    mount: string,
+    files: FileToWrite[],
+  ): Promise<StageMountFilesResponse> {
+    const data = await this.rpc('stageMountFiles', {
+      name,
+      mount,
+      files: files.map((file) => ({
+        path: file.path,
+        contentBase64: Buffer.from(
+          typeof file.content === 'string'
+            ? new TextEncoder().encode(file.content)
+            : file.content,
+        ).toString('base64'),
+      })),
+    });
+    return stageMountFilesResponseSchema.parse(data);
   }
 
   /**
