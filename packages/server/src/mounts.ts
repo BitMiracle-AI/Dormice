@@ -132,8 +132,10 @@ function sameEntry(a: ReadonlyMount, b: ReadonlyMount): boolean {
  * honestly, rather than guessing. An entry is mounted only when the shell
  * was born for that very entry and its actual bind is exactly the derived
  * (source, target, mode) tuple; skipped when the shell holds no bind and
- * the source cannot be used; drifted (anything else) reads as pending —
- * the next cold wake's swap realizes it. `staged` is the host read of the
+ * the source cannot be used — or could not be prepared (the executor's
+ * 'unprepared', review F3 part 2: from the caller's side the same "born
+ * without it", retried at each cold wake); drifted (anything else) reads
+ * as pending — the next cold wake's swap realizes it. `staged` is the host read of the
  * private sources (executor.stagedBytesOf) when the answer took one: each
  * private entry then carries its stagedBytes, 0 for a source holding
  * nothing (review decision ⑦).
@@ -148,6 +150,7 @@ export function mountsView(
   const stateOf = (bornFor: boolean, target: string): MountState => {
     if (!shell || !bornFor) return 'pending';
     const verdict = shell.targets[target];
+    if (verdict === 'unprepared') return 'skipped';
     return verdict === 'mounted' || verdict === 'skipped' ? verdict : 'pending';
   };
   return {
@@ -177,7 +180,10 @@ export function mountsView(
  * declaration than the row holds, or — review F3 — when its actual Binds
  * drifted from what that declaration derives (a missing, foreign or
  * extra tuple; a skipped source that is usable again). A safe skip is
- * not drift: rebuilding would only skip again, so it never loops. `shell`
+ * not drift: rebuilding would only skip again, so it never loops — nor is
+ * a target whose preparation keeps failing ('unprepared': the executor
+ * retries the preparation in the read, and reports drift only once it
+ * succeeded). `shell`
  * null (no container object) is never stale — start builds the shell
  * from the row anyway.
  */

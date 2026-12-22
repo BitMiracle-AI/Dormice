@@ -1,10 +1,12 @@
 import {
   chmod,
+  chown,
   lstat,
   mkdir,
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   stat,
   symlink,
@@ -24,25 +26,49 @@ import { serializeMounts } from '../mounts';
 import { configureNode } from '../testing';
 import { DockerExecutor, SANDBOX_LABEL } from './docker';
 import {
+  declaredBinds,
   MOUNTS_LABEL,
   realDirChain,
   stagePrivateFiles,
+  UNPREPARED_LABEL,
   UnsafeMountSourceError,
 } from './docker-mounts';
 import { MountStageError } from './executor';
 
+/**
+ * The host's mount table, for the tests that need one (review F3 part 1:
+ * a host reboot). Unset (the default), nothing is ever mounted here:
+ * mountpoint and losetup answer "no", so ensureMounted mounts (a no-op)
+ * and teardown finds plain directories.
+ */
+const disk = vi.hoisted(() => ({
+  mounted: null as Set<string> | null,
+  onMount: undefined as ((target: string) => Promise<void>) | undefined,
+}));
 vi.mock('execa', () => ({
-  // Nothing is ever mounted here: mountpoint and losetup answer "no", so
-  // ensureMounted mounts (a no-op) and teardown finds plain directories.
-  execa: async (cmd: string) => ({
-    exitCode: cmd === 'mountpoint' || cmd === 'losetup' ? 1 : 0,
-    stdout: '',
-  }),
+  execa: async (cmd: string, args: string[] = []) => {
+    const last = args[args.length - 1] ?? '';
+    if (cmd === 'mountpoint') {
+      return { exitCode: disk.mounted?.has(last) ? 0 : 1, stdout: '' };
+    }
+    if (cmd === 'losetup') return { exitCode: 1, stdout: '' };
+    if (cmd === 'mount') {
+      await disk.onMount?.(last);
+      disk.mounted?.add(last);
+    }
+    if (cmd === 'umount') disk.mounted?.delete(last);
+    return { exitCode: 0, stdout: '' };
+  },
 }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:fs/promises')>();
-  // Not root here: chown becomes a no-op instead of EPERM.
-  return { ...original, chown: vi.fn(async () => {}) };
+  // Not root here: chown becomes a no-op instead of EPERM. rename is the
+  // real one, spied.
+  return {
+    ...original,
+    chown: vi.fn(async () => {}),
+    rename: vi.fn(original.rename),
+  };
 });
 
 /**
@@ -58,6 +84,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 const roots: string[] = [];
 afterEach(async () => {
   setLifecycleLogger(undefined);
+  disk.mounted = null;
+  disk.onMount = undefined;
+  vi.mocked(chown).mockReset();
+  vi.mocked(rename).mockReset();
   await Promise.all(
     roots.splice(0).map((r) => rm(r, { recursive: true, force: true })),
   );
@@ -75,6 +105,7 @@ async function harness() {
   configureNode(db, { memoryGb: 1 });
   const lines: Array<{ msg: string; fields?: object | undefined }> = [];
   let status = 'absent';
+  let oldShellStarts = 0;
   let config: Docker.ContainerCreateOptions | undefined;
   const created: Docker.ContainerCreateOptions[] = [];
   const container = {
@@ -85,7 +116,11 @@ async function harness() {
       return {
         Id: 'shell',
         Config: { Image: config.Image, Labels: config.Labels },
-        State: { Status: status },
+        State: {
+          Status: status,
+          ExitCode: 137,
+          FinishedAt: '2026-12-22T00:00:00.000000000Z',
+        },
         HostConfig: config.HostConfig,
       };
     },
@@ -99,7 +134,10 @@ async function harness() {
       status = 'exited';
     },
     wait: async () => ({}),
+    // The surviving shell's own start (getContainer(id).start) — a fresh
+    // shell is started through createContainer's answer instead.
     start: async () => {
+      oldShellStarts++;
       status = 'running';
     },
     update: async () => ({}),
@@ -160,6 +198,7 @@ async function harness() {
     stock,
     crash,
     editBinds,
+    oldShellStarts: () => oldShellStarts,
   };
 }
 
@@ -466,6 +505,193 @@ describe('the wake convergence through the actual Binds tuples (review F3)', () 
   });
 });
 
+describe('the wake convergence across a host reboot and a failing preparation (review F3, r3)', () => {
+  const DIGEST = 'a'.repeat(64);
+
+  it('保留 exited 壳的 overlay 冷唤醒（重启前盘未挂载场景）: the disk is mounted before the tuples are judged — the overlay tuple stays correct, the old shell is started', async () => {
+    const {
+      db,
+      executor,
+      created,
+      mnt,
+      dataDir,
+      lines,
+      crash,
+      oldShellStarts,
+    } = await harness();
+    disk.mounted = new Set();
+    // An overlay-backed disk: marker on the disk root, a snapshot on the
+    // host. create() leaves both in place; the overlay attaches at launch.
+    await mkdir(mnt, { recursive: true });
+    await writeFile(
+      path.join(mnt, 'home-overlay.json'),
+      JSON.stringify({ version: 1, image: 'tpl:1', digest: DIGEST }),
+    );
+    await mkdir(path.join(dataDir, 'home-templates', DIGEST, 'home'), {
+      recursive: true,
+    });
+    const mounts: SandboxMounts = { sessions: true };
+    await executor.create('sb1', { mounts });
+    const sessionsBind = `${mnt}/upper/.dormice/sessions:/mnt/session/sessions`;
+    expect(created[0]?.HostConfig?.Binds).toContain(sessionsBind);
+    const row = rowFor(db, mounts);
+    // The sandbox dies, then the host reboots: loop and overlay mounts are
+    // kernel memory — gone; the disk's content is back only once mounted.
+    crash();
+    const image = path.join(dataDir, 'disk-content');
+    await rename(mnt, image);
+    await mkdir(mnt);
+    disk.mounted.clear();
+    disk.onMount = async (target) => {
+      if (target === mnt && !disk.mounted?.has(mnt)) {
+        await rm(mnt, { recursive: true });
+        await rename(image, mnt);
+      }
+    };
+    lines.length = 0;
+    const woken = await wakeSandbox(db, executor, row);
+    expect(woken.state).toBe('active');
+    expect(created).toHaveLength(1);
+    expect(oldShellStarts()).toBe(1);
+    expect(lines.some((l) => l.msg === 'sandbox.mount_reverify_failed')).toBe(
+      false,
+    );
+    expect((await executor.mountsOf('sb1'))?.targets).toEqual({
+      '/mnt/session/sessions': 'mounted',
+    });
+  });
+
+  it('chown 失败持续 N 次冷唤醒不换壳→修复条件后收敛: a sessions source the host cannot prepare is unprepared, retried each wake, swapped exactly once after it succeeds', async () => {
+    const { db, executor, created, mnt, stock, lines } = await harness();
+    disk.mounted = new Set();
+    const sessionsDir = `${mnt}/.dormice/sessions`;
+    const refuse = async (p: unknown) => {
+      if (String(p) === sessionsDir) {
+        throw Object.assign(new Error(`EPERM: chown ${String(p)}`), {
+          code: 'EPERM',
+        });
+      }
+    };
+    vi.mocked(chown).mockImplementation(refuse);
+    const mounts: SandboxMounts = { sessions: true };
+    await executor.create('sb1', { mounts });
+    rowFor(db, mounts);
+    expect(created[0]?.HostConfig?.Binds).toEqual(stock);
+    expect(created[0]?.Labels?.[UNPREPARED_LABEL]).toBe(
+      '["/mnt/session/sessions"]',
+    );
+    expect(
+      lines.find((l) => l.msg === 'sandbox.mount_skipped')?.fields,
+    ).toMatchObject({
+      mountPath: '/mnt/session/sessions',
+      cause: 'unprepared',
+    });
+    // A read is read-only: unprepared, nothing retried.
+    expect((await executor.mountsOf('sb1'))?.targets).toEqual({
+      '/mnt/session/sessions': 'unprepared',
+    });
+    lines.length = 0;
+    for (let i = 0; i < 3; i++) await freezeAndWake(db, executor);
+    expect(created).toHaveLength(1);
+    const failed = lines.filter(
+      (l) => l.msg === 'sandbox.mount_prepare_failed',
+    );
+    expect(failed).toHaveLength(3);
+    for (const l of failed) {
+      expect(l.fields).toMatchObject({
+        mountPath: '/mnt/session/sessions',
+        reason: expect.stringMatching(/EPERM/),
+      });
+    }
+    await expect(lstat(sessionsDir)).rejects.toThrow(/ENOENT/);
+    // The host recovers: the next cold wake prepares it and swaps once.
+    vi.mocked(chown).mockImplementation(async () => {});
+    await freezeAndWake(db, executor);
+    expect(created).toHaveLength(2);
+    expect(created[1]?.HostConfig?.Binds).toEqual([
+      ...stock,
+      `${sessionsDir}:/mnt/session/sessions`,
+    ]);
+    expect(created[1]?.Labels?.[UNPREPARED_LABEL]).toBeUndefined();
+    await freezeAndWake(db, executor);
+    expect(created).toHaveLength(2);
+  });
+});
+
+describe('private source directories under the entry limit at birth (review F6, r3)', () => {
+  const NOTES: SandboxMounts = {
+    readonly: [
+      { name: 'attachments', source: { kind: 'private' } },
+      { name: 'notes', source: { kind: 'private' } },
+    ],
+  };
+
+  it('a birth with no room for a new source skips it recorded unprepared — nothing made, the birth goes on', async () => {
+    const { executor, dataDir, mnt } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const l0 = path.join(dataDir, 'mounts', 'sb1', 'l0');
+    const lines: Array<{ msg: string; fields?: object }> = [];
+    // Held: l0, attachments = 2; `notes` would make it 3.
+    const out = await declaredBinds('sb1', NOTES, {
+      dataDir,
+      homeRoot: async () => mnt,
+      ensureOwnDir: async () => true,
+      log: (msg, fields) => lines.push({ msg, fields }),
+      maxEntries: 2,
+    });
+    expect(out).toEqual({
+      binds: [`${l0}/attachments:/mnt/l0/attachments:ro`],
+      unprepared: ['/mnt/l0/notes'],
+    });
+    expect(await readdir(l0)).toEqual(['attachments']);
+    expect(
+      lines.find((l) => l.msg === 'sandbox.mount_skipped')?.fields,
+    ).toMatchObject({ mountPath: '/mnt/l0/notes', cause: 'unprepared' });
+  });
+
+  it('a birth reclaims the sources of names the declaration no longer carries — a name switch never strands the old directory', async () => {
+    const { db, executor, created, dataDir, lines } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    rowFor(db, ATTACHMENTS);
+    await executor.stageMountFiles('sb1', 'attachments', [
+      { path: 'big', content: Buffer.from('payload') },
+    ]);
+    const l0 = path.join(dataDir, 'mounts', 'sb1', 'l0');
+    const notesOnly: SandboxMounts = {
+      readonly: [{ name: 'notes', source: { kind: 'private' } }],
+    };
+    updateMounts(db, 'sb1', serializeMounts(notesOnly));
+    await freezeAndWake(db, executor);
+    expect(created).toHaveLength(2);
+    expect(created[1]?.HostConfig?.Binds).toContain(
+      `${l0}/notes:/mnt/l0/notes:ro`,
+    );
+    expect(await readdir(l0)).toEqual(['notes']);
+    expect(
+      lines.find((l) => l.msg === 'sandbox.mount_source_reclaimed')?.fields,
+    ).toMatchObject({ sandboxId: 'sb1', mount: 'attachments' });
+    expect(await executor.stagedBytesOf('sb1')).toEqual({ notes: 0 });
+  });
+
+  it('a reclaim never follows a link planted among the sources', async () => {
+    const { executor, dataDir, mnt } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const l0 = path.join(dataDir, 'mounts', 'sb1', 'l0');
+    const elsewhere = path.join(dataDir, 'elsewhere');
+    await mkdir(elsewhere);
+    await writeFile(path.join(elsewhere, 'precious'), 'x');
+    await symlink(elsewhere, path.join(l0, 'planted'));
+    await declaredBinds('sb1', ATTACHMENTS, {
+      dataDir,
+      homeRoot: async () => mnt,
+      ensureOwnDir: async () => true,
+      log: () => {},
+    });
+    expect(await readdir(l0)).toEqual(['attachments']);
+    expect(await readdir(elsewhere)).toEqual(['precious']);
+  });
+});
+
 describe('stageMountFiles (host side)', () => {
   it('publishes regular files atomically under the private source, parents created, no temp left behind', async () => {
     const { executor, dataDir, lines } = await harness();
@@ -643,6 +869,35 @@ describe('stageMountFiles (host side)', () => {
       expect(await readdir(path.join(source, 'locked'))).toEqual(['seed']);
     },
   );
+
+  /** Every path below dir, relative — the whole tree, to assert a refusal left it as it was. */
+  const treeOf = async (dir: string): Promise<string[]> =>
+    (await readdir(dir, { recursive: true })).map(String).sort();
+
+  it("review F6 (r3): a new mount's own source directories are counted before any is made — a refusal leaves the tree exactly as it was", async () => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const mounts = path.join(dataDir, 'mounts');
+    const before = await treeOf(mounts);
+    // Held: l0, attachments = 2. Staging one file into the not-yet-made
+    // `notes` source: its directory + the file = 2 more.
+    const stage = (maxEntries: number) =>
+      stagePrivateFiles({
+        dataDir,
+        sandboxId: 'sb1',
+        mount: 'notes',
+        files: [{ path: 'n', content: Buffer.alloc(0) }],
+        quotaBytes: 10,
+        maxEntries,
+        log: () => {},
+      });
+    await expect(stage(3)).rejects.toMatchObject({ reason: 'quota' });
+    expect(await treeOf(mounts)).toEqual(before);
+    expect(await stage(4)).toEqual({ stagedBytes: 0 });
+    expect(await readdir(path.join(mounts, 'sb1', 'l0'))).toEqual(
+      expect.arrayContaining(['attachments', 'notes']),
+    );
+  });
 
   it('review F7: a path given twice, or running through another path of the same batch, is a conflict — nothing written', async () => {
     const { executor, dataDir } = await harness();

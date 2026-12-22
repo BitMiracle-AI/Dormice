@@ -2,7 +2,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../app';
 import { Archiver } from '../archive/archiver';
 import { MemStore } from '../archive/mem-store';
@@ -95,7 +95,10 @@ function captureWakes(): Array<Record<string, number>> {
   return steps;
 }
 
-afterEach(() => setLifecycleLogger(undefined));
+afterEach(() => {
+  setLifecycleLogger(undefined);
+  vi.restoreAllMocks();
+});
 
 /** Freeze by idleness through the scanner — the cold half a wake converges on. */
 async function freeze(
@@ -326,6 +329,42 @@ describe('POST /updateMounts and the cold-wake convergence', () => {
     await freeze(ctx);
     await acquire(app, { name: 'alice' });
     expect(executor.removedShells).toEqual([sandbox.id]);
+  });
+
+  it('review F3 part 2: a source the birth could not prepare reads skipped and never rebuilds while that persists; once preparable it is realized exactly once', async () => {
+    const ctx = testApp();
+    const { app, executor } = ctx;
+    const { sandbox } = (
+      await acquire(app, {
+        name: 'alice',
+        policy: { freezeAfterSeconds: 1 },
+        mounts: ATTACHMENTS,
+      })
+    ).json();
+    const key = `${sandbox.id}:/mnt/session/sessions`;
+    executor.unpreparableMountSources.add(key);
+    await rpc(app, '/updateMounts', {
+      name: 'alice',
+      mounts: { ...ATTACHMENTS, sessions: true },
+    });
+    await freeze(ctx);
+    const swapped = (await acquire(app, { name: 'alice' })).json();
+    expect(executor.removedShells).toEqual([sandbox.id]);
+    expect(swapped.sandbox.mounts.sessions).toBe('skipped');
+    for (let i = 0; i < 3; i++) {
+      await freeze(ctx);
+      const woken = (await acquire(app, { name: 'alice' })).json();
+      expect(woken.sandbox.mounts.sessions).toBe('skipped');
+    }
+    expect(executor.removedShells).toEqual([sandbox.id]);
+    executor.unpreparableMountSources.delete(key);
+    await freeze(ctx);
+    const woken = (await acquire(app, { name: 'alice' })).json();
+    expect(woken.sandbox.mounts.sessions).toBe('mounted');
+    expect(executor.removedShells).toEqual([sandbox.id, sandbox.id]);
+    await freeze(ctx);
+    await acquire(app, { name: 'alice' });
+    expect(executor.removedShells).toEqual([sandbox.id, sandbox.id]);
   });
 
   it('P5: a never-declared sandbox wakes without asking the shell about mounts', async () => {

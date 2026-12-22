@@ -421,7 +421,11 @@ async function coldWake(
   // shell is otherwise current, like limits after image.
   const mounts =
     born !== null && !shellStale && row.mounts !== null
-      ? await step('mountsOf', () => executor.mountsOf(row.id))
+      ? await step('mountsOf', () =>
+          // The convergence's read: mounts a stopped shell's disk first
+          // (F3 part 1) and retries recorded-unprepared targets (part 2).
+          executor.mountsOf(row.id, { converge: true }),
+        )
       : null;
   const stale = shellStale || mountsStale(row, mounts);
   const fresh = stale

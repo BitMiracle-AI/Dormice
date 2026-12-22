@@ -41,7 +41,7 @@ import {
   declaredBinds,
   declaredLabels,
   isDeclaredTarget,
-  MOUNTS_LABEL,
+  prepareDeclaredTarget,
   readShellMounts,
   removePrivateMounts,
   stagedBytesOf,
@@ -1739,21 +1739,53 @@ export class DockerExecutor implements Executor {
     }
   }
 
-  async mountsOf(sandboxId: string): Promise<ShellMounts | null> {
+  async mountsOf(
+    sandboxId: string,
+    opts?: { converge?: boolean },
+  ): Promise<ShellMounts | null> {
     try {
       const info = await deadline(
         this.docker.getContainer(containerName(sandboxId)).inspect(),
         QUERY_DEADLINE_SECONDS,
         `inspect of ${sandboxId}`,
       );
+      // Review F3 part 1: the HOME root a sessions tuple is held to is the
+      // disk's own word — its overlay marker. After a host reboot an
+      // exited shell's disk is not mounted, the marker unreadable, and the
+      // root would read as the legacy one: a correct overlay tuple judged
+      // drifted, a healthy shell swapped. So the convergence mounts a
+      // shell's disk first when the shell is not running — start()'s own
+      // first step, idempotent; a running or paused shell's disk is
+      // mounted already. A plain read mounts nothing.
+      if (
+        opts?.converge === true &&
+        containerStateFromDocker(info.State?.Status ?? '') === 'stopped' &&
+        (await this.diskExists(sandboxId))
+      ) {
+        await this.ensureMounted(sandboxId);
+      }
+      const ctx = {
+        dataDir: this.opts.dataDir,
+        homeRoot: () => this.homeRootOf(sandboxId),
+        ensureOwnDir: (dir: string) => this.ensureOwnDir(dir),
+      };
       return await readShellMounts(
         sandboxId,
-        info.Config?.Labels?.[MOUNTS_LABEL],
+        info.Config?.Labels,
         info.HostConfig?.Binds,
         {
-          dataDir: this.opts.dataDir,
-          homeRoot: () => this.homeRootOf(sandboxId),
+          ...ctx,
           log: this.log,
+          reprepare: opts?.converge
+            ? async (target) => {
+                // Never make a sessions directory on the bare host
+                // directory a disk that failed to mount leaves behind.
+                if (!(await this.isMounted(this.mountDir(sandboxId)))) {
+                  throw new Error(`disk ${sandboxId} is not mounted`);
+                }
+                await prepareDeclaredTarget(sandboxId, target, ctx);
+              }
+            : undefined,
         },
       );
     } catch (err) {
@@ -3129,6 +3161,9 @@ export class DockerExecutor implements Executor {
     // when it pulls — a first sandbox of a large template waits — and the
     // prefetch (node-config.ts) is what makes that rare.
     await timer.step('image', () => this.ensureImage(image));
+    // Dormice#33 review F3 part 2: the declared targets whose source this
+    // birth could not prepare, recorded on the shell (UNPREPARED_LABEL).
+    let unprepared: string[] = [];
     const hostConfig: ContainerHostConfig = {
       // The security set: gVisor keeps sandbox code off the real
       // kernel, Init reaps zombies, PidsLimit bounds the sandbox's
@@ -3175,6 +3210,9 @@ export class DockerExecutor implements Executor {
           homeRoot: () => this.homeRootOf(sandboxId),
           ensureOwnDir: (dir) => this.ensureOwnDir(dir),
           log: this.log,
+        }).then((d) => {
+          unprepared = d.unprepared;
+          return d.binds;
         })),
       ]),
       // Life and death belong to the daemon's state machine; Docker
@@ -3193,7 +3231,7 @@ export class DockerExecutor implements Executor {
             Cmd: ['sleep', 'infinity'],
             Labels: {
               [SANDBOX_LABEL]: sandboxId,
-              ...declaredLabels(opts?.mounts),
+              ...declaredLabels(opts?.mounts, unprepared),
             },
             HostConfig: hostConfig,
           }),

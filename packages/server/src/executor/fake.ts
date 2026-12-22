@@ -343,6 +343,8 @@ export class FakeExecutor implements Executor {
   private readonly shellMounts = new Map<string, SandboxMounts | null>();
   /** The declared targets each shell actually binds — the docker executor's Binds tuples. */
   private readonly carriedMounts = new Map<string, Set<string>>();
+  /** The declared targets each shell's birth could not prepare — the docker executor's unprepared label. */
+  private readonly unpreparedMounts = new Map<string, Set<string>>();
   /**
    * Bytes staged into each sandbox's private mount sources, per mount then
    * per relative path — the docker executor's dataDir/mounts/<id>/l0 tree.
@@ -521,22 +523,42 @@ export class FakeExecutor implements Executor {
    * declared target the shell carries is mounted; one it does not carry is
    * skipped while its source is unusable (unusableMountSources) and drifted
    * once it is usable again — or when a test dropped the bind
-   * (dropMountBind) from an otherwise current shell.
+   * (dropMountBind) from an otherwise current shell. A target the birth
+   * could not prepare (unpreparableMountSources) is unprepared until a
+   * `converge` read finds the failure gone, then drifted (review F3
+   * part 2).
    */
-  async mountsOf(sandboxId: string): Promise<ShellMounts | null> {
+  async mountsOf(
+    sandboxId: string,
+    opts?: { converge?: boolean },
+  ): Promise<ShellMounts | null> {
     if (!this.shellMounts.has(sandboxId)) return null;
     const declared = this.shellMounts.get(sandboxId) ?? null;
     const carried = this.carriedMounts.get(sandboxId) ?? new Set<string>();
+    const unprepared =
+      this.unpreparedMounts.get(sandboxId) ?? new Set<string>();
     const targets: ShellMounts['targets'] = {};
     for (const target of declaredTargets(declared)) {
+      const key = `${sandboxId}:${target}`;
       targets[target] = carried.has(target)
         ? 'mounted'
-        : this.unusableMountSources.has(`${sandboxId}:${target}`)
+        : this.unusableMountSources.has(key)
           ? 'skipped'
-          : 'drifted';
+          : unprepared.has(target) &&
+              (!opts?.converge || this.unpreparableMountSources.has(key))
+            ? 'unprepared'
+            : 'drifted';
     }
     return { declared, targets };
   }
+
+  /**
+   * Test hook: `${sandboxId}:${target}` sources whose preparation fails
+   * (a host error — the docker executor's chown refused): a birth skips
+   * them recorded unprepared, and the shell is not swapped for them until
+   * the failure is gone.
+   */
+  readonly unpreparableMountSources = new Set<string>();
 
   /**
    * Test hook: `${sandboxId}:${target}` sources that cannot be used — a
@@ -553,12 +575,19 @@ export class FakeExecutor implements Executor {
   /** The declared targets a birth actually binds: every declared one whose source is usable. */
   private bornMounts(sandboxId: string, opts?: ShellOptions): void {
     const declared = opts?.mounts ?? null;
+    const failed = (t: string) =>
+      this.unusableMountSources.has(`${sandboxId}:${t}`) ||
+      this.unpreparableMountSources.has(`${sandboxId}:${t}`);
     this.shellMounts.set(sandboxId, declared);
     this.carriedMounts.set(
       sandboxId,
+      new Set(declaredTargets(declared).filter((t) => !failed(t))),
+    );
+    this.unpreparedMounts.set(
+      sandboxId,
       new Set(
-        declaredTargets(declared).filter(
-          (t) => !this.unusableMountSources.has(`${sandboxId}:${t}`),
+        declaredTargets(declared).filter((t) =>
+          this.unpreparableMountSources.has(`${sandboxId}:${t}`),
         ),
       ),
     );
@@ -731,6 +760,7 @@ export class FakeExecutor implements Executor {
     this.limits.delete(sandboxId);
     this.shellMounts.delete(sandboxId);
     this.carriedMounts.delete(sandboxId);
+    this.unpreparedMounts.delete(sandboxId);
     this.exits.delete(sandboxId);
     this.pids.delete(sandboxId);
     this.killProcesses(sandboxId);
@@ -779,6 +809,7 @@ export class FakeExecutor implements Executor {
     this.limits.delete(sandboxId);
     this.shellMounts.delete(sandboxId);
     this.carriedMounts.delete(sandboxId);
+    this.unpreparedMounts.delete(sandboxId);
     this.exits.delete(sandboxId);
     this.pids.delete(sandboxId);
     this.killProcesses(sandboxId);
@@ -824,6 +855,7 @@ export class FakeExecutor implements Executor {
     this.limits.delete(sandboxId);
     this.shellMounts.delete(sandboxId);
     this.carriedMounts.delete(sandboxId);
+    this.unpreparedMounts.delete(sandboxId);
     this.exits.delete(sandboxId);
     this.pids.delete(sandboxId);
     this.diskNominal.delete(sandboxId);
@@ -850,6 +882,7 @@ export class FakeExecutor implements Executor {
     this.limits.delete(sandboxId);
     this.shellMounts.delete(sandboxId);
     this.carriedMounts.delete(sandboxId);
+    this.unpreparedMounts.delete(sandboxId);
     this.exits.delete(sandboxId);
     this.pids.delete(sandboxId);
     // The container's death takes every process and watcher with it, same

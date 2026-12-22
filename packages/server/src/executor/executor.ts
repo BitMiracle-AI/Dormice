@@ -378,11 +378,23 @@ export interface ShellMounts {
  *   skipped — no bind, and the source cannot be used right now (a link or
  *             a non-directory where it must be): a safe skip, which a
  *             rebuild would only repeat — so it never triggers one
+ *   unprepared — no bind, because the shell's birth failed to PREPARE
+ *             the source (a host error making the sessions directory, no
+ *             room under the private sources' entry limit — review F3
+ *             part 2) and it is still not there: a rebuild would only fail
+ *             the same way, so it never triggers one; the wake convergence
+ *             retries the preparation instead, and the target turns
+ *             drifted (one swap) once that succeeds
  *   drifted — anything else: a different tuple, a bind the declaration
  *             does not account for, or no bind while the source is usable
- *             now; the wake convergence swaps the shell
+ *             now (or merely absent, which a birth makes); the wake
+ *             convergence swaps the shell
  */
-export type ShellMountVerdict = 'mounted' | 'skipped' | 'drifted';
+export type ShellMountVerdict =
+  | 'mounted'
+  | 'skipped'
+  | 'unprepared'
+  | 'drifted';
 
 /** One file of a stageMountFiles batch: a path relative to the mount, and its bytes. */
 export interface StagedFile {
@@ -690,9 +702,21 @@ export interface Executor {
    * limitsOf's sibling, same rules: a property of the shell, null when no
    * container object exists, a pure read that never wakes anything. The
    * wake convergence compares `declared` against the ledger's declaration
-   * to swap a shell born for different mounts.
+   * to swap a shell born for different mounts. `converge` (the cold
+   * wake's own read, which is about to start the shell anyway) lifts the
+   * "pure read" for the two things the verdicts depend on (review F3):
+   * a shell that is not running has its disk mounted first, exactly as
+   * start() would — after a host reboot the disk is not mounted, its
+   * overlay marker unreadable, and the HOME root a sessions tuple is held
+   * to would read as the legacy one, a correct overlay tuple as drifted
+   * (part 1); and targets the shell's birth recorded unprepared have their
+   * preparation retried (part 2, see ShellMountVerdict). Without it the
+   * read makes and mounts nothing.
    */
-  mountsOf(sandboxId: string): Promise<ShellMounts | null>;
+  mountsOf(
+    sandboxId: string,
+    opts?: { converge?: boolean },
+  ): Promise<ShellMounts | null>;
   /**
    * Writes files into one of the sandbox's private read-only mount
    * sources, HOST-side (design §2.1 stage 1a): never through the

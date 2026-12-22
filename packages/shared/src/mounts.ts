@@ -132,8 +132,10 @@ export type SandboxMounts = z.infer<typeof sandboxMountsSchema>;
  *   mounted — bound into the current shell
  *   skipped — the shell was born for it but the source could not be used
  *             (the sessions directory is not a real directory: the
- *             sandbox planted something else there); a durability seed,
- *             never a failed birth
+ *             sandbox planted something else there) or could not be
+ *             prepared (a host error making it, no room under the private
+ *             sources' entry limit — retried at each cold wake, bound once
+ *             it succeeds); a durability seed, never a failed birth
  *   pending — declared in the ledger, not (yet) what the shell was born
  *             with, or the physical state was not read for this answer;
  *             the next cold wake's shell swap realizes it
