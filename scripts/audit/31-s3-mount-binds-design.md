@@ -264,11 +264,13 @@ while not os.path.exists(STOP) and time.monotonic() < DEADLINE:
         c["oserror"] += 1; continue
     ver, _, rest = b.partition(b"\n"); p, _, h = rest.rpartition(b"\n")
     if ver.isdigit() and h == hashlib.sha256(p).hexdigest().encode():
-        v = int(ver); c["ok"] += 1; last = v
+        v = int(ver); c["ok"] += 1
         if first is None: first = v
-        elif v < first: c["regress"] += 1
+        elif v < last: c["regress"] += 1    # 与上一有效版本比较：高于首版的局部回退（如 0→2→1→…）也判
+        last = v
     else:
         c["torn"] += 1
+print("exit", "stop" if os.path.exists(STOP) else "deadline")   # 正常收尾（stop）与 900s 截止（deadline）区分，供判定区分无效轮
 try:
     b = open(F, "rb").read()
     ver, _, rest = b.partition(b"\n"); p, _, h = rest.rpartition(b"\n")
@@ -297,7 +299,7 @@ cat "$R"
 
 | 步骤 | 命令 | 预期 | 判定 |
 | --- | --- | --- | --- |
-| P1.1 同挂载原子替换 + 宿主并发读 | 上方驱动块（读者先就绪、写者前台、stop 收尾） | `ok`>0、`torn`/`regress`/`absent_after_first` 全 0、末次读 `final 1999 True`（`absent_before_first` 允许） | FAIL：`torn>0`（半截/混版）、`regress>0`、`absent_after_first>0`（首版发布后目录项瞬失 = 替换非原子）、末次读非 True、`writer_rc`≠0（写者失败该轮计无效，重跑）；整轮 `ok=0`（只有 absent）→ 如实判「替换未观测到」，不得静默计 PASS，修复同步/写者后重跑；出现混版即 C4 升级为强制 |
+| P1.1 同挂载原子替换 + 宿主并发读 | 上方驱动块（读者先就绪、写者前台、stop 收尾） | `exit stop` 且 `ok`>0、`torn`/`regress`/`oserror`/`absent_after_first` 全 0、末次读 `final 1999 True`（`absent_before_first` 允许） | FAIL：`torn>0`（半截/混版）、`regress>0`（含高于首版的局部回退，判据=与上一有效版本比较）、`absent_after_first>0`（首版发布后目录项瞬失 = 替换非原子）、末次读非 True 或版本 ≠1999（`writer_rc`=0 时写者已完整跑完，终版必为 1999）；该轮计**无效重跑**：`writer_rc`≠0、`oserror>0`（读者异常轮）、`exit deadline`（900s 截止先于 stop，读者未覆盖完整写者生命周期）、`READER_NOT_READY`；整轮 `ok=0`（只有 absent）→ 如实判「替换未观测到」，不得静默计 PASS，修复同步/写者后重跑；出现混版即 C4 升级为强制 |
 | P1.2 目录 rename 可见性 | `$X mv /mnt/session/sessions/s1/d /mnt/session/sessions/s1/d2`；宿主 `ls $D/mnt/s/.dormice/sessions/s1` | 立即看到 `d2`、无 `d` | 延迟 >1s 记录 |
 | P1.3 替换时宿主持有旧 fd | 宿主 `python3 -c "f=open('…/s1/f','rb');import time;time.sleep(3);print(len(f.read()))" &`；沙箱随即 `os.replace` 新版本 | 宿主旧 fd 读到旧版本完整长度 | 读到截断 → FAIL |
 | P1.4 rename 覆盖目录内已开文件（沙箱内） | 沙箱进程 A 持 fd，进程 B `os.replace` 覆盖 | A 继续读旧 inode | 与 Linux 不一致 → 记录 |
@@ -315,10 +317,10 @@ $X python3 -c "import os,time;fd=os.open('/mnt/session/sessions/s1/log',os.O_WRO
 | 步骤 | 命令 | 预期 | 判定 |
 | --- | --- | --- | --- |
 | P2.1 单写者追加 + 宿主可见增长 | 上方写者块；宿主每 100ms `stat -c %s` 采样 | 宿主观测的 size 单调不减，最终 = 20000×9 字节，内容 `%08d` 连续 | 非单调 / 终值不符 → FAIL |
-| P2.2 宿主 `tail -F` 跟随 | 下方跟读者驱动块（与写者并行） | `BYTES_OK` + `SEQ_OK` + 无 `DUP_OR_DISORDER`（规范跑 N0=0，跟读=全量） | 丢行 / 重复 / 乱序 → 记录（影响 2b 流式读设计）；写者退出后 10 s 未追平 → 如实标注「收尾超时」，不得静默计过 |
+| P2.2 宿主 `tail -F` 跟随 | 下方跟读者驱动块（与写者并行） | `CAUGHT_UP` + `BYTES_OK` + `SEQ_OK` + 无 `DUP_OR_DISORDER`（规范跑 N0=0，跟读=全量） | 丢行 / 重复 / 乱序 → 记录（影响 2b 流式读设计）；`TIMEOUT`（写者退出后 10 s 未追平）→ 该轮计**无效重跑**，不得静默计过或当正常轮记录 |
 | P2.3 未 fsync 的追加可见性 | 上方写者块去掉 `os.fsync` | 宿主仍能在 ≤1s 内看到增长（页缓存经 gofer 写穿）【推断】 | 不可见 → 记录：宿主侧读需以 fsync 为前提（C5 扩展） |
 
-P2.2 跟读者驱动（宿主）——起读位 = 预读行号基线 N0（基线前的行不参与比对，启动时序不再漏账）；收尾 = 写者退出后轮询追平 log 或 10 s 超时：
+P2.2 跟读者驱动（宿主）——起读位 = 预读行号基线 N0（基线前的行不参与比对，启动时序不再漏账）；收尾 = 写者退出后轮询追平**基线后目标字节数**（与跟读区间同一基线语义，`CAUGHT_UP`/`TIMEOUT` 显式输出）或 10 s 超时：
 
 ```sh
 L=$D/mnt/s/.dormice/sessions/s1/log; O=/tmp/p2.2.tail.out
@@ -326,7 +328,10 @@ $X rm -f /mnt/session/sessions/s1/log; : > "$O"
 N0=0; [ -f "$L" ] && N0=$(wc -l < "$L"); [ "$N0" = 0 ] || echo "N0=$N0（非 0：仅比对第 $((N0+1)) 行起）"
 tail -n +$((N0+1)) -F "$L" > "$O" 2>/dev/null & TAIL=$!
 $X python3 -c "import os,time;fd=os.open('/mnt/session/sessions/s1/log',os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o644);[(os.write(fd,b'%08d\n'%i),os.fsync(fd),time.sleep(0.001)) for i in range(20000)]"
-for i in $(seq 100); do [ "$(stat -c %s "$O" 2>/dev/null)" = "$(stat -c %s "$L")" ] && break; sleep 0.1; done   # 收尾：追平或 10 s 超时
+T=$(( $(tail -n +$((N0+1)) "$L" | wc -c) ))   # 基线后目标字节数（写者已退出，L 为终态；与跟读区间同一基线语义）
+CAUGHT=no
+for i in $(seq 100); do [ "$(stat -c %s "$O" 2>/dev/null)" = "$T" ] && CAUGHT=yes && break; sleep 0.1; done   # 收尾：追平或 10 s 超时
+[ "$CAUGHT" = yes ] && echo CAUGHT_UP || echo TIMEOUT   # 追平状态显式化：TIMEOUT 该轮计无效重跑，不得静默计过
 kill "$TAIL" 2>/dev/null; wait "$TAIL" 2>/dev/null
 tail -n +$((N0+1)) "$L" | cmp - "$O" && echo BYTES_OK || echo BYTES_DIFF     # 基线后区间逐字节
 awk -v n0="$N0" 'NR>1 && $0<=p{print "DUP_OR_DISORDER@"NR} {p=$0} END{print "rows="NR" expect="20000-n0}' "$O"
