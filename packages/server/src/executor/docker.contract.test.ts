@@ -1,17 +1,20 @@
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import Docker from 'dockerode';
 import { execa } from 'execa';
+import Docker from 'dockerode';
 import { afterAll, describe, expect, it } from 'vitest';
 import { describeExecutorContract } from './contract';
 import { EXEC_END_SILENCE_SECONDS } from './deadline';
 import { containerName, DockerExecutor } from './docker';
 import { END_PROBE_MS } from './docker-streams';
-import { FileNotFoundError, PermissionDeniedError } from './executor';
+import {
+  FileNotFoundError,
+  PermissionDeniedError,
+} from './executor';
 
 /**
  * The exam's second image name: the base image tagged under an alias.
@@ -506,8 +509,9 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
         expect(
           (await execa('mountpoint', ['-q', mnt], { reject: false })).exitCode,
         ).not.toBe(0);
-        const allLoops = (await execa('losetup', ['-a'], { reject: false }))
-          .stdout;
+        const allLoops = (
+          await execa('losetup', ['-a'], { reject: false })
+        ).stdout;
         expect(allLoops).not.toContain(id);
       } finally {
         await executor.destroy(id).catch(() => {});

@@ -1,8 +1,12 @@
 import { Readable } from 'node:stream';
 import { resolveSandboxPath } from '@dormice/shared';
-import type { CappedBuffer } from './docker-streams';
-import type { FileToWrite, SandboxEntry, WatchEvent } from './executor';
+import { CappedBuffer } from './docker-streams';
 import { NotAFileError, PermissionDeniedError } from './executor';
+import type {
+  FileToWrite,
+  SandboxEntry,
+  WatchEvent,
+} from './executor';
 
 /**
  * Messages for the structured permission refusal (exit PERMISSION_DENIED_EXIT).

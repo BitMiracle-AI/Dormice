@@ -3,10 +3,10 @@ import { EXEC_END_GRACE_SECONDS } from '@dormice/shared';
 import type Docker from 'dockerode';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EXEC_END_SILENCE_SECONDS, VERB_DEADLINE_SECONDS } from './deadline';
+import { NotAFileError, PermissionDeniedError } from './executor';
 import { DockerExecutor, rootfsBytesOf } from './docker';
 import { FILE_OP_TIMEOUT_SECONDS } from './docker-scripts';
 import { END_PROBE_MS } from './docker-streams';
-import { NotAFileError, PermissionDeniedError } from './executor';
 
 /**
  * The exec pipeline against a dockerd that loses an exec's end — the shape

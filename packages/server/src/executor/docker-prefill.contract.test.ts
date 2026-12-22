@@ -3,8 +3,8 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import Docker from 'dockerode';
 import { execa } from 'execa';
+import Docker from 'dockerode';
 import { afterAll, describe, expect, it } from 'vitest';
 import { DockerExecutor } from './docker';
 
@@ -33,9 +33,7 @@ const image = process.env.DORMICE_DOCKER_CONTRACT_IMAGE;
 // undiagnosable — every stage marks its wall-clock so a hang names itself.
 const t0 = Date.now();
 const mark = (msg: string) =>
-  console.log(
-    `[prefill-contract +${((Date.now() - t0) / 1000).toFixed(1)}s] ${msg}`,
-  );
+  console.log(`[prefill-contract +${((Date.now() - t0) / 1000).toFixed(1)}s] ${msg}`);
 
 if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
   const docker = new Docker();
@@ -76,16 +74,15 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
       // The donor-side checksum, taken while the only copy still lives in
       // the helper — the disk copy is compared against this later.
       mark('stage: donor md5');
-      const donorMd5 =
-        (
-          await execa('docker', [
-            'exec',
-            helper.id!,
-            'sh',
-            '-c',
-            'md5sum /home/user/big.blob',
-          ])
-        ).stdout.split(/\s+/)[0] ?? '';
+      const donorMd5 = (
+        await execa('docker', [
+          'exec',
+          helper.id!,
+          'sh',
+          '-c',
+          'md5sum /home/user/big.blob',
+        ])
+      ).stdout.split(/\s+/)[0] ?? '';
       mark('stage: committing donor image');
       await helper.commit({ repo: 'dormice-prefill-big', tag: 'latest' });
       mark('stage: donor image committed');
@@ -104,67 +101,74 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
   });
 
   describe('DockerExecutor: prefillHomeFromImage moves a HOME bigger than 100MB', () => {
-    it(`a ${BIG_MB}MB HOME arrives byte-exact with owners and nesting preserved`, async () => {
-      const donorMd5 = await stageBigHome();
-      const dataDir = await mkdtemp(
-        path.join(tmpdir(), 'dormice-prefill-contract-'),
-      );
-      const logs: string[] = [];
-      const executor = new DockerExecutor({
-        baseImage: () => image,
-        // No fleet registry on the exam host: the committed donor image
-        // is present locally, and nothing else is named.
-        registry: { address: () => null, username: 'dormice', password: 'x' },
-        dataDir,
-        resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
-        pidsLimit: () => 256,
-        reclaimTimeoutSeconds: 45,
-        log: (msg) => {
-          logs.push(msg);
-          mark(`executor: ${msg}`);
-        },
-      });
-      const id = randomUUID();
-      const mnt = path.join(dataDir, 'mnt', id);
-      try {
-        // The birth as production runs it: prefill is create()'s
-        // acceleration step, sitting between provisionDisk and
-        // launchContainer — so the exam runs the whole birth, not a
-        // hand-staged half of it.
-        mark('create: starting full birth');
-        await executor.create(id, {
-          prefillHome: true,
-          image: BIG_IMAGE,
-          diskGb: 1,
-        });
-
-        // The big file: exact size (a buffered move would have died long
-        // before this assertion) and exact content (the donor checksum).
-        const big = await stat(path.join(mnt, 'big.blob'));
-        expect(big.size).toBe(BIG_MB * 1024 * 1024);
-        const diskMd5 = (
-          await execa('md5sum', [path.join(mnt, 'big.blob')])
-        ).stdout.split(/\s+/)[0];
-        expect(diskMd5).toBe(donorMd5);
-
-        // tar -p as root restores the recorded owners: uid-1000 files
-        // stay uid 1000 — the same contract importDisk relies on.
-        const small = await stat(path.join(mnt, 'small.txt'));
-        expect(small.uid).toBe(1000);
-
-        // The tree, not just the top: a nested directory came along.
-        expect(existsSync(path.join(mnt, 'sub', 'nested.txt'))).toBe(true);
-
-        // The success is a logged fact, not a silent one.
-        expect(logs.join('\n')).toMatch(
-          new RegExp(`prefilled ${id} /home/user from ${BIG_IMAGE}`),
+    it(
+      `a ${BIG_MB}MB HOME arrives byte-exact with owners and nesting preserved`,
+      async () => {
+        const donorMd5 = await stageBigHome();
+        const dataDir = await mkdtemp(
+          path.join(tmpdir(), 'dormice-prefill-contract-'),
         );
-      } finally {
-        await executor.destroy(id).catch(() => {});
-        await rm(dataDir, { recursive: true, force: true });
-      }
-    }, 600_000);
+        const logs: string[] = [];
+        const executor = new DockerExecutor({
+          baseImage: () => image,
+          // No fleet registry on the exam host: the committed donor image
+          // is present locally, and nothing else is named.
+          registry: { address: () => null, username: 'dormice', password: 'x' },
+          dataDir,
+          resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+          pidsLimit: () => 256,
+          reclaimTimeoutSeconds: 45,
+          log: (msg) => {
+            logs.push(msg);
+            mark(`executor: ${msg}`);
+          },
+        });
+        const id = randomUUID();
+        const mnt = path.join(dataDir, 'mnt', id);
+        try {
+          // The birth as production runs it: prefill is create()'s
+          // acceleration step, sitting between provisionDisk and
+          // launchContainer — so the exam runs the whole birth, not a
+          // hand-staged half of it.
+          mark('create: starting full birth');
+          await executor.create(id, {
+            prefillHome: true,
+            image: BIG_IMAGE,
+            diskGb: 1,
+          });
+
+          // The big file: exact size (a buffered move would have died long
+          // before this assertion) and exact content (the donor checksum).
+          const big = await stat(path.join(mnt, 'big.blob'));
+          expect(big.size).toBe(BIG_MB * 1024 * 1024);
+          const diskMd5 = (
+            await execa('md5sum', [path.join(mnt, 'big.blob')])
+          ).stdout.split(/\s+/)[0];
+          expect(diskMd5).toBe(donorMd5);
+
+          // tar -p as root restores the recorded owners: uid-1000 files
+          // stay uid 1000 — the same contract importDisk relies on.
+          const small = await stat(path.join(mnt, 'small.txt'));
+          expect(small.uid).toBe(1000);
+
+          // The tree, not just the top: a nested directory came along.
+          expect(existsSync(path.join(mnt, 'sub', 'nested.txt'))).toBe(true);
+
+          // The success is a logged fact, not a silent one.
+          expect(logs.join('\n')).toMatch(
+            new RegExp(`prefilled ${id} /home/user from ${BIG_IMAGE}`),
+          );
+        } finally {
+          await executor.destroy(id).catch(() => {});
+          await rm(dataDir, { recursive: true, force: true });
+        }
+      },
+      600_000,
+    );
   });
 } else {
-  describe.skip('prefill contract: DockerExecutor (set DORMICE_DOCKER_CONTRACT=1 and DORMICE_DOCKER_CONTRACT_IMAGE on a Linux docker host)', () => {});
+  describe.skip(
+    'prefill contract: DockerExecutor (set DORMICE_DOCKER_CONTRACT=1 and DORMICE_DOCKER_CONTRACT_IMAGE on a Linux docker host)',
+    () => {},
+  );
 }
