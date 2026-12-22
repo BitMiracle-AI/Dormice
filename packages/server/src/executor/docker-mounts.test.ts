@@ -1019,6 +1019,105 @@ describe('stageMountFiles (host side)', () => {
     },
   );
 
+  it('review F5 part 1 (r4): a target within the limit whose TEMP alone passes it is refused up front — nothing made', async () => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    const before = await treeOf(path.join(dataDir, 'mounts'));
+    // The directory spells 4080 bytes: the target `x` 4082 (fits), its
+    // 27-byte temp beside it 4108 (does not).
+    const rel = `${pathOfBytes(source, 4080)}/x`;
+    expect(Buffer.byteLength(path.join(source, rel))).toBeLessThanOrEqual(4095);
+    const refused = executor.stageMountFiles('sb1', 'attachments', [
+      { path: rel, content: Buffer.from('x') },
+    ]);
+    await expect(refused).rejects.toThrow(MountStageError);
+    await expect(refused).rejects.toMatchObject({
+      reason: 'invalid',
+      message: expect.stringMatching(/4108-byte host path/),
+    });
+    expect(await treeOf(path.join(dataDir, 'mounts'))).toEqual(before);
+  });
+
+  /** An errno error as node:fs answers it. */
+  const errno = (code: string) =>
+    Object.assign(new Error(`${code}: injected`), { code });
+  const actualFs = () =>
+    vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+
+  it.each([
+    ['a directory of the batch (mkdir), after levels were made', 'mkdir'],
+    ['the temp (open)', 'open'],
+    ['the first rename, nothing published yet', 'rename'],
+    ['the quota scan (lstat)', 'lstat'],
+  ] as const)('review F5 part 1 (r4): a host answering ENAMETOOLONG at %s is a 400 — the new source directory and every level this call made taken back, the tree exactly as it was', async (_, step) => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    await executor.stageMountFiles('sb1', 'attachments', [
+      { path: 'held', content: Buffer.from('h') },
+    ]);
+    const mounts = path.join(dataDir, 'mounts');
+    const before = await treeOf(mounts);
+    const fs = await actualFs();
+    const notes = path.join(mounts, 'sb1', 'l0', 'notes');
+    if (step === 'mkdir') {
+      // notes, notes/a, notes/a/b made; notes/a/b/c refused.
+      vi.mocked(mkdir).mockImplementation((async (
+        p: Parameters<typeof fs.mkdir>[0],
+        o?: Parameters<typeof fs.mkdir>[1],
+      ) => {
+        if (String(p) === path.join(notes, 'a', 'b', 'c')) {
+          throw errno('ENAMETOOLONG');
+        }
+        return fs.mkdir(p, o);
+      }) as typeof fs.mkdir);
+    } else if (step === 'open') {
+      vi.mocked(open).mockImplementation((async (
+        p: Parameters<typeof fs.open>[0],
+        ...rest: unknown[]
+      ) => {
+        if (String(p).includes('.stage-')) throw errno('ENAMETOOLONG');
+        return (fs.open as (...a: unknown[]) => unknown)(p, ...rest);
+      }) as typeof fs.open);
+    } else if (step === 'rename') {
+      vi.mocked(rename).mockImplementationOnce(async () => {
+        throw errno('ENAMETOOLONG');
+      });
+    } else {
+      const held = path.join(mounts, 'sb1', 'l0', 'attachments', 'held');
+      vi.mocked(lstat).mockImplementation(((
+        p: Parameters<typeof fs.lstat>[0],
+      ) =>
+        String(p) === held
+          ? Promise.reject(errno('ENAMETOOLONG'))
+          : fs.lstat(p)) as typeof fs.lstat);
+    }
+    const refused = executor.stageMountFiles('sb1', 'notes', [
+      { path: 'top', content: Buffer.from('t') },
+      { path: 'a/b/c/deep', content: Buffer.from('d') },
+    ]);
+    await expect(refused).rejects.toThrow(MountStageError);
+    await expect(refused).rejects.toMatchObject({ reason: 'invalid' });
+    expect(await treeOf(mounts)).toEqual(before);
+  });
+
+  it.skipIf(process.platform !== 'darwin')(
+    "review F5 part 1 (r4): macOS's own PATH_MAX (1024) is shorter than MOUNT_PATH_MAX_BYTES — a 2000-byte path into a new source is a 400 and leaves no source directory behind",
+    async () => {
+      const { executor, dataDir } = await harness();
+      await executor.create('sb1', { mounts: ATTACHMENTS });
+      const mounts = path.join(dataDir, 'mounts');
+      const before = await treeOf(mounts);
+      const notes = path.join(mounts, 'sb1', 'l0', 'notes');
+      const refused = executor.stageMountFiles('sb1', 'notes', [
+        { path: pathOfBytes(notes, 2000), content: Buffer.from('x') },
+      ]);
+      await expect(refused).rejects.toThrow(MountStageError);
+      await expect(refused).rejects.toMatchObject({ reason: 'invalid' });
+      expect(await treeOf(mounts)).toEqual(before);
+    },
+  );
+
   it('review F5 part 2 (r3): a rename failing midway publishes file by file — published ones new, the rest old, every unpublished temp and made directory removed; the retry converges', async () => {
     const { executor, dataDir, lines } = await harness();
     await executor.create('sb1', { mounts: ATTACHMENTS });

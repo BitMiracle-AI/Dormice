@@ -828,8 +828,18 @@ function nameTooLong(mount: string, err: unknown): MountStageError | null {
     : null;
 }
 
-/** Removes the directories a failed staging made, deepest first; one that is not empty stays. */
-async function removeMadeDirs(made: Iterable<string>): Promise<void> {
+/**
+ * Takes back what a failed staging made: its temps, then the directories
+ * it made — the source's own levels included (review F5 part 1, r4) —
+ * deepest first; one that is not empty (a published file in it) stays.
+ */
+async function takeBack(
+  temps: Iterable<string>,
+  made: Iterable<string>,
+): Promise<void> {
+  await Promise.all(
+    [...temps].map((tmp) => rm(tmp, { force: true }).catch(() => {})),
+  );
   const dirs = [...made].sort((a, b) => b.length - a.length);
   for (const d of dirs) await rmdir(d).catch(() => {});
 }
@@ -847,12 +857,17 @@ async function removeMadeDirs(made: Iterable<string>): Promise<void> {
  * directory of the batch and the source's own missing `l0`/`<name>`
  * levels. A refusal leaves the tree exactly as it was. Then two phases:
  * every file written to a short same-directory temp ('wx', fsynced) — any
- * failure removes the temps and the directories this call made, and
- * publishes nothing — then every temp renamed over its target and each
- * directory fsynced. Each rename is atomic on its own (design §2.1:
- * single-file atomic); a failure among them removes every temp not yet
- * renamed and throws MountPublishError naming what was published and what
- * was not (F5 part 2). Only regular files are ever created; a path that
+ * failure removes the temps and every directory this call made, the
+ * source's own levels included, and publishes nothing — then every temp
+ * renamed over its target and each directory fsynced. Each rename is
+ * atomic on its own (design §2.1: single-file atomic); a failure among
+ * them removes every temp not yet renamed and throws MountPublishError
+ * naming what was published and what was not (F5 part 2). ENAMETOOLONG
+ * from the host (its own PATH_MAX shorter than MOUNT_PATH_MAX_BYTES)
+ * anywhere before a first rename lands — source levels, quota scan,
+ * directories, temps, that first rename — is MountStageError('invalid'),
+ * the tree taken back to what it was (F5 part 1, r4). Only regular files
+ * are ever created; a path that
  * runs through anything that is not a real directory, or ends on anything
  * that is not a regular file, is a conflict. Callers serialize per
  * sandbox (the routes' keyed lock).
@@ -901,70 +916,83 @@ export async function stagePrivateFiles(opts: {
       );
     }
   }
-  // F2 + F6: the chain dataDir/mounts/<id>/l0/<mount> is proven — every
-  // level that exists a real directory — but nothing is made yet; the
-  // levels it lacks are counted with the batch.
-  const sourceAdds = await newSourceEntries(dataDir, sandboxId, mount);
-  let replaced = 0;
-  // Directories the batch will create, relative to the mount — each one
-  // more entry.
-  const newDirs = new Set<string>();
-  for (const rel of batch.keys()) {
-    const segs = segmentsOf(rel);
-    let cur = mountDir;
-    for (let i = 0; i < segs.length; i++) {
-      cur = path.join(cur, segs[i] as string);
-      const last = i === segs.length - 1;
-      const st =
-        sourceAdds > 0
-          ? null
-          : await lstatOrNull(cur).catch((err) => {
-              throw nameTooLong(mount, err) ?? err;
-            });
-      if (st === null) {
-        for (let j = i + 1; j < segs.length; j++) {
-          newDirs.add(segs.slice(0, j).join('/'));
-        }
-        break;
-      }
-      if (last ? !st.isFile() : !st.isDirectory()) {
-        throw new MountStageError(
-          `mount ${mount}: ${rel} runs into ${path.relative(mountDir, cur)}, which is not a ${last ? 'regular file' : 'directory'}`,
-          'conflict',
-        );
-      }
-      if (last) replaced += st.size;
-    }
-  }
-  let incoming = 0;
-  for (const b of batch.values()) incoming += b.length;
-  const before = await treeUsage(root);
-  const peakBytes = before.bytes + incoming;
-  if (peakBytes > quotaBytes) {
-    throw new MountStageError(
-      `staging needs ${peakBytes} bytes at its peak in ${sandboxId}'s private mounts (${before.bytes} held, ${incoming} incoming, ${replaced} of them replaced only after the write), quota ${quotaBytes}`,
-      'quota',
-    );
-  }
-  const peakEntries = before.entries + sourceAdds + newDirs.size + batch.size;
-  if (peakEntries > maxEntries) {
-    throw new MountStageError(
-      `staging needs ${peakEntries} entries at its peak in ${sandboxId}'s private mounts (${before.entries} held, ${sourceAdds} for the source, ${newDirs.size} directories, ${batch.size} files), limit ${maxEntries}`,
-      'quota',
-    );
-  }
-  await ensurePrivateSource(dataDir, sandboxId, mount);
-  // Phase 1: every file into its temp. Nothing is published yet.
+  // Everything this call makes — the source's own missing levels below
+  // dataDir/mounts (that node-wide anchor is never taken back: another
+  // sandbox's staging may be walking through it), the batch's new
+  // directories, its temps — so a refusal or a failure before anything is
+  // published takes back exactly that (review F5 part 1, r4).
+  const made = new Set<string>();
   const written: Array<{ rel: string; tmp: string; target: string }> = [];
-  const madeDirs = new Set<string>();
+  let before: TreeUsage;
+  let replaced = 0;
+  let incoming = 0;
   try {
+    // F2 + F6: the chain dataDir/mounts/<id>/l0/<mount> is proven — every
+    // level that exists a real directory — but nothing is made yet; the
+    // levels it lacks are counted with the batch.
+    const sourceAdds = await newSourceEntries(dataDir, sandboxId, mount);
+    // Directories the batch will create, relative to the mount — each one
+    // more entry.
+    const newDirs = new Set<string>();
+    for (const rel of batch.keys()) {
+      const segs = segmentsOf(rel);
+      let cur = mountDir;
+      for (let i = 0; i < segs.length; i++) {
+        cur = path.join(cur, segs[i] as string);
+        const last = i === segs.length - 1;
+        const st = sourceAdds > 0 ? null : await lstatOrNull(cur);
+        if (st === null) {
+          for (let j = i + 1; j < segs.length; j++) {
+            newDirs.add(segs.slice(0, j).join('/'));
+          }
+          break;
+        }
+        if (last ? !st.isFile() : !st.isDirectory()) {
+          throw new MountStageError(
+            `mount ${mount}: ${rel} runs into ${path.relative(mountDir, cur)}, which is not a ${last ? 'regular file' : 'directory'}`,
+            'conflict',
+          );
+        }
+        if (last) replaced += st.size;
+      }
+    }
+    for (const b of batch.values()) incoming += b.length;
+    before = await treeUsage(root);
+    const peakBytes = before.bytes + incoming;
+    if (peakBytes > quotaBytes) {
+      throw new MountStageError(
+        `staging needs ${peakBytes} bytes at its peak in ${sandboxId}'s private mounts (${before.bytes} held, ${incoming} incoming, ${replaced} of them replaced only after the write), quota ${quotaBytes}`,
+        'quota',
+      );
+    }
+    const peakEntries = before.entries + sourceAdds + newDirs.size + batch.size;
+    if (peakEntries > maxEntries) {
+      throw new MountStageError(
+        `staging needs ${peakEntries} entries at its peak in ${sandboxId}'s private mounts (${before.entries} held, ${sourceAdds} for the source, ${newDirs.size} directories, ${batch.size} files), limit ${maxEntries}`,
+        'quota',
+      );
+    }
+    const anchor = path.join(dataDir, 'mounts');
+    await realDirChain(dataDir, privateSegs(sandboxId, mount), {
+      from: 0,
+      make: async (d) => {
+        await makePrivateDir(d);
+        if (d !== anchor) made.add(d);
+      },
+    });
+    // Phase 1: every file into its temp. Nothing is published yet. The
+    // batch's directories are made one level at a time, each recorded —
+    // a recursive mkdir failing halfway would leave levels nobody knows.
     for (const [rel, content] of batch) {
       const target = path.join(mountDir, rel);
-      const dir = path.dirname(target);
-      const first = await mkdir(dir, { recursive: true, mode: 0o755 });
-      if (first !== undefined) {
-        for (let d = dir; d.length >= first.length; d = path.dirname(d)) {
-          madeDirs.add(d);
+      let dir = mountDir;
+      for (const seg of rel.split('/').slice(0, -1)) {
+        dir = path.join(dir, seg);
+        try {
+          await mkdir(dir, { mode: 0o755 });
+          made.add(dir);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
         }
       }
       const tmp = path.join(dir, stageTempName());
@@ -978,10 +1006,13 @@ export async function stagePrivateFiles(opts: {
       }
     }
   } catch (err) {
-    await Promise.all(
-      written.map(({ tmp }) => rm(tmp, { force: true }).catch(() => {})),
+    await takeBack(
+      written.map((w) => w.tmp),
+      made,
     );
-    await removeMadeDirs(madeDirs);
+    // A host whose own PATH_MAX is shorter than MOUNT_PATH_MAX_BYTES
+    // answers ENAMETOOLONG from any step above — the source's levels, the
+    // quota scan, a directory, a temp: the caller's 400, tree as it was.
     throw nameTooLong(mount, err) ?? err;
   }
   // Phase 2: the renames — each one atomic on its own — then each touched
@@ -1006,10 +1037,15 @@ export async function stagePrivateFiles(opts: {
     }
   } catch (err) {
     const unpublished = written.slice(published.length);
-    await Promise.all(
-      unpublished.map(({ tmp }) => rm(tmp, { force: true }).catch(() => {})),
+    await takeBack(
+      unpublished.map((w) => w.tmp),
+      made,
     );
-    await removeMadeDirs(madeDirs);
+    // Nothing published: the batch failed as a whole, before any target
+    // changed — ENAMETOOLONG there (a temp that fit, a target that does
+    // not on this host) is the caller's 400 like any refusal (F5 part 1).
+    const refused = published.length === 0 ? nameTooLong(mount, err) : null;
+    if (refused !== null) throw refused;
     await syncDirs().catch(() => {});
     const reason = err instanceof Error ? err.message : String(err);
     opts.log('sandbox.mount_publish_failed', {
