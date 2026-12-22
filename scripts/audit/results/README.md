@@ -23,6 +23,10 @@ release-20261130.0（GCS 官方 tarball，sha512 与 #24 升级评估记录一�
   - `p5-<variant>-r<N>.log` / `.summary` —— 单轮 掉电→重启→verify 取证与摘要（main 20 轮、v1 20 轮、v2 20 轮、v3 3 轮）
   - `batch.log` —— 63 轮汇总（含 VERIFY 汇总行）
 - `p5-test/` —— P5 试跑轮（loop 文件盘时代，**环境缺陷轮，已作废**；仅留证备查，不计入判定）
+- `contract/` —— !67（#33 分支 db21c99d）契约测试实跑日志（VM 内 /opt/pin33src，pnpm install+build 后跑）：
+  - `contract-0622-first-python-slim.log` —— 首轮，镜像 pin34-base(python:3.12-slim，无 user 账号) → 71/119 失败（环境不匹配，作废）
+  - `contract-0622-r2.log`、`contract-1130-r2.log` —— 正确镜像 dormice-base:20261028（a02 只读 docker save 流入，user uid 1000 + python3）下双版本结果：docker.contract 117/117 + docker-prefill.contract 1/1 PASS，docker-mounts.real 1 失败（两处陈旧断言，见设计稿 §3.7 注 5）
+  - `contract-supp-*.log` —— VM 侧临时副本（放宽两处断言，不入库）下 docker-mounts.real 全流程双版本 PASS 取证
 
 注：P5 试跑轮暴露 loop 文件盘双层缓存问题（guest ext4 journal 未 commit 即掉电丢；V3 不经 gVisor 对照同丢），
 改为独立 /dev/vdb 块设备重跑并做环境三重对照（干净 umount+掉电 / 挂载活跃+掉电 / qemu 层 qcow2 落盘）后
