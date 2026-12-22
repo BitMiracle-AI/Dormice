@@ -581,10 +581,13 @@ export class Dormice {
    * already holding their bytes are left alone and cost no quota, their
    * directories are synced again, and temps a failed cleanup left are
    * tried again for removal before the retry's quota check. Retrying just
-   * the `unpublished` ones converges only when that list is non-empty and
-   * the message offers it: an empty list (a directory fsync failed after
-   * every file was published) or a failed directory fsync named in the
-   * message leaves the batch whole as the one retry. A leftover the host
+   * the `unpublished` ones converges only when the published ones'
+   * directories were synced — when that list is non-empty and the message
+   * offers it: an empty list (a directory fsync failed after every file
+   * was published), a failed directory fsync named in the message, or a
+   * failure before publishing (no directory synced, so `published` there
+   * means bytes in place, durability unconfirmed — r7) leaves the batch
+   * whole as the one retry. A leftover the host
    * still refuses to remove keeps counting (413 at the quota's edge) until
    * it can be.
    */

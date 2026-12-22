@@ -445,7 +445,10 @@ export class MountStageError extends Error {
  * `unpublished` empty (all published, durability unconfirmed — the batch
  * whole is the only retry), and one failing after a rename failed is
  * named in the message, which then offers the batch whole alone (the
- * unpublished ones may land in other directories). The bound: a leftover
+ * unpublished ones may land in other directories). A failure before any
+ * rename (r7) syncs no directory, so its `published` — files the target
+ * already held — are bytes in place, durability unconfirmed: the batch
+ * whole is its only retry too. The bound: a leftover
  * the host keeps refusing to remove stays counted (logged each time)
  * until it can be removed, an archive or a destroy; a leftover empty
  * directory stays one entry until the source is reclaimed. Routes map it

@@ -1417,6 +1417,86 @@ describe('stageMountFiles (host side)', () => {
     ]);
   });
 
+  it('r7: a failure before publishing with a refused take-back offers the batch whole alone — no directory was synced, so the already-identical file listed as published may still be unsynced, and the unpublished ones alone would not sync it', async () => {
+    const { executor, dataDir } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const source = path.join(dataDir, 'mounts', 'sb1', 'l0', 'attachments');
+    const nested = path.join(source, 'nested');
+    const fs = await actualFs();
+    const batch = [
+      { path: 'a', content: Buffer.from('a') },
+      { path: 'nested/b', content: Buffer.from('b') },
+      { path: 'nested/c', content: Buffer.from('c') },
+    ];
+    // The r6 reproduction's first try: `a` renamed, nested/b's rename and
+    // then the root's fsync failing — `a` in place, its directory unsynced.
+    vi.mocked(rename)
+      .mockImplementationOnce(fs.rename)
+      .mockImplementationOnce(async () => {
+        throw errno('EIO');
+      });
+    let dirOpens: string[] = [];
+    let failRootSync = true;
+    // Armed for the second try: nested/b's temp opens, nested/c's fails.
+    let nestedTemps: number | null = null;
+    vi.mocked(open).mockImplementation((async (
+      p: Parameters<typeof fs.open>[0],
+      flags?: unknown,
+      ...rest: unknown[]
+    ) => {
+      if (flags === 'r') {
+        dirOpens.push(String(p));
+        if (failRootSync && String(p) === source) throw errno('EIO');
+      }
+      if (
+        nestedTemps !== null &&
+        String(p).startsWith(path.join(nested, '.stage-')) &&
+        ++nestedTemps === 2
+      ) {
+        throw errno('EIO');
+      }
+      return (fs.open as (...a: unknown[]) => unknown)(p, flags, ...rest);
+    }) as typeof fs.open);
+    await expect(
+      executor.stageMountFiles('sb1', 'attachments', batch),
+    ).rejects.toMatchObject({
+      published: ['a'],
+      message: expect.stringMatching(/durable failed too/),
+    });
+    // The batch whole again: nested/c's temp open fails and nested/b's
+    // temp cannot be removed — before anything was published.
+    failRootSync = false;
+    nestedTemps = 0;
+    vi.mocked(rm).mockImplementationOnce(async () => {
+      throw errno('EIO');
+    });
+    dirOpens = [];
+    const failed = executor.stageMountFiles('sb1', 'attachments', batch);
+    await expect(failed).rejects.toThrow(MountPublishError);
+    await expect(failed).rejects.toMatchObject({
+      published: ['a'],
+      unpublished: ['nested/b', 'nested/c'],
+      message: expect.stringMatching(
+        /before anything was published.*could not be removed.*retry the batch whole.*staging only the unpublished ones would not sync the directories of those listed as published, whose durability this try never confirmed$/,
+      ),
+    });
+    await expect(failed).rejects.not.toMatchObject({
+      message: expect.stringMatching(/or stage the unpublished ones/),
+    });
+    // Why the subset is not offered: this path synced no directory…
+    expect(dirOpens).toEqual([]);
+    nestedTemps = null;
+    // …the unpublished ones alone sync only their own directory…
+    await executor.stageMountFiles('sb1', 'attachments', batch.slice(1));
+    expect(dirOpens).toEqual([nested]);
+    // …the batch whole syncs every directory it lands in, the root too.
+    dirOpens = [];
+    expect(await executor.stageMountFiles('sb1', 'attachments', batch)).toEqual(
+      { stagedBytes: 3 },
+    );
+    expect(dirOpens.sort()).toEqual([source, nested]);
+  });
+
   it.skipIf(process.platform !== 'darwin')(
     "review F5 part 1 (r4): macOS's own PATH_MAX (1024) is shorter than MOUNT_PATH_MAX_BYTES — a 2000-byte path into a new source is a 400 and leaves no source directory behind",
     async () => {

@@ -1318,8 +1318,9 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
               // temps are tried again for removal before the retry's quota
               // check (r5). Its unpublished paths alone only when the
               // message offers them (r6): not when `unpublished` is empty
-              // (a directory fsync failed after every rename) nor when a
-              // directory fsync failed too.
+              // (a directory fsync failed after every rename), nor when a
+              // directory fsync failed too, nor after a failure before
+              // publishing (r7: no directory synced at all).
               request.log.error(
                 {
                   err: error,

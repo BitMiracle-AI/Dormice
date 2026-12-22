@@ -980,9 +980,13 @@ function nameTooLong(mount: string, err: unknown): MountStageError | null {
  * already held byte for byte, every other one unpublished, and the
  * recovery spelled out — the next staging tries again to remove leftover
  * temps before its quota check, so once the host lets it the batch
- * retried whole (or the unpublished ones) needs no more room than this
- * try did; a temp the host still refuses stays counted (r6: never
- * promised removed).
+ * retried whole needs no more room than this try did; a temp the host
+ * still refuses stays counted (r6: never promised removed). The batch
+ * whole is the ONLY recovery offered here (r7): this path never syncs a
+ * directory, so `published` (bytes already in place) says nothing of
+ * their durability — an earlier try whose directory fsync failed may
+ * have left them unsynced, and staging only the unpublished ones would
+ * sync only THEIR directories.
  */
 function notTakenBack(
   mount: string,
@@ -992,7 +996,7 @@ function notTakenBack(
   same: ReadonlySet<string>,
 ): MountPublishError {
   return new MountPublishError(
-    `mount ${mount}: staging failed before anything was published (${reasonOf(err)}), and ${left.length} temp(s) or directories it made could not be removed (logged sandbox.mount_cleanup_failed) — no file changed; the next staging into this sandbox tries again to remove leftover temps before its quota check (one the host still refuses stays counted): retry the batch whole or stage the unpublished ones`,
+    `mount ${mount}: staging failed before anything was published (${reasonOf(err)}), and ${left.length} temp(s) or directories it made could not be removed (logged sandbox.mount_cleanup_failed) — no file changed; the next staging into this sandbox tries again to remove leftover temps before its quota check (one the host still refuses stays counted) — retry the batch whole (files already holding their bytes are not rewritten and cost no quota; every directory it lands in is synced again); staging only the unpublished ones would not sync the directories of those listed as published, whose durability this try never confirmed`,
     [...same],
     [...batch.keys()].filter((rel) => !same.has(rel)),
   );
