@@ -302,11 +302,35 @@ cat "$R"
 
 ### 3.4 P2 追加写
 
+P2 写者移出表格 cell 单列（表内 `\|` 转义会让命令原样复制时带出字面 `\|` → Python SyntaxError，issue #32），并先清场保证 P2.2 起读基线确定：
+
+```sh
+# P2 写者（沙箱内；P2.1–P2.3 共用；20 000 行 × 每行 9 字节「%08d\n」，逐行 fsync）
+$X rm -f /mnt/session/sessions/s1/log
+$X python3 -c "import os,time;fd=os.open('/mnt/session/sessions/s1/log',os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o644);[(os.write(fd,b'%08d\n'%i),os.fsync(fd),time.sleep(0.001)) for i in range(20000)]"
+```
+
 | 步骤 | 命令 | 预期 | 判定 |
 | --- | --- | --- | --- |
-| P2.1 单写者追加 + 宿主可见增长 | 沙箱：`$X python3 -c "import os,time;fd=os.open('/mnt/session/sessions/s1/log',os.O_WRONLY\|os.O_CREAT\|os.O_APPEND,0o644);[ (os.write(fd,b'%08d\n'%i),os.fsync(fd),time.sleep(0.001)) for i in range(20000)]"`；宿主每 100ms `stat -c %s` 采样 | 宿主观测的 size 单调不减，最终 = 20000×9 字节，内容 `%08d` 连续 | 非单调 / 终值不符 → FAIL |
-| P2.2 宿主 `tail -F` 跟随 | 宿主 `tail -F …/s1/log > /tmp/t.out` 与 P2.1 并行 | `/tmp/t.out` 与最终文件逐字节一致 | 丢行 / 重复 → 记录（影响 2b 流式读设计） |
-| P2.3 未 fsync 的追加可见性 | 同 P2.1 去掉 `os.fsync` | 宿主仍能在 ≤1s 内看到增长（页缓存经 gofer 写穿）【推断】 | 不可见 → 记录：宿主侧读需以 fsync 为前提（C5 扩展） |
+| P2.1 单写者追加 + 宿主可见增长 | 上方写者块；宿主每 100ms `stat -c %s` 采样 | 宿主观测的 size 单调不减，最终 = 20000×9 字节，内容 `%08d` 连续 | 非单调 / 终值不符 → FAIL |
+| P2.2 宿主 `tail -F` 跟随 | 下方跟读者驱动块（与写者并行） | `BYTES_OK` + `SEQ_OK` + 无 `DUP_OR_DISORDER`（规范跑 N0=0，跟读=全量） | 丢行 / 重复 / 乱序 → 记录（影响 2b 流式读设计）；写者退出后 10 s 未追平 → 如实标注「收尾超时」，不得静默计过 |
+| P2.3 未 fsync 的追加可见性 | 上方写者块去掉 `os.fsync` | 宿主仍能在 ≤1s 内看到增长（页缓存经 gofer 写穿）【推断】 | 不可见 → 记录：宿主侧读需以 fsync 为前提（C5 扩展） |
+
+P2.2 跟读者驱动（宿主）——起读位 = 预读行号基线 N0（基线前的行不参与比对，启动时序不再漏账）；收尾 = 写者退出后轮询追平 log 或 10 s 超时：
+
+```sh
+L=$D/mnt/s/.dormice/sessions/s1/log; O=/tmp/p2.2.tail.out
+$X rm -f /mnt/session/sessions/s1/log; : > "$O"
+N0=0; [ -f "$L" ] && N0=$(wc -l < "$L"); [ "$N0" = 0 ] || echo "N0=$N0（非 0：仅比对第 $((N0+1)) 行起）"
+tail -n +$((N0+1)) -F "$L" > "$O" 2>/dev/null & TAIL=$!
+$X python3 -c "import os,time;fd=os.open('/mnt/session/sessions/s1/log',os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o644);[(os.write(fd,b'%08d\n'%i),os.fsync(fd),time.sleep(0.001)) for i in range(20000)]"
+for i in $(seq 100); do [ "$(stat -c %s "$O" 2>/dev/null)" = "$(stat -c %s "$L")" ] && break; sleep 0.1; done   # 收尾：追平或 10 s 超时
+kill "$TAIL" 2>/dev/null; wait "$TAIL" 2>/dev/null
+tail -n +$((N0+1)) "$L" | cmp - "$O" && echo BYTES_OK || echo BYTES_DIFF     # 基线后区间逐字节
+awk -v n0="$N0" 'NR>1 && $0<=p{print "DUP_OR_DISORDER@"NR} {p=$0} END{print "rows="NR" expect="20000-n0}' "$O"
+# 行序口径对齐写者值域（0 起）：第 N0+1 行 = %08d(N0)，末行 = %08d(19999)；wc -l 经算术展开去空白（BSD/GNU 两兼容）
+[ "$(( $(wc -l < "$O") ))" = "$((20000-N0))" ] && [ "$(head -1 "$O")" = "$(printf '%08d' "$N0")" ] && [ "$(tail -1 "$O")" = "$(printf '%08d' 19999)" ] && echo SEQ_OK || echo SEQ_DIFF
+```
 
 ### 3.5 P3 并发写
 
