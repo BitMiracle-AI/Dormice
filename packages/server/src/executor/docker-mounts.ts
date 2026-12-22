@@ -973,6 +973,30 @@ function nameTooLong(mount: string, err: unknown): MountStageError | null {
 }
 
 /**
+ * Review F5 part 1 (r5): a staging that failed before publishing anything
+ * and could not take back what it made — the tree is NOT as it was, so the
+ * answer is never the 4xx a refusal is. A MountPublishError (the routes'
+ * 500 with both lists): nothing published but the files the target
+ * already held byte for byte, every other one unpublished, and the
+ * recovery spelled out — the next staging removes leftover temps before
+ * its quota check, so the batch retried whole (or the unpublished ones)
+ * needs no more room than this try did.
+ */
+function notTakenBack(
+  mount: string,
+  err: unknown,
+  left: readonly string[],
+  batch: ReadonlyMap<string, Buffer>,
+  same: ReadonlySet<string>,
+): MountPublishError {
+  return new MountPublishError(
+    `mount ${mount}: staging failed before anything was published (${reasonOf(err)}), and ${left.length} temp(s) or directories it made could not be removed (logged sandbox.mount_cleanup_failed) — no file changed; the next staging into this sandbox removes leftover temps before its quota check: retry the batch whole or stage the unpublished ones`,
+    [...same],
+    [...batch.keys()].filter((rel) => !same.has(rel)),
+  );
+}
+
+/**
  * Takes back what a failed staging made: its temps, then the directories
  * it made — the source's own levels included (review F5 part 1, r4) —
  * deepest first; one that is not empty (a published file in it) stays, as
@@ -1038,7 +1062,10 @@ async function takeBack(
  * from the host (its own PATH_MAX shorter than MOUNT_PATH_MAX_BYTES)
  * anywhere before a first rename lands — source levels, quota scan,
  * directories, temps, that first rename — is MountStageError('invalid'),
- * the tree taken back to what it was (F5 part 1, r4). Only regular files
+ * the tree taken back to what it was (F5 part 1, r4) — only when the take-
+ * back succeeded (r5): one the host refused leaves the tree changed, so
+ * any failure before a first rename lands is then a MountPublishError
+ * naming nothing published, the leftovers counted in its message. Only regular files
  * are ever created; a path that
  * runs through anything that is not a real directory, or ends on anything
  * that is not a regular file, is a conflict. Callers serialize per
@@ -1230,7 +1257,7 @@ export async function stagePrivateFiles(opts: {
       }
     }
   } catch (err) {
-    await takeBack(
+    const left = await takeBack(
       written.map((w) => w.tmp),
       made,
       opts.log,
@@ -1239,7 +1266,10 @@ export async function stagePrivateFiles(opts: {
     // A host whose own PATH_MAX is shorter than MOUNT_PATH_MAX_BYTES
     // answers ENAMETOOLONG from any step above — the source's levels, the
     // quota scan, a directory, a temp: the caller's 400, tree as it was.
-    throw nameTooLong(mount, err) ?? err;
+    // Only when it IS as it was (review F5 part 1, r5): a take-back the
+    // host refused is ours, a 500 that says so — never a 4xx.
+    if (left.length === 0) throw nameTooLong(mount, err) ?? err;
+    throw notTakenBack(mount, err, left, batch, same);
   }
   // Phase 2: the renames — each one atomic on its own — then each touched
   // directory made durable.
@@ -1273,11 +1303,16 @@ export async function stagePrivateFiles(opts: {
       opts.log,
       { sandboxId, mount },
     );
-    // Nothing published: the batch failed as a whole, before any target
-    // changed — ENAMETOOLONG there (a temp that fit, a target that does
-    // not on this host) is the caller's 400 like any refusal (F5 part 1).
-    const refused = published.length === 0 ? nameTooLong(mount, err) : null;
-    if (refused !== null) throw refused;
+    // Nothing published and everything taken back: the batch failed as a
+    // whole, the tree as it was — ENAMETOOLONG there (a temp that fit, a
+    // target that does not on this host) is the caller's 400 like any
+    // refusal (F5 part 1). A take-back the host refused (r5) is not that:
+    // a 500 saying no file changed but leftovers remain.
+    if (published.length === 0) {
+      if (left.length > 0) throw notTakenBack(mount, err, left, batch, same);
+      const refused = nameTooLong(mount, err);
+      if (refused !== null) throw refused;
+    }
     // The published ones made durable as far as the host lets us; a
     // failure here is reported with the rest, never swallowed (r4).
     const syncFailed = await syncDirs().then(

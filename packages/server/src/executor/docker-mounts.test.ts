@@ -1353,6 +1353,70 @@ describe('stageMountFiles (host side)', () => {
     expect(await treeOf(mounts)).toEqual(before);
   });
 
+  it.each([
+    ['the first rename (ENAMETOOLONG) and the rm of a temp (EIO)', 'rename'],
+    ['the temp (ENAMETOOLONG) and the rmdir of the new source (EIO)', 'open'],
+  ] as const)('review F5 part 1 (r5): a host failing at %s — the take-back refused, the tree NOT as it was: a 500 naming nothing published, never a 400; the retry after the host recovers converges', async (_, step) => {
+    const { executor, dataDir, lines } = await harness();
+    await executor.create('sb1', { mounts: ATTACHMENTS });
+    const mounts = path.join(dataDir, 'mounts');
+    const before = await treeOf(mounts);
+    const fs = await actualFs();
+    const notes = path.join(mounts, 'sb1', 'l0', 'notes');
+    if (step === 'rename') {
+      vi.mocked(rename).mockImplementationOnce(async () => {
+        throw errno('ENAMETOOLONG');
+      });
+      vi.mocked(rm).mockImplementationOnce(async () => {
+        throw errno('EIO');
+      });
+    } else {
+      vi.mocked(open).mockImplementationOnce(async () => {
+        throw errno('ENAMETOOLONG');
+      });
+      vi.mocked(rmdir).mockImplementation((async (
+        p: Parameters<typeof fs.rmdir>[0],
+      ) => {
+        if (String(p) === notes) throw errno('EIO');
+        return fs.rmdir(p);
+      }) as typeof fs.rmdir);
+    }
+    const batch = [
+      { path: 'top', content: Buffer.from('t') },
+      { path: 'a/b/c/deep', content: Buffer.from('d') },
+    ];
+    const failed = executor.stageMountFiles('sb1', 'notes', batch);
+    await expect(failed).rejects.toThrow(MountPublishError);
+    await expect(failed).rejects.toMatchObject({
+      published: [],
+      unpublished: ['top', 'a/b/c/deep'],
+      message: expect.stringMatching(
+        /ENAMETOOLONG.*1 temp\(s\) or directories it made could not be removed.*retry the batch whole/,
+      ),
+    });
+    // Honest: the tree did change — what the host refused is still there.
+    const after = await treeOf(mounts);
+    expect(after).not.toEqual(before);
+    expect(after).toContain(path.join('sb1', 'l0', 'notes'));
+    const cleanup = lines.find((l) => l.msg === 'sandbox.mount_cleanup_failed')
+      ?.fields as { left: Array<{ path: string }> };
+    expect(cleanup.left.map((l) => l.path)).toEqual([
+      step === 'rename' ? expect.stringMatching(/notes\/\.stage-/) : notes,
+    ]);
+    // The host recovers: the same batch converges, no temp left anywhere.
+    vi.mocked(rmdir).mockImplementation(fs.rmdir);
+    expect(await executor.stageMountFiles('sb1', 'notes', batch)).toEqual({
+      stagedBytes: 2,
+    });
+    expect(await treeOf(notes)).toEqual([
+      'a',
+      path.join('a', 'b'),
+      path.join('a', 'b', 'c'),
+      path.join('a', 'b', 'c', 'deep'),
+      'top',
+    ]);
+  });
+
   it.skipIf(process.platform !== 'darwin')(
     "review F5 part 1 (r4): macOS's own PATH_MAX (1024) is shorter than MOUNT_PATH_MAX_BYTES — a 2000-byte path into a new source is a 400 and leaves no source directory behind",
     async () => {
