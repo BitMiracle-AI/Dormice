@@ -159,6 +159,16 @@ export const sandboxMountsViewSchema = z.object({
       /** The dataset's name; present iff kind is dataset. */
       dataset: datasetNameSchema.optional(),
       state: z.enum(MOUNT_STATES),
+      /**
+       * Private entries only, on answers that read the host (acquire's
+       * ready answer): the bytes staged into this source right now. The
+       * sources are a cache outside the disk — an archive drops them, so
+       * a sandbox restored from the archive, or any source never staged
+       * into, reads 0 here while `state` may well say mounted: 0 is the
+       * caller's signal to stage again (review decision ⑦). Absent when
+       * the answer did not read the sources.
+       */
+      stagedBytes: z.number().int().nonnegative().optional(),
     }),
   ),
   sessions: z.enum([...MOUNT_STATES, 'absent']),

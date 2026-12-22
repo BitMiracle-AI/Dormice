@@ -645,6 +645,30 @@ export async function stagePrivateFiles(opts: {
   return { stagedBytes };
 }
 
+/**
+ * The read side of staging (review decision ⑦): regular-file bytes per
+ * private source under dataDir/mounts/<id>/l0, by mount name. Read-only —
+ * the chain is proven (realDirChain without create) and never made; an
+ * absent chain is no staging at all. Anything under l0 that is not a real
+ * directory is not a source the daemon made, and is left out.
+ */
+export async function stagedBytesOf(
+  dataDir: string,
+  sandboxId: string,
+): Promise<Record<string, number>> {
+  const segs = [...privateSegs(sandboxId), 'l0'];
+  if ((await realDirChain(dataDir, segs)) === 'absent') return {};
+  const l0 = path.join(dataDir, ...segs);
+  const out: Record<string, number> = {};
+  for (const name of await readdir(l0)) {
+    const st = await lstatOrNull(path.join(l0, name));
+    if (st?.isDirectory()) {
+      out[name] = (await treeUsage(path.join(l0, name))).bytes;
+    }
+  }
+  return out;
+}
+
 /** Removes every private source of a sandbox — teardownDisk's tail; idempotent. */
 export async function removePrivateMounts(opts: {
   dataDir: string;

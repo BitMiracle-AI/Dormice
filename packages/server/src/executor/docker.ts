@@ -44,6 +44,7 @@ import {
   MOUNTS_LABEL,
   readShellMounts,
   removePrivateMounts,
+  stagedBytesOf,
   stagePrivateFiles,
   unprovenDeclaredBinds,
 } from './docker-mounts';
@@ -51,6 +52,8 @@ import {
   ALIASED_PATH_EXIT,
   ALREADY_EXISTS_EXIT,
   aliasGuarded,
+  buildWriteBatchTar,
+  cannotWriteMessage,
   entryFromFindRecord,
   entryFromStatLine,
   execStreamWrapper,
@@ -76,8 +79,6 @@ import {
   WATCH_BACKSTOP_SECONDS,
   WATCH_SCRIPT,
   WRITE_FILE_SCRIPT,
-  buildWriteBatchTar,
-  cannotWriteMessage,
   writeBatchError,
   writeBatchScript,
   writtenBeforeFailure,
@@ -1777,6 +1778,10 @@ export class DockerExecutor implements Executor {
       quotaBytes: MOUNT_PRIVATE_QUOTA_BYTES,
       log: this.log,
     });
+  }
+
+  stagedBytesOf(sandboxId: string): Promise<Record<string, number>> {
+    return stagedBytesOf(this.opts.dataDir, sandboxId);
   }
 
   async exitOf(sandboxId: string): Promise<ShellExit | null> {

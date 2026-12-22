@@ -639,6 +639,16 @@ export class FakeExecutor implements Executor {
     return { stagedBytes: this.stagedBytesTotal(sandboxId) };
   }
 
+  async stagedBytesOf(sandboxId: string): Promise<Record<string, number>> {
+    const out: Record<string, number> = {};
+    for (const [mount, m] of this.mountFiles.get(sandboxId) ?? []) {
+      let total = 0;
+      for (const b of m.values()) total += b.length;
+      out[mount] = total;
+    }
+    return out;
+  }
+
   private stagedBytesTotal(sandboxId: string): number {
     let total = 0;
     for (const m of this.mountFiles.get(sandboxId)?.values() ?? []) {

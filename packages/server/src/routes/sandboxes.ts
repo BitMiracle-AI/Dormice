@@ -133,6 +133,8 @@ type AcquireOutcome =
       row: SandboxRow;
       /** The shell's mounts reading, taken in the slot — only for a row with a declaration. */
       shell?: ShellMounts | null;
+      /** The private sources' staged bytes, read in the slot — only for a row declaring one. */
+      staged?: Record<string, number>;
     }
   | { status: 'restoring'; row: SandboxRow; progress: RestoreProgress };
 
@@ -158,6 +160,7 @@ function toSandbox(
   self: Self,
   defaults: SandboxResourceDefaults,
   shell?: ShellMounts | null,
+  staged?: Record<string, number>,
 ): Sandbox {
   return {
     id: row.id,
@@ -190,7 +193,7 @@ function toSandbox(
     // Dormice#33: always present on a daemon that understands mounts — its
     // absence is how a caller tells an older node, which silently drops the
     // acquire key (design §1.6 #4).
-    mounts: mountsView(row, shell),
+    mounts: mountsView(row, shell, staged),
   };
 }
 
@@ -222,14 +225,47 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
 
   // The single-row view: defaults read live so a console edit shows in the
   // very next response. List responses read the defaults once instead.
-  const view = (row: SandboxRow, shell?: ShellMounts | null) =>
-    toSandbox(row, self, readRuntimeSettings(db).sandboxDefaults, shell);
+  const view = (
+    row: SandboxRow,
+    shell?: ShellMounts | null,
+    staged?: Record<string, number>,
+  ) =>
+    toSandbox(
+      row,
+      self,
+      readRuntimeSettings(db).sandboxDefaults,
+      shell,
+      staged,
+    );
 
   // The acquire answer's mounts reading: a pure observation of the shell,
   // taken only for a row that declared something — a row without a
   // declaration never costs an inspect (P5).
   const shellMountsFor = async (row: SandboxRow) =>
     row.mounts !== null ? executor.mountsOf(row.id) : undefined;
+
+  // Review decision ⑦: the acquire answer also reads how much each
+  // private source holds — the sources are a cache an archive drops, so a
+  // restored sandbox answers 0 and its caller knows to stage again. Only
+  // for a row declaring a private mount (P5); a read that fails costs the
+  // answer its stagedBytes, never the acquire.
+  const stagedFor = async (
+    row: SandboxRow,
+  ): Promise<Record<string, number> | undefined> => {
+    const declared = parseMounts(row.mounts);
+    if (!declared?.readonly?.some((m) => m.source.kind === 'private')) {
+      return undefined;
+    }
+    try {
+      return await executor.stagedBytesOf(row.id);
+    } catch (error) {
+      app.log.warn(
+        { id: row.id, err: error },
+        'sandbox.staged_bytes_unreadable',
+      );
+      return undefined;
+    }
+  };
 
   // Both verbs run inside the key's queue slot (see KeyedQueue): each is a
   // check followed by an act with seconds of executor work in between, and
@@ -292,6 +328,7 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
         prefilled: false,
         row,
         shell: await shellMountsFor(row),
+        staged: await stagedFor(row),
       };
     }
 
@@ -347,6 +384,7 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       prefilled: prefillHome,
       row,
       shell: await shellMountsFor(row),
+      staged: await stagedFor(row),
     };
   }
 
@@ -551,7 +589,7 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       return {
         status: 'ready' as const,
         created: outcome.created,
-        sandbox: view(outcome.row, outcome.shell),
+        sandbox: view(outcome.row, outcome.shell, outcome.staged),
       };
     },
   );

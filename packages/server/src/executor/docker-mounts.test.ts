@@ -633,6 +633,35 @@ describe('stageMountFiles (host side)', () => {
     expect(await readdir(source)).toEqual([]);
   });
 
+  it('review decision ⑦: stagedBytesOf reads bytes per private source, creates nothing, and refuses an unproven chain', async () => {
+    const { executor, dataDir } = await harness();
+    expect(await executor.stagedBytesOf('sb1')).toEqual({});
+    await expect(lstat(path.join(dataDir, 'mounts'))).rejects.toThrow(/ENOENT/);
+    await executor.create('sb1', {
+      mounts: {
+        readonly: [
+          { name: 'attachments', source: { kind: 'private' } },
+          { name: 'refs', source: { kind: 'private' } },
+        ],
+      },
+    });
+    await executor.stageMountFiles('sb1', 'refs', [
+      { path: 'a', content: Buffer.alloc(3) },
+      { path: 'd/b', content: Buffer.alloc(4) },
+    ]);
+    expect(await executor.stagedBytesOf('sb1')).toEqual({
+      attachments: 0,
+      refs: 7,
+    });
+    await rm(path.join(dataDir, 'mounts', 'sb1'), { recursive: true });
+    const elsewhere = path.join(dataDir, 'elsewhere');
+    await mkdir(path.join(elsewhere, 'l0', 'x'), { recursive: true });
+    await symlink(elsewhere, path.join(dataDir, 'mounts', 'sb1'));
+    await expect(executor.stagedBytesOf('sb1')).rejects.toThrow(
+      UnsafeMountSourceError,
+    );
+  });
+
   it('refuses when the disk is gone', async () => {
     const { executor } = await harness();
     await expect(

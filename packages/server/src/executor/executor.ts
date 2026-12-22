@@ -717,6 +717,15 @@ export interface Executor {
     files: StagedFile[],
   ): Promise<{ stagedBytes: number }>;
   /**
+   * The read side of staging (review decision ⑦): the bytes each
+   * private mount source holds right now, by mount name — a source never
+   * staged into (or emptied by an archive, a restore, a removed disk: the
+   * sources are a cache outside the disk) is absent from the record. A
+   * pure host-side read: never wakes, never creates a directory. Throws
+   * when the sources' host chain is not provably real directories.
+   */
+  stagedBytesOf(sandboxId: string): Promise<Record<string, number>>;
+  /**
    * How the shell's processes ended — only meaningful for a stopped shell,
    * so null for anything else: absent (no shell), running or paused (not
    * ended). A shell whose processes are already dead but whose runtime has

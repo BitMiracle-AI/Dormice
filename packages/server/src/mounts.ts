@@ -133,11 +133,15 @@ function sameEntry(a: ReadonlyMount, b: ReadonlyMount): boolean {
  * was born for that very entry and its actual bind is exactly the derived
  * (source, target, mode) tuple; skipped when the shell holds no bind and
  * the source cannot be used; drifted (anything else) reads as pending —
- * the next cold wake's swap realizes it.
+ * the next cold wake's swap realizes it. `staged` is the host read of the
+ * private sources (executor.stagedBytesOf) when the answer took one: each
+ * private entry then carries its stagedBytes, 0 for a source holding
+ * nothing (review decision ⑦).
  */
 export function mountsView(
   row: SandboxRow,
   shell?: ShellMounts | null,
+  staged?: Record<string, number>,
 ): SandboxMountsView {
   const declared = canonicalMounts(parseMounts(row.mounts));
   const born = shell?.declared ? canonicalMounts(shell.declared) : null;
@@ -156,6 +160,9 @@ export function mountsView(
         kind: m.source.kind,
         ...(m.source.kind === 'dataset' ? { dataset: m.source.dataset } : {}),
         state: stateOf(bornFor, target),
+        ...(m.source.kind === 'private' && staged !== undefined
+          ? { stagedBytes: staged[m.name] ?? 0 }
+          : {}),
       };
     }),
     sessions: declared.sessions

@@ -129,6 +129,7 @@ describe('acquireSandbox mounts', () => {
           target: '/mnt/l0/attachments',
           kind: 'private',
           state: 'mounted',
+          stagedBytes: 0,
         },
       ],
       sessions: 'mounted',
@@ -450,7 +451,60 @@ describe('POST /updateMounts and the cold-wake convergence', () => {
     expect((await executor.mountsOf(sandbox.id))?.declared).toEqual(
       ATTACHMENTS,
     );
-    expect(body.sandbox.mounts.readonly[0].state).toBe('mounted');
+    // Review decision ⑦: mounted, yet empty — the read-side signal that
+    // the cache must be staged again.
+    expect(body.sandbox.mounts.readonly[0]).toMatchObject({
+      state: 'mounted',
+      stagedBytes: 0,
+    });
+  });
+
+  it("review decision ⑦: acquire reports each private source's staged bytes; no read for a row without a private mount", async () => {
+    const executor = new FakeExecutor();
+    const { app } = testApp(executor);
+    const two = {
+      readonly: [
+        { name: 'attachments', source: { kind: 'private' } },
+        { name: 'refs', source: { kind: 'private' } },
+      ],
+    };
+    await acquire(app, { name: 'alice', mounts: two });
+    await rpc(app, '/stageMountFiles', {
+      name: 'alice',
+      mount: 'refs',
+      files: [{ path: 'r.md', contentBase64: b64('12345') }],
+    });
+    const again = (await acquire(app, { name: 'alice' })).json();
+    expect(
+      again.sandbox.mounts.readonly.map(
+        (m: { name: string; stagedBytes: number }) => [m.name, m.stagedBytes],
+      ),
+    ).toEqual([
+      ['attachments', 0],
+      ['refs', 5],
+    ]);
+    // Only private entries carry it; an unreadable chain drops the field,
+    // never the acquire.
+    let reads = 0;
+    const real = executor.stagedBytesOf.bind(executor);
+    executor.stagedBytesOf = async (id) => {
+      reads++;
+      return real(id);
+    };
+    await acquire(app, { name: 'bob', mounts: { sessions: true } });
+    await acquire(app, { name: 'carol' });
+    expect(reads).toBe(0);
+    executor.stagedBytesOf = async () => {
+      throw new Error('chain refused');
+    };
+    const unreadable = await acquire(app, { name: 'alice' });
+    expect(unreadable.statusCode).toBe(200);
+    expect(unreadable.json().sandbox.mounts.readonly[1]).toEqual({
+      name: 'refs',
+      target: '/mnt/l0/refs',
+      kind: 'private',
+      state: 'mounted',
+    });
   });
 });
 

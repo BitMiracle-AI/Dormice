@@ -120,8 +120,11 @@ function batchConflict(paths: string[]): string | null {
  *
  * The mount must be a private readonly mount in the sandbox's declaration.
  * Private sources are cache, not state: they do not travel into an archive
- * — after a restore (or a skip-down re-placement) the mount is empty again
- * and `stagedBytes: 0` tells the caller to stage once more.
+ * — after a restore (or a skip-down re-placement) the mount is empty again.
+ * The caller learns it on the READ side, before staging anything: the
+ * acquire answer's `sandbox.mounts.readonly[].stagedBytes` is 0 for such a
+ * source while its state still says mounted (review decision ⑦), so the
+ * cue to stage once more arrives with the acquire itself.
  */
 export const stageMountFilesRequestSchema = z.object({
   name: sandboxNameSchema,
