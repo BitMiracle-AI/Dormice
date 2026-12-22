@@ -81,6 +81,18 @@ export const sandboxes = sqliteTable('sandboxes', {
   pausedByUser: integer('paused_by_user', { mode: 'boolean' })
     .notNull()
     .default(false),
+  /**
+   * Declared mounts (shared mounts.ts, Dormice#33): canonical JSON of the
+   * declaration, written at birth by acquire and replaced by updateMounts.
+   * NULL = never declared — such a row's wake path never even asks the
+   * shell about mounts, so every sandbox born before the column existed
+   * keeps its Binds and its wake byte-for-byte (P5). A declaration cleared
+   * after the fact stays non-NULL (`{}`), so the cold-wake convergence
+   * still swaps the shell that was born with binds back to the stock set.
+   * Shell rebuilds (lost container, rebuildSandbox, convergence, restore)
+   * read it from here.
+   */
+  mounts: text('mounts'),
 });
 
 export type SandboxRow = typeof sandboxes.$inferSelect;

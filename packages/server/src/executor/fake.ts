@@ -4,6 +4,10 @@ import type { AddressInfo } from 'node:net';
 import {
   EXEC_OUTPUT_LIMIT_BYTES,
   FILE_SIZE_LIMIT_BYTES,
+  L0_MOUNT_ROOT,
+  MOUNT_PRIVATE_QUOTA_BYTES,
+  type SandboxMounts,
+  SESSIONS_MOUNT_TARGET,
   ROOTFS_LIMIT_GB,
   resolveSandboxPath,
 } from '@dormice/shared';
@@ -23,6 +27,7 @@ import {
   FileTooLargeError,
   type FileToWrite,
   type ImportDiskOptions,
+  MountStageError,
   NotADirectoryError,
   NotAFileError,
   type PidsConvergence,
@@ -32,7 +37,9 @@ import {
   type SandboxResources,
   type ShellExit,
   type ShellLimits,
+  type ShellMounts,
   type ShellOptions,
+  type StagedFile,
   type WatchDirHandle,
   type WatchDirOptions,
   type WatchEvent,
@@ -305,6 +312,24 @@ export class FakeExecutor implements Executor {
    */
   private readonly limits = new Map<string, ShellLimits>();
   /**
+   * The mounts declaration each shell was born for (null: born without
+   * one) — keyed like images, a property of the shell, gone with it. The
+   * docker executor's mounts label.
+   */
+  private readonly shellMounts = new Map<string, SandboxMounts | null>();
+  /**
+   * Bytes staged into each sandbox's private mount sources, per mount then
+   * per relative path — the docker executor's dataDir/mounts/<id>/l0 tree.
+   * Keyed like disks: the sources are sandbox state, gone with the disk.
+   */
+  private readonly mountFiles = new Map<string, Map<string, Map<string, Buffer>>>();
+  /**
+   * The private-source quota stageMountFiles enforces — the constant by
+   * default; a suite lowers it to exercise the refusal without staging
+   * gigabytes.
+   */
+  mountQuotaBytes = MOUNT_PRIVATE_QUOTA_BYTES;
+  /**
    * How each exited shell's processes ended — the docker executor's
    * State.ExitCode/OOMKilled. Written by the crashContainer hook alone: a
    * death the daemon did not order is the one way an exited shell exists,
@@ -460,6 +485,72 @@ export class FakeExecutor implements Executor {
     return found ? { ...found } : null;
   }
 
+  /**
+   * imageOf's sibling for mounts. The fake has no source that can fail, so
+   * every declared target is carried.
+   */
+  async mountsOf(sandboxId: string): Promise<ShellMounts | null> {
+    if (!this.shellMounts.has(sandboxId)) return null;
+    const declared = this.shellMounts.get(sandboxId) ?? null;
+    const mounted = [
+      ...(declared?.readonly ?? []).map((m) => `${L0_MOUNT_ROOT}/${m.name}`),
+      ...(declared?.sessions === true ? [SESSIONS_MOUNT_TARGET] : []),
+    ];
+    return { declared, mounted };
+  }
+
+  async stageMountFiles(
+    sandboxId: string,
+    mount: string,
+    files: StagedFile[],
+  ): Promise<{ stagedBytes: number }> {
+    if (!this.disks.has(sandboxId)) {
+      throw new Error(`disk ${sandboxId} is absent, cannot stage`);
+    }
+    let byMount = this.mountFiles.get(sandboxId);
+    if (!byMount) {
+      byMount = new Map();
+      this.mountFiles.set(sandboxId, byMount);
+    }
+    const current = byMount.get(mount) ?? new Map<string, Buffer>();
+    // The docker executor's conflict rule: a path that runs through a file
+    // (or a file where a directory already is) is refused, whole batch.
+    for (const f of files) {
+      for (const existing of current.keys()) {
+        if (
+          f.path.startsWith(`${existing}/`) ||
+          existing.startsWith(`${f.path}/`)
+        ) {
+          throw new MountStageError(
+            `mount ${mount}: ${f.path} conflicts with ${existing}`,
+            'conflict',
+          );
+        }
+      }
+    }
+    let total = 0;
+    for (const [name, m] of byMount) {
+      if (name === mount) continue;
+      for (const b of m.values()) total += b.length;
+    }
+    const next = new Map(current);
+    for (const f of files) next.set(f.path, f.content);
+    for (const b of next.values()) total += b.length;
+    if (total > this.mountQuotaBytes) {
+      throw new MountStageError(
+        `staging would hold ${total} bytes, quota ${this.mountQuotaBytes}`,
+        'quota',
+      );
+    }
+    byMount.set(mount, next);
+    return { stagedBytes: total };
+  }
+
+  /** Test hook: the bytes staged at a path of a private mount, or undefined. */
+  mountFileOf(sandboxId: string, mount: string, path: string): Buffer | undefined {
+    return this.mountFiles.get(sandboxId)?.get(mount)?.get(path);
+  }
+
   async exitOf(sandboxId: string): Promise<ShellExit | null> {
     if (this.containers.get(sandboxId) !== 'stopped') return null;
     const found = this.exits.get(sandboxId);
@@ -523,6 +614,7 @@ export class FakeExecutor implements Executor {
     }
     this.images.delete(sandboxId);
     this.limits.delete(sandboxId);
+    this.shellMounts.delete(sandboxId);
     this.exits.delete(sandboxId);
     this.pids.delete(sandboxId);
     this.killProcesses(sandboxId);
@@ -546,6 +638,7 @@ export class FakeExecutor implements Executor {
     this.containers.set(sandboxId, 'running');
     this.images.set(sandboxId, opts?.image ?? this.base());
     this.limits.set(sandboxId, this.bornLimits(opts));
+    this.shellMounts.set(sandboxId, opts?.mounts ?? null);
     this.pids.set(sandboxId, this.pidsLimit());
   }
 
@@ -568,6 +661,7 @@ export class FakeExecutor implements Executor {
     this.containers.delete(sandboxId);
     this.images.delete(sandboxId);
     this.limits.delete(sandboxId);
+    this.shellMounts.delete(sandboxId);
     this.exits.delete(sandboxId);
     this.pids.delete(sandboxId);
     this.killProcesses(sandboxId);
@@ -586,6 +680,7 @@ export class FakeExecutor implements Executor {
       this.containers.set(sandboxId, 'running');
       this.images.set(sandboxId, opts?.image ?? this.base());
       this.limits.set(sandboxId, this.bornLimits(opts));
+      this.shellMounts.set(sandboxId, opts?.mounts ?? null);
       this.pids.set(sandboxId, this.pidsLimit());
       this.exits.delete(sandboxId);
       return;
@@ -610,10 +705,12 @@ export class FakeExecutor implements Executor {
     const hadDisk = this.disks.delete(sandboxId);
     this.images.delete(sandboxId);
     this.limits.delete(sandboxId);
+    this.shellMounts.delete(sandboxId);
     this.exits.delete(sandboxId);
     this.pids.delete(sandboxId);
     this.diskNominal.delete(sandboxId);
     this.fs.delete(sandboxId);
+    this.mountFiles.delete(sandboxId);
     this.killProcesses(sandboxId);
     this.closeUpstream(sandboxId);
     if (!hadContainer && !hadDisk) {
@@ -633,6 +730,7 @@ export class FakeExecutor implements Executor {
     this.removedShells.push(sandboxId);
     this.images.delete(sandboxId);
     this.limits.delete(sandboxId);
+    this.shellMounts.delete(sandboxId);
     this.exits.delete(sandboxId);
     this.pids.delete(sandboxId);
     // The container's death takes every process and watcher with it, same
@@ -658,6 +756,7 @@ export class FakeExecutor implements Executor {
     this.disks.delete(sandboxId);
     this.diskNominal.delete(sandboxId);
     this.fs.delete(sandboxId);
+    this.mountFiles.delete(sandboxId);
     this.closeUpstream(sandboxId);
   }
 

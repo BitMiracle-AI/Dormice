@@ -7,6 +7,7 @@ import { resolveImage } from '../db/templates';
 import type { WatcherTable } from '../e2b/watcher-table';
 import type { Executor } from '../executor/executor';
 import type { KeyedQueue } from '../keyed-queue';
+import { shellMountsOf } from '../mounts';
 import { shellSpecOf } from '../spec';
 import { type ArchiveStore, objectKey } from './store';
 
@@ -336,6 +337,7 @@ export class Archiver {
           await this.executor.start(sandboxId, {
             image: resolveImage(this.db, fresh.template),
             ...shellSpecOf(fresh),
+            ...shellMountsOf(fresh),
           });
           await this.watchers?.reapDeferred(sandboxId);
           // Awaken semantics, like every wake: an awake sandbox is by

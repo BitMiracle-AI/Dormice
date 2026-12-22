@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { SandboxMounts } from '@dormice/shared';
 
 /**
  * What a container runtime can observe about a container. Coarser than the
@@ -340,6 +341,51 @@ export interface ShellOptions {
   cpus?: number;
   /** Memory cap of this shell, GiB; absent means the executor's live default. */
   memoryGb?: number;
+  /**
+   * Declared mounts this shell is born with (Dormice#33), canonical and
+   * non-empty (mounts.ts shellMountsOf); absent means none — the shell's
+   * Binds are then exactly the home bind and the persist binds, byte for
+   * byte what they were before declared mounts existed (P5). Like the
+   * image, a property of the shell fixed at its birth.
+   */
+  mounts?: SandboxMounts;
+}
+
+/**
+ * The declared mounts of a shell as the runtime holds them — imageOf's
+ * and limitsOf's sibling, read by the wake convergence and the acquire
+ * answer.
+ */
+export interface ShellMounts {
+  /** The declaration the shell was born for; null for a shell born without one. */
+  declared: SandboxMounts | null;
+  /**
+   * Container targets of the declared binds the shell actually carries
+   * (`/mnt/l0/<name>`, `/mnt/session/sessions`). A declared target missing
+   * here was skipped at birth: its source could not be used.
+   */
+  mounted: string[];
+}
+
+/** One file of a stageMountFiles batch: a path relative to the mount, and its bytes. */
+export interface StagedFile {
+  path: string;
+  content: Buffer;
+}
+
+/**
+ * stageMountFiles refused the batch for a reason that is the caller's —
+ * a path that runs into something that is not a regular file or directory,
+ * or a batch that would push the sandbox's private sources past
+ * MOUNT_PRIVATE_QUOTA_BYTES. Routes map it to a 4xx.
+ */
+export class MountStageError extends Error {
+  constructor(
+    message: string,
+    readonly reason: 'conflict' | 'quota',
+  ) {
+    super(message);
+  }
 }
 
 /**
@@ -622,6 +668,32 @@ export interface Executor {
    * ledger to swap shells whose limits drifted from the spec in force.
    */
   limitsOf(sandboxId: string): Promise<ShellLimits | null>;
+  /**
+   * The declared mounts of the sandbox's current shell — imageOf's and
+   * limitsOf's sibling, same rules: a property of the shell, null when no
+   * container object exists, a pure read that never wakes anything. The
+   * wake convergence compares `declared` against the ledger's declaration
+   * to swap a shell born for different mounts.
+   */
+  mountsOf(sandboxId: string): Promise<ShellMounts | null>;
+  /**
+   * Writes files into one of the sandbox's private read-only mount
+   * sources, HOST-side (design §2.1 stage 1a): never through the
+   * container, so it works in any container state — or with none — and
+   * never wakes anything. Paths are relative to the mount; parents are
+   * created; every file is published atomically (same-directory temp,
+   * fsync, rename) and only ever as a regular file — a path running into
+   * anything else throws MountStageError('conflict'). The batch is refused
+   * up front with MountStageError('quota') when it would push the
+   * sandbox's private sources past MOUNT_PRIVATE_QUOTA_BYTES. The disk must
+   * exist ("disk ... is absent, cannot stage"). Answers the bytes held in
+   * the sandbox's private sources afterwards, every mount summed.
+   */
+  stageMountFiles(
+    sandboxId: string,
+    mount: string,
+    files: StagedFile[],
+  ): Promise<{ stagedBytes: number }>;
   /**
    * How the shell's processes ended — only meaningful for a stopped shell,
    * so null for anything else: absent (no shell), running or paused (not

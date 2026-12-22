@@ -53,6 +53,12 @@ export interface CreateSandboxInput {
    * same column.
    */
   metadata?: string | null;
+  /**
+   * Declared mounts, canonical JSON (mounts.ts serializeMounts), stored
+   * verbatim; absent/null = no declaration. Only the native acquire sets
+   * it — the E2B create exposes no mounts.
+   */
+  mounts?: string | null;
   /** E2B-surface extras; native acquire never sets them. */
   e2b?: {
     /** JSON-serialized object, stored verbatim. */
@@ -87,6 +93,7 @@ export function createSandbox(db: Db, input: CreateSandboxInput): SandboxRow {
     deadlineAt: input.e2b?.deadlineAt ?? null,
     onDeadline: input.e2b?.onDeadline ?? null,
     pausedByUser: false,
+    mounts: input.mounts ?? null,
   };
   db.insert(sandboxes).values(row).run();
   // Dormice#25: a birth is the none -> active edge of the flow panel.
@@ -266,6 +273,25 @@ export function updateSpec(
     .set({ cpus: spec.cpus, memoryGb: spec.memoryGb })
     .where(eq(sandboxes.id, id))
     .run();
+  const row = findById(db, id);
+  if (!row) {
+    throw new Error(`sandbox ${id} not found`);
+  }
+  return row;
+}
+
+/**
+ * Replaces a sandbox's declared mounts (canonical JSON, see mounts.ts).
+ * Ledger-only, same manners as updateSpec: no container work, no state
+ * change, no touch. The physical shell converges at the next cold wake
+ * (lifecycle.ts), where a shell born for another declaration is swapped.
+ */
+export function updateMounts(
+  db: Db,
+  id: string,
+  mounts: string | null,
+): SandboxRow {
+  db.update(sandboxes).set({ mounts }).where(eq(sandboxes.id, id)).run();
   const row = findById(db, id);
   if (!row) {
     throw new Error(`sandbox ${id} not found`);
