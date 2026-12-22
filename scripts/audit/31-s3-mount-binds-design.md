@@ -241,34 +241,61 @@ $X mkdir -p /mnt/session/sessions/s1
 
 ### 3.3 P1 rename
 
-P1.1 的写者 / 读者（文件格式 = 64 KiB 随机负载 + `\n` + 负载的 sha256 hex）：
+P1.1 的写者 / 读者驱动（文件格式 = 8 位版本号 + `\n` + 64 KiB 随机负载 + `\n` + 负载的 sha256 hex；版本号供混版与进度判定）。写者-读者同步三步：①读者就绪后建旗标（宿主 `$D/p1.ready`，不经被测挂载）→ 驱动见旗标才起写者；②写者前台跑完；③驱动置 stop 旗标（`$D/p1.stop`），读者做末次读后退出（900 s 硬上限兜底，防挂死）：
 
 ```sh
-# 写者（沙箱内，2000 个版本）
-$X python3 -c '
-import os, hashlib
+# 驱动（VM root shell 一次执行；读者=宿主后台，写者=沙箱内经 $XI stdin 注入，见 §3.1 H0）
+R=$D/p1.reader.log; rm -f $D/p1.ready $D/p1.stop "$R"
+python3 - "$D/mnt/s/.dormice/sessions/s1/f" "$D/p1.ready" "$D/p1.stop" 900 > "$R" 2>&1 <<'EOF' &
+import hashlib, os, sys, time
+F, READY, STOP = sys.argv[1], sys.argv[2], sys.argv[3]
+DEADLINE = time.monotonic() + float(sys.argv[4])
+c = {"ok": 0, "torn": 0, "oserror": 0, "regress": 0,
+     "absent_before_first": 0, "absent_after_first": 0}
+first = last = None
+open(READY, "w").close()
+while not os.path.exists(STOP) and time.monotonic() < DEADLINE:
+    try: b = open(F, "rb").read()
+    except FileNotFoundError:
+        c["absent_after_first" if first is not None else "absent_before_first"] += 1; continue
+    except OSError:
+        c["oserror"] += 1; continue
+    ver, _, rest = b.partition(b"\n"); p, _, h = rest.rpartition(b"\n")
+    if ver.isdigit() and h == hashlib.sha256(p).hexdigest().encode():
+        v = int(ver); c["ok"] += 1; last = v
+        if first is None: first = v
+        elif v < first: c["regress"] += 1
+    else:
+        c["torn"] += 1
+try:
+    b = open(F, "rb").read()
+    ver, _, rest = b.partition(b"\n"); p, _, h = rest.rpartition(b"\n")
+    print("final", int(ver) if ver.isdigit() else -1,
+          ver.isdigit() and h == hashlib.sha256(p).hexdigest().encode())
+except OSError as e:
+    print("final_absent", e.errno)
+print("counts", dict(c), "first", first, "last", last)
+EOF
+for i in $(seq 100); do [ -f $D/p1.ready ] && break; sleep 0.1; done      # ①等读者就绪（10 s 上限）
+[ -f $D/p1.ready ] || { echo READER_NOT_READY; exit 1; }
+$XI python3 - <<'EOF'                                                     # ②写者（沙箱内，2000 个版本，前台）
+import hashlib, os
 d = "/mnt/session/sessions/s1"
 for i in range(2000):
     p = os.urandom(65536); tmp = d + "/.f.tmp"
     with open(tmp, "wb") as f:
-        f.write(p + b"\n" + hashlib.sha256(p).hexdigest().encode()); f.flush(); os.fsync(f.fileno())
+        f.write(b"%08d\n" % i + p + b"\n" + hashlib.sha256(p).hexdigest().encode())
+        f.flush(); os.fsync(f.fileno())
     os.replace(tmp, d + "/f")
-'
-# 读者（宿主，与写者并行，直到写者结束）
-python3 -c '
-import hashlib, collections
-c = collections.Counter(); F = "'$D'/mnt/s/.dormice/sessions/s1/f"
-for _ in range(20000):
-    try: b = open(F, "rb").read()
-    except FileNotFoundError: c["absent"] += 1; continue
-    p, _, h = b.rpartition(b"\n"); c[hashlib.sha256(p).hexdigest() == h.decode()] += 1
-print(dict(c))
-'
+EOF
+echo "writer_rc=$?"                                                       # 写者异常退出 → 该轮计无效
+touch $D/p1.stop; wait                                                    # ③收尾：stop 旗标 + 等读者退出
+cat "$R"
 ```
 
 | 步骤 | 命令 | 预期 | 判定 |
 | --- | --- | --- | --- |
-| P1.1 同挂载原子替换 + 宿主并发读 | 上方写者 + 读者并行 | 读者输出只有 `True`（首个版本发布前允许 `absent`） | 出现 `False`（半截 / 混版）→ FAIL；C4 升级为强制 |
+| P1.1 同挂载原子替换 + 宿主并发读 | 上方驱动块（读者先就绪、写者前台、stop 收尾） | `ok`>0、`torn`/`regress`/`absent_after_first` 全 0、末次读 `final 1999 True`（`absent_before_first` 允许） | FAIL：`torn>0`（半截/混版）、`regress>0`、`absent_after_first>0`（首版发布后目录项瞬失 = 替换非原子）、末次读非 True、`writer_rc`≠0（写者失败该轮计无效，重跑）；整轮 `ok=0`（只有 absent）→ 如实判「替换未观测到」，不得静默计 PASS，修复同步/写者后重跑；出现混版即 C4 升级为强制 |
 | P1.2 目录 rename 可见性 | `$X mv /mnt/session/sessions/s1/d /mnt/session/sessions/s1/d2`；宿主 `ls $D/mnt/s/.dormice/sessions/s1` | 立即看到 `d2`、无 `d` | 延迟 >1s 记录 |
 | P1.3 替换时宿主持有旧 fd | 宿主 `python3 -c "f=open('…/s1/f','rb');import time;time.sleep(3);print(len(f.read()))" &`；沙箱随即 `os.replace` 新版本 | 宿主旧 fd 读到旧版本完整长度 | 读到截断 → FAIL |
 | P1.4 rename 覆盖目录内已开文件（沙箱内） | 沙箱进程 A 持 fd，进程 B `os.replace` 覆盖 | A 继续读旧 inode | 与 Linux 不一致 → 记录 |
