@@ -18,7 +18,7 @@
   "domains_loading": "讀取網域設定",
   "domains_load_failed": "讀取失敗",
   "domains_unmanaged_title": "本 daemon 未接管反向代理",
-  "domains_unmanaged_description": "DORMICE_INGRESS_FILE 未設定,網頁綁定不可用。重跑 install.sh 會自動裝配 Caddy 並開啟這裡;或繼續自行維護你的代理設定。",
+  "domains_unmanaged_description": "若要在這裡綁定網域，請在閘道上設定 DORMICE_INGRESS_FILE，指定專用的 Caddy 設定檔。也可以繼續自行管理代理。",
   "domains_empty_title": "還沒有綁定網域",
   "domains_empty_description": "綁定後 HTTPS 憑證自動申請與續期;無論綁定成敗,IP 存取始終保留,不會被鎖在門外。",
   "domains_probe_footnote": "以上探測跑在伺服器本機,證明不了公網可達:若瀏覽器打不開 HTTPS 位址,通常是雲端安全群組還沒放行 443 連接埠;中國大陸機房還需網域有 ICP 備案,否則雲端供應商會在入口攔截(與本機設定無關)。",

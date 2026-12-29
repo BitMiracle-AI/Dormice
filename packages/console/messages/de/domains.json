@@ -18,7 +18,7 @@
   "domains_loading": "Domain-Konfiguration wird geladen",
   "domains_load_failed": "Laden fehlgeschlagen",
   "domains_unmanaged_title": "Dieser Daemon verwaltet den Reverse-Proxy nicht",
-  "domains_unmanaged_description": "DORMICE_INGRESS_FILE ist nicht konfiguriert, Binden über die Weboberfläche ist daher nicht verfügbar. install.sh erneut auszuführen richtet Caddy ein und aktiviert diese Seite; oder pflegen Sie Ihre Proxy-Konfiguration weiter selbst.",
+  "domains_unmanaged_description": "Um hier Domains zu binden, setzen Sie DORMICE_INGRESS_FILE auf dem Gateway auf eine eigene Caddy-Konfigurationsdatei. Sie können Ihren Proxy auch weiterhin selbst verwalten.",
   "domains_empty_title": "Noch keine Domain gebunden",
   "domains_empty_description": "Nach dem Binden werden HTTPS-Zertifikate automatisch beantragt und erneuert; ob das Binden gelingt oder nicht, der Zugriff per IP bleibt immer erhalten — Sie sperren sich nie aus.",
   "domains_probe_footnote": "Diese Sonden laufen auf dem Server selbst und beweisen keine öffentliche Erreichbarkeit: Öffnet der Browser die HTTPS-Adresse nicht, hat meist die Cloud-Sicherheitsgruppe Port 443 noch nicht freigegeben; Rechenzentren in Festlandchina verlangen zudem eine ICP-Registrierung der Domain, sonst blockiert der Cloud-Anbieter am Netzrand (unabhängig von der Konfiguration dieser Maschine).",
