@@ -6,9 +6,18 @@ people who type it all day.
 
 ## Install
 
+Until the first npm release, use the `dor` binary installed by
+[`install.sh`](../../deploy/install.sh) or build from a checkout.
+From the repository root with Node.js 22 or later and pnpm:
+
 ```sh
-npm install -g @dormice/cli
+pnpm install --frozen-lockfile
+pnpm --filter @dormice/cli... build
+node packages/cli/dist/main.js sandbox --help
 ```
+
+For a local build, substitute `node packages/cli/dist/main.js` for `dor`
+in the examples below.
 
 ## Connect
 
@@ -20,15 +29,16 @@ export DORMICE_ENDPOINT=http://127.0.0.1:3677
 export DORMICE_API_TOKEN=...
 ```
 
-`dor sandbox ls` (and `dor sandbox meta <key>` without labels) read the
-sandbox list, which the gateway does not route yet: point
-`DORMICE_ENDPOINT` at the daemon, `http://127.0.0.1:3676`, for those.
+The gateway combines each node's list. `dor sandbox ls` reports missing
+nodes on stderr and exits 1 if the result is incomplete.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | `dor doctor [--quick]` | Read-only host check: can this machine run the daemon? (Linux, Docker, gVisor, swap, …) |
+| `dor sandbox acquire <key>` | Create or reopen a sandbox and report its ID and readiness |
+| `dor sandbox meta <key> [key=value ...]` | Show or replace all labels. Use `--clear` to remove them all. |
 | `dor sandbox ls` | List every sandbox and its lifecycle state |
 | `dor sandbox exec <key> <cmd> [-t seconds]` | Run a command inside a sandbox (wakes it first); its exit code passes through |
 | `dor sandbox push <key> <local> [remote]` | Copy a local file into the sandbox |
@@ -36,6 +46,7 @@ sandbox list, which the gateway does not route yet: point
 | `dor sandbox rebuild <key>` | Swap the container, keep `/home/user` — next use starts on the daemon's current base image |
 | `dor sandbox destroy <key>` | Destroy the sandbox (idempotent) |
 
+[Load the service environment](../../website/content/docs/doctor.mdx) before running `dor doctor`.
 `doctor` inspects the local host, never writes, and prints the fix for
 anything it flags — the checks are the distilled lessons of running the
 daemon on real machines.

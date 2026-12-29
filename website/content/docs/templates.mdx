@@ -79,9 +79,6 @@ had alive, which is within the platform's crash-only contract (sandboxed
 code must survive its container being replaced anyway). See
 [Rebuild a sandbox](/docs/persistence#rebuild-a-sandbox).
 
-Removing a template's registration follows the same rule: its sandboxes
-converge onto the daemon's base image at their next cold wake.
-
 You can ask which sandboxes still run an old image with the
 `listSandboxImages` verb (SDK method of the same name), or look for the
 "upgradable" marker in the [console](/docs/console)'s sandbox list.
@@ -91,6 +88,16 @@ place is invisible to it — upgrade by registering a new tag
 (`my-agent-env:v2`), not by overwriting `v1`.
 
 ## Remove a template
+
+Move each dependent sandbox to another registered template, or detach
+it with `null` to use the fleet's base image. Both options keep its ID
+and disk. The new image takes effect on the next cold wake.
+
+```ts
+await client.updateTemplate('user-42', null);
+```
+
+After moving or detaching all dependents, remove the registration.
 
 ```sh
 dor template rm my-agent-env

@@ -13,7 +13,7 @@ export DORMICE_ENDPOINT=http://127.0.0.1:3677
 export DORMICE_API_TOKEN=<token>   # on the host: grep ^DORMICE_API_TOKEN /etc/dormice/env
 ```
 
-Everything on this page goes to the gateway. `dor sandbox ls` lists
+Sandbox, template and API key commands go to the gateway. `dor doctor` runs locally. `dor sandbox ls` lists
 every node's sandboxes; when a node did not answer, a `warning:` line
 on stderr names it and says its sandboxes are not listed, and the
 command exits 1 — the table on stdout stays a table, so a pipe never
@@ -22,6 +22,17 @@ for the whole fleet.
 
 Errors print as one line on stderr (no stack traces at a shell prompt)
 and exit 1.
+
+## dor sandbox acquire
+
+```sh
+dor sandbox acquire my-agent
+```
+
+Creates a sandbox for a new name. Reusing the name wakes the same sandbox
+and prints its ID. A `ready` result means commands can start. A `restoring`
+result includes the archive phase and progress. Run the command again
+to check when the sandbox is ready.
 
 ## dor sandbox ls
 
@@ -46,7 +57,7 @@ stderr pass through to yours, and **its exit code becomes `dor`'s exit
 code** — so `dor sandbox exec` in a script behaves like the command
 itself.
 
-`-t, --timeout <seconds>` kills the command after that long
+`-t, --timeout <seconds>` accepts whole seconds from 1 to 86400 and kills the command after that long
 ([enforced inside the container](/docs/commands)). An unknown name is a
 404, never a sandbox created by accident.
 
@@ -61,6 +72,18 @@ One file in, one file out. Relative remote paths land under
 `/home/user`; `push` without a remote path uses the local file's name.
 `pull` without a local path writes the raw bytes to stdout — pipe it
 wherever. Both obey the [16 MiB single-file limit](/docs/files).
+
+## dor sandbox meta
+
+```sh
+dor sandbox meta my-agent
+dor sandbox meta my-agent app=crawler env=prod
+dor sandbox meta my-agent --clear
+```
+
+With just the name, the command shows the labels. Supplying labels replaces
+the full set. Use `--clear` on its own to remove all labels. Reading or
+updating labels leaves the sandbox's idle clock unchanged.
 
 ## dor sandbox rebuild
 
@@ -121,6 +144,8 @@ name that has no active key says so honestly — check the spelling before
 assuming the leak is plugged.
 
 ## dor doctor
+
+[Load the service environment](/docs/doctor) first to include the checks for your installation.
 
 ```sh
 dor doctor           # every check, including probes that start a real container

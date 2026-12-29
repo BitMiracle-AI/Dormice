@@ -113,7 +113,7 @@ export const templateRoutes: FastifyPluginAsyncZod<
       );
       if (users.length > 0) {
         return reply.code(409).send({
-          message: `template '${name}' is used by sandboxes: ${users.join('; ')} — destroy them or move them to another template first`,
+          message: `template '${name}' is used by sandboxes: ${users.join('; ')} — use updateTemplate to move them to another template or detach them with template: null first`,
         });
       }
       const removed = removeTemplate(db, name);

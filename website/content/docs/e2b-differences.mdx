@@ -28,7 +28,7 @@ daemon:
 | `files.list` / `exists` / `makeDir` / `rename` / `remove` | typed errors match the SDK's expectations |
 | `files.watchDir` | streamed events, and the polling watcher API the Python sync SDK uses; failed cleanup stays daemon-owned until it converges |
 | `getHost(port)` | port proxy with wake-on-traffic (configure a sandbox domain in the console) |
-| `getMetrics()` | one live sample; observing never wakes a frozen sandbox |
+| `getMetrics()` | retained samples in the requested time window, without waking the sandbox |
 | Templates by name | `Sandbox.create('name')` resolves a registered template; an unregistered name is an honest 404 |
 
 ## Where Dormice deliberately differs
