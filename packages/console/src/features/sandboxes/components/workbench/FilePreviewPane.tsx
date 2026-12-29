@@ -120,6 +120,8 @@ export function FilePreviewPane({
     // 文件内容随沙箱里的进程随时在变,每次选中都重读,不吃缓存。
     gcTime: 0,
     staleTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     retry: false,
   });
 

@@ -8,7 +8,7 @@ import {
   MoreVerticalIcon,
 } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react';
-import { useState } from 'react';
+import { useEffect, useReducer, useState } from 'react';
 import { toast } from 'sonner';
 import { DataTable } from '@/components/DataTable';
 import { paginate, TablePager } from '@/components/TablePager';
@@ -636,6 +636,18 @@ export function ApiKeysPage() {
   const update = useUpdateApiKey();
   const { rows, safePage, pageCount } = paginate(keys, page, PAGE_SIZE);
   const now = Date.now();
+  const [, advanceClock] = useReducer((tick: number) => tick + 1, 0);
+  // 倒计时每秒更新一次，最后一秒直接等到期时刻，无需重拉密钥列表。
+  const nextExpiry = rows.reduce((next, key) => {
+    if (key.expiresAt === null || key.revokedAt !== null) return next;
+    const expires = Date.parse(key.expiresAt);
+    return expires > now ? Math.min(next, expires) : next;
+  }, Number.POSITIVE_INFINITY);
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return;
+    const timer = setTimeout(advanceClock, Math.min(1000, nextExpiry - now));
+    return () => clearTimeout(timer);
+  }, [nextExpiry, now]);
 
   // 选择向现实收敛:被别处吊销的行自动掉出选择集;可选 = 当前页未吊销行。
   const selectable = rows.filter((k) => k.revokedAt === null);

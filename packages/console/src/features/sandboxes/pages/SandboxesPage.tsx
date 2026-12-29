@@ -10,7 +10,7 @@ import {
 } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Link } from '@tanstack/react-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { DataTable } from '@/components/DataTable';
 import { FilterMenu } from '@/components/FilterMenu';
@@ -369,21 +369,31 @@ export function SandboxesPage() {
 
   const { rows, safePage, pageCount } = paginate(filtered, page, PAGE_SIZE);
 
-  // 选中集随现实收敛:被别处销毁的沙箱不该留在选中里撑数字。
-  const selectedVisible = filtered.filter((s) => selected.has(s.name));
+  // 仅按 ID 勾选。同名重建的沙箱要重新选择才能参与批量操作。
+  useEffect(() => {
+    if (!query.data) return;
+    const { sandboxes } = query.data;
+    setSelected((previous) => {
+      if (previous.size === 0) return previous;
+      const live = new Set(sandboxes.map((sandbox) => sandbox.id));
+      const next = new Set([...previous].filter((id) => live.has(id)));
+      return next.size === previous.size ? previous : next;
+    });
+  }, [query.data]);
+  const selectedVisible = filtered.filter((s) => selected.has(s.id));
   const allVisibleSelected =
     filtered.length > 0 && selectedVisible.length === filtered.length;
 
   const toggleAll = () => {
     setSelected(
-      allVisibleSelected ? new Set() : new Set(filtered.map((s) => s.name)),
+      allVisibleSelected ? new Set() : new Set(filtered.map((s) => s.id)),
     );
   };
-  const toggleOne = (name: string) => {
+  const toggleOne = (id: string) => {
     setSelected((prev) => {
       const next = new Set(prev);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
   };
@@ -563,15 +573,15 @@ export function SandboxesPage() {
             {rows.map((sandbox: Sandbox) => (
               <TableRow
                 key={sandbox.id}
-                data-state={selected.has(sandbox.name) ? 'selected' : undefined}
+                data-state={selected.has(sandbox.id) ? 'selected' : undefined}
               >
                 <TableCell>
                   <Checkbox
                     aria-label={m.sandboxes_select_one_aria({
                       name: sandbox.name,
                     })}
-                    checked={selected.has(sandbox.name)}
-                    onCheckedChange={() => toggleOne(sandbox.name)}
+                    checked={selected.has(sandbox.id)}
+                    onCheckedChange={() => toggleOne(sandbox.id)}
                   />
                 </TableCell>
                 <TableCell>

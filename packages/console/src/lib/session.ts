@@ -19,3 +19,19 @@ export function setSessionMarker(): void {
 export function clearSessionMarker(): void {
   localStorage.removeItem(MARKER_KEY);
 }
+
+// The tab that sees a 401 redirects itself. Other tabs get a storage event,
+// even when they are in the background with all query polling suspended.
+export function onSessionCleared(redirect: () => void) {
+  const onStorage = (event: StorageEvent) => {
+    if (
+      event.storageArea === localStorage &&
+      (event.key === MARKER_KEY || event.key === null) &&
+      !hasSessionMarker()
+    ) {
+      redirect();
+    }
+  };
+  window.addEventListener('storage', onStorage);
+  return () => window.removeEventListener('storage', onStorage);
+}

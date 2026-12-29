@@ -36,6 +36,7 @@ import { useConfig } from '@/features/settings/hooks/useConfig';
 import { useUpdateSettings } from '@/features/settings/hooks/useUpdateSettings';
 import { updateSettings } from '@/lib/api';
 import { m } from '@/paraglide/messages';
+import { dnsRecordType } from '../lib/publicIp';
 import { DnsRecordGuide } from './DnsRecordGuide';
 
 /**
@@ -48,7 +49,7 @@ import { DnsRecordGuide } from './DnsRecordGuide';
  * 泛解析生效 → 设为规范」,一次原子交换后旧域名留在别名里,存量网址
  * 一个不断;规范行的「编辑」是纯替换,修 typo 用。指引块与控制台域名
  * 绑定共用一份(DnsRecordGuide 的体验对齐):每个域名都要一条泛解析
- * A 记录。诚实边界:预览默认走 HTTP;泛域名 HTTPS 证书要在反向代理层
+ * 地址记录。诚实边界:预览默认走 HTTP;泛域名 HTTPS 证书要在反向代理层
  * 自配,不在本页管理范围。
  */
 
@@ -118,7 +119,10 @@ function DomainDialog({
                   label: m.domains_sandbox_record_host(),
                   value: `*.${domain || m.domains_sandbox_field_placeholder()}`,
                 },
-                { label: m.domains_record_type(), value: 'A' },
+                {
+                  label: m.domains_record_type(),
+                  value: dnsRecordType(publicIp),
+                },
                 publicIp
                   ? {
                       label: m.domains_record_value(),
