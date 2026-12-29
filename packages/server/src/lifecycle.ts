@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ROOTFS_LIMIT_GB, type ShellExitCause } from '@dormice/shared';
 import { type ArchiveStore, objectKey } from './archive/store';
 import type { Db } from './db/db';
@@ -13,7 +14,7 @@ import type { SandboxRow } from './db/schema';
 import { readRuntimeSettings } from './db/settings';
 import { resolveImage } from './db/templates';
 import type { WatcherTable } from './e2b/watcher-table';
-import type { Executor, ShellExit } from './executor/executor';
+import type { CreateOptions, Executor, ShellExit } from './executor/executor';
 import { resolveSpec, shellSpecOf } from './spec';
 
 /**
@@ -35,6 +36,33 @@ import { resolveSpec, shellSpecOf } from './spec';
  * bounded SQLite history nobody queried, replaced by the daemon's own
  * structured log in journald.
  */
+const creating = new WeakMap<Executor, Set<string>>();
+
+/**
+ * A new disk can be visible for many reconciliation passes before its row.
+ * Keep its ID reserved through the ledger insert for both native and E2B calls.
+ */
+export async function provisionSandbox(
+  executor: Executor,
+  options: CreateOptions,
+  record: (id: string) => SandboxRow,
+): Promise<SandboxRow> {
+  const ids = creating.get(executor) ?? new Set<string>();
+  creating.set(executor, ids);
+  const id = randomUUID();
+  ids.add(id);
+  try {
+    await executor.create(id, options);
+    return record(id);
+  } finally {
+    ids.delete(id);
+  }
+}
+
+export function isCreating(executor: Executor, id: string): boolean {
+  return creating.get(executor)?.has(id) ?? false;
+}
+
 export async function freezeSandbox(
   db: Db,
   executor: Executor,

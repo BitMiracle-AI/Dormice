@@ -667,6 +667,39 @@ describe('POST /execCommand', () => {
     const res = await execPromise;
     expect(res.statusCode).toBe(200);
     expect(res.json().exitCode).toBe(0);
+
+    // A longer cadence is already in use when the operator lowers the
+    // threshold. The next sweep must still leave this command running.
+    await rpc(app, '/updatePolicy', {
+      name: 'alice',
+      policy: { freezeAfterSeconds: 300 },
+    });
+    let enter!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    const execute = executor.exec.bind(executor);
+    executor.exec = (...args) => {
+      enter();
+      return execute(...args);
+    };
+    const pending = rpc(app, '/execCommand', {
+      name: 'alice',
+      command: 'sleep 1',
+    });
+    await entered;
+    const changed = await rpc(app, '/updatePolicy', {
+      name: 'alice',
+      policy: { freezeAfterSeconds: 1 },
+    });
+    expect(changed.statusCode).toBe(200);
+    const later = new Date(Date.now() + 2_000);
+    expect((await scanOnce(db, executor, locks, later)).frozen).toBe(0);
+    expect((await pending).json().exitCode).toBe(0);
+    expect(
+      (await scanOnce(db, executor, locks, new Date(Date.now() + 2_000)))
+        .frozen,
+    ).toBe(1);
   });
 
   it('a release mid-exec settles both requests and leaves the daemon alive', async () => {
@@ -2068,14 +2101,25 @@ describe('POST /lookupSandbox', () => {
       override async create(
         ...args: Parameters<FakeExecutor['create']>
       ): Promise<void> {
+        await super.create(...args);
         inCreate();
         await gate;
-        return super.create(...args);
       }
     }
-    const { app } = testApp(new ParkedCreate());
+    const { app, db, executor, locks } = testApp(new ParkedCreate());
     const creating = acquire(app, { name: 'alice' });
     await reached;
+    const [pendingId] = await executor.listDisks();
+    if (!pendingId) throw new Error('missing in-flight disk');
+    for (const suspects of [[], [pendingId]]) {
+      const pass = await reconcile(db, executor, locks, {
+        priorSuspects: new Set(suspects),
+      });
+      expect(pass.destroyedOrphans).toBe(0);
+      expect(pass.removedDisks).toBe(0);
+      expect(pass.suspects).toEqual([]);
+    }
+    expect(executor.stateOf(pendingId)).toBe('running');
     // No row, slot busy: the question must wait, not answer "no".
     const asked = rpc(app, '/lookupSandbox', { name: 'alice' });
     const early = await Promise.race([
