@@ -13,7 +13,11 @@ import {
 } from '../db/ledger';
 import { bucketSamples, querySandboxSamples } from '../db/metrics';
 import type { SandboxRow } from '../db/schema';
-import { archiveEnabled, readRuntimeSettings } from '../db/settings';
+import {
+  archiveEnabled,
+  type NodeSettings,
+  readRuntimeSettings,
+} from '../db/settings';
 import { findTemplate, resolveImage } from '../db/templates';
 import { resolveBucketSeconds, resolveWindow } from '../history';
 import {
@@ -63,6 +67,10 @@ const createBodySchema = z
     metadata: z.record(z.string(), z.string()).optional(),
     envVars: z.record(z.string(), z.string()).optional(),
     autoPause: z.boolean().optional(),
+    // The client exposes a mount map but sends an array of mount descriptors.
+    volumeMounts: z
+      .array(z.object({ path: z.string(), name: z.string() }))
+      .optional(),
   })
   .loose();
 
@@ -194,12 +202,15 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
   }
 
   /** What getInfo and list answer with. */
-  function infoView(row: SandboxRow, state: 'running' | 'paused') {
+  function infoView(
+    row: SandboxRow,
+    state: 'running' | 'paused',
+    { sandboxDefaults, sandboxDomain }: NodeSettings,
+  ) {
     // The ledger's live knobs, not the env seeds — CPU/memory apply at
     // each container launch, so the current values are what a sandbox
     // actually runs (or will run) with; the domain rides the same read.
     // Resolved per sandbox: a pinned spec wins, NULL follows the defaults.
-    const { sandboxDefaults, sandboxDomain } = readRuntimeSettings(db);
     const spec = resolveSpec(row, sandboxDefaults);
     return {
       sandboxID: row.id,
@@ -262,6 +273,13 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
     { schema: { body: createBodySchema } },
     async (request, reply) => {
       const body = request.body;
+      // Refuse before a new disk or an idempotent wake can be mistaken for a mount.
+      if (body.volumeMounts?.length) {
+        throw apiError(
+          501,
+          'volumeMounts requires persistent volumes, which this executor does not support',
+        );
+      }
       const timeoutSeconds = body.timeout ?? DEFAULT_TIMEOUT_SECONDS;
       const requestedKey = body.metadata?.name;
       if (
@@ -390,7 +408,7 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
   app.get('/sandboxes/:id', async (request) => {
     const { id } = request.params as { id: string };
     const { row, state } = findLive(id);
-    return infoView(row, state);
+    return infoView(row, state, readRuntimeSettings(db));
   });
 
   // The SDK sends start/end (unix seconds) to slice a metrics history, and
@@ -443,9 +461,11 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
 
       const now = new Date();
       const { startIso, endIso, startMs, endMs } = resolveWindow(
-        start === undefined ? undefined : new Date(start * 1000).toISOString(),
+        start === undefined
+          ? row.createdAt
+          : new Date(start * 1000).toISOString(),
         end === undefined ? undefined : new Date(end * 1000).toISOString(),
-        3600_000,
+        0, // E2B always has a start, even when the caller omits it.
         now,
       );
       const rows = querySandboxSamples(db, row.id, startIso, endIso);
@@ -583,6 +603,19 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
         (state ? state.split(',') : ['running', 'paused']).map((s) => s.trim()),
       );
       const filters = [...new URLSearchParams(metadata ?? '')];
+      // The JavaScript SDK applies encodeURIComponent to each name and value
+      // before building its inner query. Direct callers may mean a literal
+      // "%2F", so only unwrap that extra layer for the SDK.
+      if (request.headers['user-agent']?.startsWith('e2b-js-sdk/')) {
+        try {
+          for (const pair of filters) {
+            pair[0] = decodeURIComponent(pair[0]);
+            pair[1] = decodeURIComponent(pair[1]);
+          }
+        } catch {
+          throw apiError(400, 'invalid percent encoding in SDK metadata');
+        }
+      }
 
       const now = new Date();
       const all = listSandboxes(db)
@@ -607,7 +640,8 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
         // absence is what means "no next page".
         reply.header('x-next-token', String(offset + limit));
       }
-      return page.map((item) => infoView(item.row, item.state));
+      const settings = readRuntimeSettings(db);
+      return page.map((item) => infoView(item.row, item.state, settings));
     },
   );
 };

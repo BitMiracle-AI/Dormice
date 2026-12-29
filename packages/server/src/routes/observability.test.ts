@@ -374,6 +374,11 @@ describe('listSandboxMetrics', () => {
     const res = await rpc(app, '/listSandboxMetrics', {});
     const { samples } = listSandboxMetricsResponseSchema.parse(res.json());
     expect(samples.map((s) => s.sandboxName)).toEqual(['alive']);
+
+    executor.metrics = async () => {
+      throw new Error('runtime unavailable');
+    };
+    expect((await rpc(app, '/listSandboxMetrics', {})).statusCode).toBe(500);
   });
 
   it('answers an empty list on an empty ledger', async () => {

@@ -9,6 +9,7 @@ import {
 } from '@dormice/shared';
 import {
   type ByteRange,
+  ContainerNotMeasurableError,
   type ContainerState,
   type CreateOptions,
   type DiskUsage,
@@ -692,7 +693,7 @@ export class FakeExecutor implements Executor {
   async metrics(sandboxId: string): Promise<SandboxMetrics> {
     const actual = this.containers.get(sandboxId);
     if (actual !== 'running' && actual !== 'paused') {
-      throw new Error(
+      throw new ContainerNotMeasurableError(
         `container ${sandboxId} is ${actual ?? 'absent'}, expected running or paused`,
       );
     }

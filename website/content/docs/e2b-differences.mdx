@@ -24,7 +24,7 @@ daemon:
 | `pty.*` | `create` / `sendInput` / `resize` / `kill` — a real interactive bash |
 | `files` read / write | text or bytes, streamed, no artificial size cap — the disk quota is the cap |
 | `uploadUrl()` / `downloadUrl()` | signed URLs: expiry enforced, a tampered signature is a 401; CORS-open, so a browser can POST/GET them directly — with a sandbox domain configured, E2B's `49983-<sandboxId>.<domain>/files` form works too |
-| Range requests on downloads | single-range `Range: bytes=…` gets a `206` with `content-range`; downloads advertise `accept-ranges: bytes` — so `<video>` streams and seeks instead of downloading the whole file, and interrupted downloads resume |
+| Range requests on downloads | single-range `Range: bytes=…` gets a `206` with `content-range`; downloads advertise `accept-ranges: bytes` — so `<video>` streams and seeks instead of downloading the whole file, and interrupted downloads resume. A stale or unsupported `If-Range` validator restarts with the full file (200). |
 | `files.list` / `exists` / `makeDir` / `rename` / `remove` | typed errors match the SDK's expectations |
 | `files.watchDir` | streamed events, and the polling watcher API the Python sync SDK uses; failed cleanup stays daemon-owned until it converges |
 | `getHost(port)` | port proxy with wake-on-traffic (configure a sandbox domain in the console) |
@@ -71,8 +71,11 @@ daemon:
 
 ## Not implemented
 
-Answered with an honest `unimplemented` on the wire, never silently
-swallowed:
+The sandbox create API rejects nonempty `volumeMounts` with HTTP 501.
+The executor has no persistent-volume support. An empty mount map
+creates a sandbox normally.
+
+The following envd operations report `unimplemented`:
 
 - `Process/StreamInput` (the JS SDK never calls it — `sendStdin` covers
   the real path)

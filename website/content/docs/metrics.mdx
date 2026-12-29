@@ -61,7 +61,8 @@ buckets. `bucketSeconds` gives their width. The server retains per-field
 extremes so that short spikes are still visible.
 
 The E2B SDK's `getMetrics()` reads stored sandbox samples as an array.
-The HTTP endpoint accepts `start` and `end` in Unix seconds. If the window
+The HTTP endpoint accepts `start` and `end` in Unix seconds. The E2B
+window defaults to creation through now, within retention. If the window
 contains no samples but includes the current time, E2B takes one live
 reading for a running or frozen sandbox. A past window with no samples
 returns an empty array.

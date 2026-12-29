@@ -12,6 +12,7 @@ import { objectKey } from '../archive/store';
 import { loadConfig } from '../config';
 import { migrateDb, openDb } from '../db/db';
 import { findById, setDeadline } from '../db/ledger';
+import { sandboxes } from '../db/schema';
 import { getOrCreateSigningSecret } from '../db/secrets';
 import { FAKE_BASE_IMAGE, FakeExecutor } from '../executor/fake';
 import { CpuSampler } from '../host-metrics';
@@ -248,6 +249,13 @@ describe('E2B control plane', () => {
 
   it('creates a fresh sandbox per call — E2B semantics, no key given', async () => {
     const t = testApp();
+    const mounted = await control(t, 'POST', '/sandboxes', {
+      volumeMounts: [{ path: '/work', name: 'reports' }],
+    });
+    expect(mounted.statusCode).toBe(501);
+    expect((await t.executor.listContainers()).size).toBe(0);
+    expect(await t.executor.listDisks()).toHaveLength(0);
+    expect((await control(t, 'GET', '/v2/sandboxes')).json()).toHaveLength(0);
     const first = await createSandbox(t);
     const second = await createSandbox(t);
     expect(first.sandboxID).not.toBe(second.sandboxID);
@@ -472,11 +480,25 @@ describe('E2B control plane', () => {
   it('metrics slices the sampled history by start/end (unix seconds)', async () => {
     const t = testApp();
     const { sandboxID } = await createSandbox(t);
+    // Date this sandbox back two hours. The default E2B window includes
+    // samples older than the native one-hour window.
+    t.db
+      .update(sandboxes)
+      .set({ createdAt: new Date(Date.now() - 7200_000).toISOString() })
+      .run();
+    await sampleOnce(
+      t.db,
+      t.executor,
+      new Date(Date.now() - 5400_000),
+      tickOpts(),
+    );
     // Three sampler ticks 30s apart, in the recent past.
     const t0 = Date.now() - 120_000;
     for (let i = 0; i < 3; i += 1) {
       await sampleOnce(t.db, t.executor, new Date(t0 + i * 30_000), tickOpts());
     }
+    const lifetime = await control(t, 'GET', `/sandboxes/${sandboxID}/metrics`);
+    expect(lifetime.json()).toHaveLength(4);
     // A window around the middle tick: exactly that sample, ISO and unix
     // spellings agreeing.
     const start = Math.floor((t0 + 15_000) / 1000);
@@ -732,11 +754,15 @@ describe('E2B envd surface', () => {
       payload: content,
     });
     expect(up.statusCode).toBe(200);
-    const get = (range?: string) =>
+    const get = (range?: string, ifRange?: string) =>
       t.app.inject({
         method: 'GET',
         url: '/e2b/envd/files?path=range.txt&username=user',
-        headers: { ...envdHeaders(t, sandboxID), ...(range ? { range } : {}) },
+        headers: {
+          ...envdHeaders(t, sandboxID),
+          ...(range ? { range } : {}),
+          ...(ifRange ? { 'if-range': ifRange } : {}),
+        },
       });
 
     // The plain 200 now advertises ranges — the player's cue to even try.
@@ -747,7 +773,11 @@ describe('E2B envd surface', () => {
       'content-range',
     );
 
-    const slice = await get('bytes=2-5');
+    const stale = await get('bytes=3-', 'Thu, 01 Jan 1970 00:00:00 GMT');
+    expect(stale.statusCode).toBe(200);
+    expect(stale.body).toBe(content);
+    expect((await get('bytes=30-', '"old-etag"')).statusCode).toBe(200);
+    const slice = await get('bytes=2-5', String(full.headers['last-modified']));
     expect(slice.statusCode).toBe(206);
     expect(slice.body).toBe('2345');
     expect(slice.headers['content-range']).toBe('bytes 2-5/20');

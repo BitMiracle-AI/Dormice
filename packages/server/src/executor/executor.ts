@@ -244,6 +244,9 @@ export class FileTooLargeError extends Error {}
  */
 export class DiskFullError extends Error {}
 
+/** A stopped or removed container has no live sample. Other failures propagate. */
+export class ContainerNotMeasurableError extends Error {}
+
 /**
  * The per-sandbox resource knobs — runtime settings, so a live view: read
  * at each birth (a disk's at provisioning, a container's at launch) so a

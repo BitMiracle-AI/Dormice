@@ -216,7 +216,16 @@ export async function serveFileDownload(
       throw error;
     }
     const size = entry.sizeBytes;
-    const range = parseRangeHeader(request.headers.range, size);
+    const modified = new Date(entry.modifiedTime).toUTCString();
+    const ifRange = request.headers['if-range'];
+    // We publish Last-Modified only. A stale date or any entity tag must
+    // restart the download, even if the old offset is now past EOF.
+    const range = parseRangeHeader(
+      ifRange === undefined || ifRange === modified
+        ? request.headers.range
+        : undefined,
+      size,
+    );
     if (range.kind === 'unsatisfiable') {
       // Pre-hijack, so this rides the normal reply (the surface's CORS
       // hook already stamped it); content-range names the real size —
@@ -238,7 +247,7 @@ export async function serveFileDownload(
       'content-type': contentTypeOf(entry.name),
       'content-disposition': `${disposition}; filename*=utf-8''${rfc5987(entry.name)}`,
       'content-length': String(slice ? slice.length : size),
-      'last-modified': new Date(entry.modifiedTime).toUTCString(),
+      'last-modified': modified,
       // Real envd's promise, now kept: ranges are honored (video playback
       // and download resume are impossible without them), so advertising
       // them is the truth.

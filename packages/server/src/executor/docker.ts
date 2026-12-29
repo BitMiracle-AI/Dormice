@@ -68,6 +68,7 @@ import {
 } from './docker-streams';
 import {
   type ByteRange,
+  ContainerNotMeasurableError,
   type ContainerState,
   type CreateOptions,
   DiskFullError,
@@ -1060,7 +1061,7 @@ export class DockerExecutor implements Executor {
     const actual =
       found === null ? undefined : containerStateFromDocker(found.status);
     if (found === null || (actual !== 'running' && actual !== 'paused')) {
-      throw new Error(
+      throw new ContainerNotMeasurableError(
         `container ${sandboxId} is ${actual ?? 'absent'}, expected running or paused`,
       );
     }
@@ -1070,7 +1071,14 @@ export class DockerExecutor implements Executor {
       this.docker.getContainer(found.id).stats({ stream: false }),
       QUERY_DEADLINE_SECONDS,
       `stats of ${sandboxId}`,
-    );
+    ).catch((error: unknown) => {
+      if (isDockerApiError(error) && error.statusCode === 404) {
+        throw new ContainerNotMeasurableError(
+          `container ${sandboxId} vanished during stats`,
+        );
+      }
+      throw error;
+    });
     const cpuDelta =
       (stats.cpu_stats?.cpu_usage?.total_usage ?? 0) -
       (stats.precpu_stats?.cpu_usage?.total_usage ?? 0);
