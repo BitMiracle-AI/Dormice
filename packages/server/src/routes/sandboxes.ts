@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import {
   acquireRequestSchema,
   acquireResponseSchema,
@@ -78,7 +77,12 @@ import {
 import { resolveBucketSeconds, resolveWindow } from '../history';
 import { httpError } from '../http-error';
 import type { KeyedQueue } from '../keyed-queue';
-import { destroySandbox, rebuildSandbox, wakeSandbox } from '../lifecycle';
+import {
+  destroySandbox,
+  provisionSandbox,
+  rebuildSandbox,
+  wakeSandbox,
+} from '../lifecycle';
 import { ArchiveDisabledError, resolvePolicy } from '../policy';
 import { resolveSpec } from '../spec';
 
@@ -240,31 +244,23 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     // free space and the host's CPU and memory, which the gateway places
     // by and the operator watches through getHostMetrics.
 
-    // Reality first, ledger second: bring the container up, then record
-    // it. If create fails, no row was written — the next acquire retries
-    // from a clean slate.
-    //
-    // UUID, never an autoincrement (ids must survive sharding); its
-    // alphabet is safe everywhere an id will land — Docker names, file
-    // names, DNS labels.
-    const id = randomUUID();
-    // The override's pinned knobs travel; absent knobs stay absent so the
-    // executor's live default (resources()) is the single fallback — and
-    // the row stores NULL, keeping the sandbox on the fleet-wide knob.
-    await executor.create(id, { image: resolveImage(db, template), ...spec });
-    return {
-      status: 'ready',
-      created: true,
-      row: createSandbox(db, {
-        id,
-        name,
-        nodeId: config.DORMICE_NODE_ID,
-        policy,
-        template,
-        metadata,
-        spec,
-      }),
-    };
+    // The executor and the row use the same overrides. Absent knobs
+    // continue to follow the live fleet defaults.
+    const row = await provisionSandbox(
+      executor,
+      { image: resolveImage(db, template), ...spec },
+      (id) =>
+        createSandbox(db, {
+          id,
+          name,
+          nodeId: config.DORMICE_NODE_ID,
+          policy,
+          template,
+          metadata,
+          spec,
+        }),
+    );
+    return { status: 'ready', created: true, row };
   }
 
   // Shared by every verb that uses an existing sandbox (exec, file ops):

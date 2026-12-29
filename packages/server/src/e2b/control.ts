@@ -23,6 +23,7 @@ import { resolveBucketSeconds, resolveWindow } from '../history';
 import {
   destroySandbox,
   freezeSandbox,
+  provisionSandbox,
   stopSandbox,
   wakeSandbox,
 } from '../lifecycle';
@@ -343,37 +344,38 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
           );
         }
 
-        const id = randomUUID();
-        await executor.create(id, {
-          image: resolveImage(db, template),
-        });
-        return createSandbox(db, {
-          id,
-          name,
-          nodeId: config.DORMICE_NODE_ID,
-          policy: resolvePolicy(
-            undefined,
-            readRuntimeSettings(db).defaultPolicy,
-            archiveEnabled(db),
-          ),
-          template,
-          metadata:
-            body.metadata && Object.keys(body.metadata).length > 0
-              ? JSON.stringify(body.metadata)
-              : null,
-          e2b: {
-            envs:
-              body.envVars && Object.keys(body.envVars).length > 0
-                ? JSON.stringify(body.envVars)
-                : null,
-            deadlineAt: new Date(
-              Date.now() + timeoutSeconds * 1000,
-            ).toISOString(),
-            // Faithful default: E2B kills at the deadline unless the caller
-            // opted into pause (lifecycle.onTimeout='pause' on the wire).
-            onDeadline: body.autoPause ? 'pause' : 'kill',
-          },
-        });
+        return provisionSandbox(
+          executor,
+          { image: resolveImage(db, template) },
+          (id) =>
+            createSandbox(db, {
+              id,
+              name,
+              nodeId: config.DORMICE_NODE_ID,
+              policy: resolvePolicy(
+                undefined,
+                readRuntimeSettings(db).defaultPolicy,
+                archiveEnabled(db),
+              ),
+              template,
+              metadata:
+                body.metadata && Object.keys(body.metadata).length > 0
+                  ? JSON.stringify(body.metadata)
+                  : null,
+              e2b: {
+                envs:
+                  body.envVars && Object.keys(body.envVars).length > 0
+                    ? JSON.stringify(body.envVars)
+                    : null,
+                deadlineAt: new Date(
+                  Date.now() + timeoutSeconds * 1000,
+                ).toISOString(),
+                // Faithful default: E2B kills at the deadline unless the caller
+                // opted into pause (lifecycle.onTimeout='pause' on the wire).
+                onDeadline: body.autoPause ? 'pause' : 'kill',
+              },
+            }),
+        );
       });
       return reply.code(201).send(sessionView(row));
     },

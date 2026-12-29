@@ -3,6 +3,7 @@ import type { Db } from './db/db';
 import { findById, listSandboxes } from './db/ledger';
 import type { SandboxRow } from './db/schema';
 import type { WatcherTable } from './e2b/watcher-table';
+import { hasExecHeartbeat } from './exec-heartbeat';
 import type { Executor } from './executor/executor';
 import type { KeyedQueue } from './keyed-queue';
 import { destroySandbox, freezeSandbox, stopSandbox } from './lifecycle';
@@ -163,7 +164,7 @@ export async function scanOnce(
           return;
         }
         const freshDue = dueTransition(fresh, now);
-        if (freshDue === 'freeze') {
+        if (freshDue === 'freeze' && !hasExecHeartbeat(db, fresh.id)) {
           await freezeSandbox(db, executor, fresh.id);
           result.frozen += 1;
         } else if (freshDue === 'stop') {
