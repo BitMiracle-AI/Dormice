@@ -68,6 +68,7 @@ const createBodySchema = z
     metadata: z.record(z.string(), z.string()).optional(),
     envVars: z.record(z.string(), z.string()).optional(),
     autoPause: z.boolean().optional(),
+    autoPauseMemory: z.boolean().optional(),
     // The client exposes a mount map but sends an array of mount descriptors.
     volumeMounts: z
       .array(z.object({ path: z.string(), name: z.string() }))
@@ -269,6 +270,24 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
     }
   }
 
+  // A connect may beat the scanner to an expired filesystem-only pause.
+  // Drop in-memory work before extending the deadline in that case too.
+  async function resume(row: SandboxRow): Promise<SandboxRow> {
+    if (
+      row.onDeadline === 'pause' &&
+      !row.autoPauseMemory &&
+      row.deadlineAt !== null &&
+      Date.parse(row.deadlineAt) <= Date.now()
+    ) {
+      if (row.state === 'active')
+        row = await freezeSandbox(db, executor, row.id);
+      if (row.state === 'frozen') {
+        row = await stopSandbox(db, executor, row.id, watchers);
+      }
+    }
+    return wakeSandbox(db, executor, row, watchers);
+  }
+
   app.post(
     '/sandboxes',
     { schema: { body: createBodySchema } },
@@ -324,7 +343,7 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
           // E2B clothes. Stored metadata/envs stay (same principle as the
           // native policy's "override applies at creation only"); the
           // deadline is extended like a connect.
-          const awake = await wakeSandbox(db, executor, existing, watchers);
+          const awake = await resume(existing);
           extendDeadline(awake, timeoutSeconds);
           return touch(db, awake.id);
         }
@@ -373,6 +392,7 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
                 // Faithful default: E2B kills at the deadline unless the caller
                 // opted into pause (lifecycle.onTimeout='pause' on the wire).
                 onDeadline: body.autoPause ? 'pause' : 'kill',
+                autoPauseMemory: body.autoPauseMemory,
               },
             }),
         );
@@ -396,7 +416,7 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
         if (!fresh || e2bView(fresh, new Date()) === 'dead') {
           throw notFound(id);
         }
-        const awake = await wakeSandbox(db, executor, fresh, watchers);
+        const awake = await resume(fresh);
         extendDeadline(awake, request.body.timeout ?? DEFAULT_TIMEOUT_SECONDS);
         return touch(db, awake.id);
       });
@@ -578,9 +598,16 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
         // The SDK reads a 409 as "already paused" and answers false.
         throw apiError(409, 'sandbox is already paused');
       }
+      // The restore finishes under the same key. Wait outside it so the
+      // completion cannot undo a pause we have already acknowledged.
+      if (before.row.state === 'restoring') await joinRestore(before.row);
       await locks.run(before.row.name, async () => {
-        const fresh = findById(db, id);
-        if (!fresh) throw notFound(id);
+        const { row: fresh, state } = findLive(id);
+        if (state === 'paused')
+          throw apiError(409, 'sandbox is already paused');
+        if (fresh.state === 'restoring') {
+          throw apiError(503, 'sandbox restore is in progress');
+        }
         let current = fresh;
         if (current.state === 'active') {
           current = await freezeSandbox(db, executor, current.id);

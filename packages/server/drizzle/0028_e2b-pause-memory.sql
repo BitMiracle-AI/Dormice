@@ -1,0 +1,1 @@
+ALTER TABLE `sandboxes` ADD `auto_pause_memory` integer DEFAULT true NOT NULL;
