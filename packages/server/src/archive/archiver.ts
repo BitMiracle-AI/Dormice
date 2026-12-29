@@ -1,7 +1,13 @@
 import { mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Db } from '../db/db';
-import { findById, setArchivePending, setPausedByUser, touch, transition } from '../db/ledger';
+import {
+  findById,
+  setArchivePending,
+  setPausedByUser,
+  touch,
+  transition,
+} from '../db/ledger';
 import type { SandboxRow } from '../db/schema';
 import { resolveImage } from '../db/templates';
 import type { WatcherTable } from '../e2b/watcher-table';
@@ -59,7 +65,7 @@ function clampPercent(fraction: number): number {
  * Pulses onPulse while the file at filePath keeps growing — sampled, not
  * evented, because the writer (tar) offers no progress hooks and a growing
  * output file IS its progress. Only actual growth pulses: a wedged writer
- * goes silent, and the cooling loop's watchdog hears exactly that. A file not
+ * goes silent, and the archive loop's watchdog hears exactly that. A file not
  * born yet is no growth either. stop() ends the sampling for good: a stat
  * already in flight when it is called delivers nothing — clearing the
  * interval alone let that last sample pulse after stop() whenever the
@@ -182,8 +188,7 @@ export class Archiver {
    * includes the shell (the next restore then rebuilds from the
    * template's current image).
    *
-   * onPulse is the cooling loop's watchdog's ear: the scanner awaits this
-   * whole transfer inside a cooling pass, and one big disk over a slow uplink
+   * onPulse feeds the archive loop's watchdog. A disk on a slow uplink
    * can legitimately outlast the watchdog's stall limit. Pulses carry real
    * progress only — tar's output growing, upload parts landing — so a
    * genuinely stuck transfer still goes silent and gets bitten.
@@ -356,10 +361,11 @@ export class Archiver {
         try {
           await clearArchiveCopy(this.db, sandboxId, store);
         } catch (error) {
-          this.log(`archive cleanup pending for ${sandboxId}: ${error instanceof Error ? error.message : String(error)}`);
+          this.log(
+            `archive cleanup pending for ${sandboxId}: ${error instanceof Error ? error.message : String(error)}`,
+          );
         }
       });
-
     } catch (err) {
       this.log(
         `restore of ${sandboxId} failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -369,7 +375,7 @@ export class Archiver {
         if (fresh?.state !== 'restoring') return;
         // An error after the shell started leaves a live local disk.
         // Reconciliation can adopt it and track its old object.
-        if (await this.executor.containerState(sandboxId) !== null) return;
+        if ((await this.executor.containerState(sandboxId)) !== null) return;
         await this.executor.removeDisk(sandboxId);
         transition(this.db, sandboxId, 'archived');
       });

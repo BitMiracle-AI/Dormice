@@ -44,7 +44,10 @@ export interface ReconcileOptions {
    * exited shells are left to the runtime passes.
    */
   priorSuspects?: ReadonlySet<string>;
-  archiver?: { hasLiveRestore(sandboxId: string): boolean; currentStore?(): ArchiveStore | null };
+  archiver?: {
+    hasLiveRestore(sandboxId: string): boolean;
+    currentStore?(): ArchiveStore | null;
+  };
   watchers?: WatcherTable;
   /**
    * Called once per row/orphan/disk considered — the watchdog's evidence
@@ -243,12 +246,26 @@ export async function reconcile(
     if (row.archivePending) {
       // No remote deletion without the local copy. A failed cleanup keeps
       // its ledger owner until a later pass or an explicit destroy.
-      await attempt(row.id, () => locks.tryRun(row.name, async () => {
-        const fresh = findById(db, row.id);
-        if (!fresh?.archivePending || fresh.state === 'archived' || fresh.state === 'restoring') return;
-        if (!disks.has(row.id)) throw new Error(`archive cleanup deferred: no local disk for ${row.id}`);
-        await clearArchiveCopy(db, row.id, archiver?.currentStore?.() ?? null);
-      }));
+      await attempt(row.id, () =>
+        locks.tryRun(row.name, async () => {
+          const fresh = findById(db, row.id);
+          if (
+            !fresh?.archivePending ||
+            fresh.state === 'archived' ||
+            fresh.state === 'restoring'
+          )
+            return;
+          if (!disks.has(row.id))
+            throw new Error(
+              `archive cleanup deferred: no local disk for ${row.id}`,
+            );
+          await clearArchiveCopy(
+            db,
+            row.id,
+            archiver?.currentStore?.() ?? null,
+          );
+        }),
+      );
     }
     const healthy =
       observed === undefined

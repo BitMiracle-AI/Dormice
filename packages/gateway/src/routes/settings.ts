@@ -180,7 +180,7 @@ export const settingsRoutes: FastifyPluginAsyncZod<
           }
           if (held.count > 0) {
             return reply.code(400).send({
-              message: `${held.count} sandbox${held.count === 1 ? ' is' : 'es are'} archived, restoring or awaiting archive cleanup in the current store across the fleet — restore or destroy them and finish cleanup before ${
+              message: `${held.count} sandbox${held.count === 1 ? ' is' : 'es are'} archived or restoring, uploading or awaiting cleanup in the current store across the fleet — restore or destroy them and finish cleanup before ${
                 patch.s3 === null
                   ? 'clearing the archive store'
                   : 'moving it to another endpoint or bucket'
@@ -214,12 +214,18 @@ export const settingsRoutes: FastifyPluginAsyncZod<
           // The probe yields. Check the version and the latest node
           // readings again in the same synchronous turn as the write.
           if (readConfigVersion(db) !== version) {
-            return reply.code(400).send({ message: 'configuration changed during the archive probe — refresh the settings before saving' });
+            return reply.code(400).send({
+              message:
+                'configuration changed during the archive probe — refresh the settings before saving',
+            });
           }
           if (store !== null && moving) {
             const held = archivedAcrossFleet(fleet);
             if ('unknown' in held || held.count > 0) {
-              return reply.code(400).send({ message: 'archive ownership changed during the probe — the current store is still in use' });
+              return reply.code(400).send({
+                message:
+                  'archive ownership changed during the probe — the current store is still in use',
+              });
             }
           }
         }

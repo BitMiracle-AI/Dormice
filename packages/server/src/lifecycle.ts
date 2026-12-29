@@ -98,8 +98,15 @@ export async function stopSandbox(
 
 /** The caller holds the sandbox slot, so a newer archive cannot reuse
  * the same key until this delete has completed. */
-export async function clearArchiveCopy(db: Db, id: string, store: ArchiveStore | null): Promise<void> {
-  if (!store) throw new Error(`archive cleanup pending for ${id} but no store is configured`);
+export async function clearArchiveCopy(
+  db: Db,
+  id: string,
+  store: ArchiveStore | null,
+): Promise<void> {
+  if (!store)
+    throw new Error(
+      `archive cleanup pending for ${id} but no store is configured`,
+    );
   await store.delete(objectKey(id));
   setArchivePending(db, id, false);
 }

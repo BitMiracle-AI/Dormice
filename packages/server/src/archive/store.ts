@@ -7,7 +7,7 @@ export interface ArchiveStore {
   /**
    * Uploads the file at filePath under key, overwriting — retries are safe.
    * onPulse fires as bytes actually land (per delivered part) — no fraction,
-   * because nothing surfaces upload percent; the caller is the cooling
+   * because nothing surfaces upload percent; the caller is the archive
    * loop's watchdog, which only asks "is this still moving?". A dead connection
    * stops pulsing, which is exactly what it should hear.
    */

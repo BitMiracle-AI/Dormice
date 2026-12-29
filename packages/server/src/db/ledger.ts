@@ -345,9 +345,18 @@ export function transition(db: Db, id: string, to: SandboxState): SandboxRow {
 
 /** Keep the original store pinned until the upload or cleanup is settled. */
 export function setArchivePending(db: Db, id: string, pending: boolean): void {
-  db.update(sandboxes).set({ archivePending: pending }).where(eq(sandboxes.id, id)).run();
+  db.update(sandboxes)
+    .set({ archivePending: pending })
+    .where(eq(sandboxes.id, id))
+    .run();
 }
 
 export function countPendingArchives(db: Db): number {
-  return db.select({ n: count() }).from(sandboxes).where(eq(sandboxes.archivePending, true)).get()?.n ?? 0;
+  return (
+    db
+      .select({ n: count() })
+      .from(sandboxes)
+      .where(eq(sandboxes.archivePending, true))
+      .get()?.n ?? 0
+  );
 }
