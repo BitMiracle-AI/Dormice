@@ -38,6 +38,9 @@ daemon:
   `Sandbox.create('name')` resolves it. The hosted product's build
   pipeline (`e2b template build`) is not implemented — see
   [Templates](/docs/templates).
+- **Filesystem-only pause.** With `onTimeout: { action: 'pause', keepMemory: false }`,
+  expiry stops the sandbox. Reconnecting starts a new shell on the same
+  disk, even if the background scanner has yet to run.
 - **Freezing keeps processes.** A frozen sandbox's processes suspend
   and resume mid-flight — any touch wakes the sandbox in ~50 ms.
 - **A stream its client stops reading is closed after five minutes.** A

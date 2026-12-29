@@ -74,6 +74,10 @@ export const sandboxes = sqliteTable('sandboxes', {
   deadlineAt: text('deadline_at'),
   /** What the scanner does when deadlineAt passes. Non-null iff deadlineAt is. */
   onDeadline: text('on_deadline', { enum: ['kill', 'pause'] }),
+  /** A timeout pause keeps processes unless the client requested only the disk. */
+  autoPauseMemory: integer('auto_pause_memory', { mode: 'boolean' })
+    .notNull()
+    .default(true),
   /**
    * Explicitly paused through the E2B surface and not woken since. Only
    * consulted by the logical-state view; every wake back to active clears it.

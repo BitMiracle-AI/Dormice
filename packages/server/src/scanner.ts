@@ -23,11 +23,13 @@ export interface ScanResult {
  * The E2B deadline rule. Unlike the idle rules it is an absolute clock —
  * E2B kills a sandbox at its deadline even mid-command; activity does not
  * extend it, only create/connect/setTimeout do. `kill` applies from any
- * state (destroy handles them all); `pause` only has physical work while
- * the sandbox is still active — colder states already satisfy it, and the
- * logical view reads the expired deadline directly.
+ * state (destroy handles them all). A normal pause needs a freeze, while
+ * a filesystem-only pause must also stop an already-frozen shell.
  */
-function dueDeadline(row: SandboxRow, now: Date): 'kill' | 'pause' | null {
+function dueDeadline(
+  row: SandboxRow,
+  now: Date,
+): 'kill' | 'pause' | 'stop' | null {
   if (row.state === 'restoring') {
     // A kill mid-restore would race the restore task over the half-built
     // disk. Deferred one sweep: the task's finish makes the row active (or
@@ -39,6 +41,11 @@ function dueDeadline(row: SandboxRow, now: Date): 'kill' | 'pause' | null {
     return null;
   }
   if (row.onDeadline !== 'pause') return 'kill';
+  if (
+    !row.autoPauseMemory &&
+    (row.state === 'active' || row.state === 'frozen')
+  )
+    return 'stop';
   return row.state === 'active' ? 'pause' : null;
 }
 
@@ -156,6 +163,13 @@ export async function scanOnce(
             watchers,
           );
           result.expiredKilled += 1;
+          return;
+        }
+        if (deadline === 'stop') {
+          if (fresh.state === 'active')
+            await freezeSandbox(db, executor, fresh.id);
+          await stopSandbox(db, executor, fresh.id, watchers);
+          result.stopped += 1;
           return;
         }
         if (deadline === 'pause') {

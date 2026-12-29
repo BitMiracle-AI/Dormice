@@ -408,6 +408,41 @@ describe('E2B control plane', () => {
     expect(info.json().state).toBe('running');
     const fresh = findById(t.db, sandboxID);
     expect(Date.parse(fresh?.deadlineAt ?? '')).toBeGreaterThan(Date.now());
+
+    for (const scannerFirst of [false, true]) {
+      const { sandboxID: id } = await createSandbox(t, {
+        autoPause: true,
+        autoPauseMemory: false,
+      });
+      await t.executor.writeFiles(id, [
+        { path: 'kept', content: Buffer.from('yes') },
+      ]);
+      const process = await t.executor.execStream(id, {
+        command: 'sleep 20',
+        timeoutSeconds: 30,
+        onStdout: () => {},
+        onStderr: () => {},
+      });
+      setDeadline(t.db, id, {
+        deadlineAt: new Date(Date.now() - 1000).toISOString(),
+        onDeadline: 'pause',
+      });
+      if (scannerFirst) {
+        await freezeSandbox(t.db, t.executor, id);
+        const sweep = await scanOnce(t.db, t.executor, t.locks, new Date());
+        expect(sweep.stopped).toBe(1);
+        expect(findById(t.db, id)?.state).toBe('stopped');
+      }
+      const connected = await control(
+        t,
+        'POST',
+        `/sandboxes/${id}/connect`,
+        {},
+      );
+      expect(connected.statusCode).toBe(201);
+      expect((await process.wait()).exitCode).toBe(137);
+      expect((await t.executor.readFile(id, 'kept')).toString()).toBe('yes');
+    }
   });
 
   it('pause parks (frozen), reports paused, 409s a second pause, connect resumes', async () => {
@@ -2845,6 +2880,32 @@ describe('E2B surface vs the archiver', () => {
     expect(stat.statusCode).toBe(200);
     expect(t.executor.stateOf(sandboxID)).toBe('running');
     expect(findById(t.db, sandboxID)?.state).toBe('active');
+
+    // A pause cannot be acknowledged and then erased by an in-flight restore.
+    const awake = findById(t.db, sandboxID);
+    if (!awake) throw new Error('missing restored row');
+    for (const seconds of [1, 2, 3]) {
+      await scanOnce(
+        t.db,
+        t.executor,
+        t.locks,
+        new Date(Date.parse(awake.lastActiveAt) + seconds * 1000),
+        t.archiver,
+      );
+    }
+    const archived = findById(t.db, sandboxID);
+    if (!archived) throw new Error('missing archived row');
+    t.archiver.beginRestore(archived);
+    const paused = await control(
+      t,
+      'POST',
+      `/sandboxes/${sandboxID}/pause`,
+      {},
+    );
+    expect(paused.statusCode).toBe(204);
+    await t.archiver.restoreJoin(sandboxID);
+    expect(t.executor.stateOf(sandboxID)).toBe('paused');
+    expect(findById(t.db, sandboxID)?.pausedByUser).toBe(true);
   });
 
   it('create with metadata.name resumes its archived sandbox', async () => {

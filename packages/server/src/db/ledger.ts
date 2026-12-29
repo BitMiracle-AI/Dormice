@@ -58,6 +58,7 @@ export interface CreateSandboxInput {
     envs: string | null;
     deadlineAt: string;
     onDeadline: 'kill' | 'pause';
+    autoPauseMemory?: boolean;
   };
 }
 
@@ -85,6 +86,7 @@ export function createSandbox(db: Db, input: CreateSandboxInput): SandboxRow {
     envs: input.e2b?.envs ?? null,
     deadlineAt: input.e2b?.deadlineAt ?? null,
     onDeadline: input.e2b?.onDeadline ?? null,
+    autoPauseMemory: input.e2b?.autoPauseMemory ?? true,
     pausedByUser: false,
   };
   db.insert(sandboxes).values(row).run();

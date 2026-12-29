@@ -7,6 +7,7 @@ import {
   parseSandboxHost,
   sandboxDomainsInForce,
 } from '@dormice/shared';
+import type { Archiver } from './archive/archiver';
 import type { Db } from './db/db';
 import { findById, touch } from './db/ledger';
 import type { SandboxRow } from './db/schema';
@@ -51,6 +52,7 @@ export interface SandboxProxyDeps {
   executor: Executor;
   locks: KeyedQueue;
   watchers: WatcherTable;
+  archiver?: Archiver;
 }
 
 export interface SandboxProxy {
@@ -95,6 +97,13 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
     const parsed = parseSandboxHost(req.headers.host, domains());
     if (!parsed) throw new ProxyRefusal('not sandbox traffic');
     const before = liveRow(parsed.sandboxId);
+    // The logical gate must run first. The restore's final step needs this
+    // name's queue slot, so join it before taking the slot for the wake.
+    if (before.state === 'archived' || before.state === 'restoring') {
+      if (!deps.archiver?.enabled())
+        throw new ProxyRefusal('archive store is unavailable');
+      await deps.archiver.restoreJoin(before.id);
+    }
     const row = await locks.run(before.name, async () => {
       const fresh = liveRow(parsed.sandboxId);
       const awake = await wakeSandbox(db, executor, fresh, watchers);
