@@ -1323,6 +1323,32 @@ describe('POST /updateTemplate', () => {
     );
   });
 
+  it('checks the template after a queued change obtains its sandbox slot', async () => {
+    const { app, db, locks } = testApp(new FakeExecutor(), {
+      templates: [{ name: 'target', image: 'img-a' }],
+    });
+    await acquire(app, { name: 'alice' });
+    let release!: () => void;
+    const held = locks.run(
+      'alice',
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const update = rpc(app, '/updateTemplate', {
+      name: 'alice',
+      template: 'target',
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    configureNode(db, { templates: [] });
+    release();
+    await held;
+    expect((await update).statusCode).toBe(400);
+    const current = (await acquire(app, { name: 'alice' })).json();
+    expect(current.sandbox.template).toBeNull();
+  });
+
   it('rejects an unknown template with 400 and an unknown key with 404', async () => {
     const { app } = testApp();
     await acquire(app, { name: 'alice' });
@@ -1635,6 +1661,31 @@ describe('templates on the node: the copy at work', () => {
     // A template-less acquire stays on the base image, template null.
     const plain = (await acquire(app, { name: 'bob' })).json().sandbox;
     expect(plain.template).toBeNull();
+  });
+
+  it('keeps committed references and discards only an unpublished creation when a bundle drops a template', async () => {
+    const { app, db, executor } = testApp(new FakeExecutor(), {
+      templates: [
+        { name: 'py', image: 'img-a' },
+        { name: 'node', image: 'img-b' },
+      ],
+    });
+    const previous = (
+      await acquire(app, { name: 'keeper', template: 'node' })
+    ).json().sandbox;
+    expect(() => configureNode(db, { templates: [] })).toThrow(/still in use/);
+    const create = executor.create.bind(executor);
+    executor.create = async (...args) => {
+      await create(...args);
+      configureNode(db, { templates: [{ name: 'node', image: 'img-b' }] });
+    };
+    const pending = await acquire(app, { name: 'new', template: 'py' });
+    expect(pending.statusCode).toBe(409);
+    expect(await executor.listDisks()).toEqual([previous.id]);
+    expect([...(await executor.listContainers())]).toEqual([
+      [previous.id, 'running'],
+    ]);
+    expect((await rpc(app, '/listSandboxes')).json().sandboxes).toHaveLength(1);
   });
 
   it('rejects an unknown template with 400, on the wake path too', async () => {

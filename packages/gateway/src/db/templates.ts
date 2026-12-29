@@ -62,3 +62,31 @@ export function removeTemplate(db: Db, name: string): boolean {
   });
   return true;
 }
+
+/**
+ * A removal spans a round trip to every node. Keep independent creates
+ * concurrent, but do not let a new reference race the "unused" answers.
+ * One instance belongs to the gateway serving all three routes.
+ */
+export class TemplateClaims {
+  private readonly using = new Map<string, number>();
+  private readonly removing = new Set<string>();
+
+  constructor(private readonly db: Db) {}
+
+  claim(name: string): (() => void) | null {
+    if (this.removing.has(name) || !findTemplate(this.db, name)) return null;
+    this.using.set(name, (this.using.get(name) ?? 0) + 1);
+    return () => {
+      const left = (this.using.get(name) ?? 1) - 1;
+      if (left === 0) this.using.delete(name);
+      else this.using.set(name, left);
+    };
+  }
+
+  beginRemoval(name: string): (() => void) | null {
+    if (this.using.has(name) || this.removing.has(name)) return null;
+    this.removing.add(name);
+    return () => this.removing.delete(name);
+  }
+}

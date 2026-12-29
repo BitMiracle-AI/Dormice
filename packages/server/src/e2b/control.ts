@@ -364,7 +364,9 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
         }
 
         return provisionSandbox(
+          db,
           executor,
+          template,
           { image: resolveImage(db, template) },
           (id) =>
             createSandbox(db, {
