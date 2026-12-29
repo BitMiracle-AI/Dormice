@@ -98,14 +98,8 @@ function dueTransition(
  * catches rows that were destroyed or woken between the snapshot and the
  * slot.
  *
- * Two phases, fast then slow: an archive is minutes of tar and upload, and
- * a batch of same-aged sandboxes crossing the archive line together would
- * otherwise stall every freeze, stop and deadline-kill behind them for the
- * whole pass. Every cheap move lands first; archives then run
- * serially (one disk's worth of I/O at a time — the host has one disk),
- * each re-verified inside its own slot. With no archiver — or archiving
- * switched off in the ledger settings — the archive rung
- * simply never moves and rows keep their recorded intent.
+ * The production heartbeat schedules cooling separately from the slow
+ * archive loop. scanOnce keeps the one-snapshot API for manual sweeps.
  *
  * One sandbox's failure must not punish the rest: a vanished container (a
  * gVisor box exits whole on OOM) would otherwise block every row behind it
@@ -121,12 +115,44 @@ export async function scanOnce(
   now: Date,
   archiver?: Archiver,
   watchers?: WatcherTable,
-  /**
-   * Called once per row considered — and by a running archive as bytes
-   * actually move — the cooling loop's watchdog's evidence (heartbeat.ts)
-   * that a long sweep is progressing rather than stuck on one await.
-   */
   onProgress?: () => void,
+): Promise<ScanResult> {
+  const rows = listSandboxes(db);
+  const result = await coolOnce(
+    db,
+    executor,
+    locks,
+    now,
+    archiver,
+    watchers,
+    onProgress,
+    rows,
+  );
+  if (archiver) {
+    const archived = await archiveOnce(
+      db,
+      locks,
+      () => now,
+      archiver,
+      onProgress,
+      rows,
+    );
+    result.archived = archived.archived;
+    result.failures.push(...archived.failures);
+  }
+  return result;
+}
+
+/** Enforce deadlines and run idle freezes and stops. Never waits for an upload. */
+export async function coolOnce(
+  db: Db,
+  executor: Executor,
+  locks: KeyedQueue,
+  now: Date,
+  archiver?: Archiver,
+  watchers?: WatcherTable,
+  onProgress?: () => void,
+  rows = listSandboxes(db),
 ): Promise<ScanResult> {
   const result: ScanResult = {
     frozen: 0,
@@ -135,13 +161,9 @@ export async function scanOnce(
     expiredKilled: 0,
     failures: [],
   };
-  const archiveDue: SandboxRow[] = [];
-  for (const row of listSandboxes(db)) {
+  for (const row of rows) {
     onProgress?.();
     const due = dueTransition(row, now);
-    if (due === 'archive' && archiver !== undefined && archiver.enabled()) {
-      archiveDue.push(row);
-    }
     if (dueDeadline(row, now) === null && (due === null || due === 'archive')) {
       continue;
     }
@@ -194,15 +216,33 @@ export async function scanOnce(
     }
   }
 
-  if (archiver === undefined) return result;
-  for (const row of archiveDue) {
+  return result;
+}
+
+/** One serialized pass over stopped disks. Check deadlines with a fresh
+ * clock in the slot, since an earlier upload can have taken minutes. */
+export async function archiveOnce(
+  db: Db,
+  locks: KeyedQueue,
+  clock: () => Date,
+  archiver: Archiver,
+  onProgress?: () => void,
+  rows = listSandboxes(db),
+): Promise<Pick<ScanResult, 'archived' | 'failures'>> {
+  const result: Pick<ScanResult, 'archived' | 'failures'> = {
+    archived: 0,
+    failures: [],
+  };
+  const started = clock();
+  for (const row of rows) {
     onProgress?.();
+    if (dueTransition(row, started) !== 'archive') continue;
+    if (!archiver.enabled()) break;
     try {
       await locks.tryRun(row.name, async () => {
         const fresh = findById(db, row.id);
-        // Re-verified in the slot: phase one may have killed it by
-        // deadline, an acquire may have woken it, a destroy removed it —
-        // the snapshot's opinion is void either way.
+        const now = clock();
+        // An acquire, a destroy or a deadline can invalidate the snapshot.
         if (
           !fresh ||
           dueDeadline(fresh, now) !== null ||

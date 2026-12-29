@@ -2,15 +2,23 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_LIFECYCLE_POLICY } from '@dormice/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Archiver } from './archive/archiver';
+import { MemStore } from './archive/mem-store';
 import { type Db, migrateDb, openDb } from './db/db';
-import { createSandbox, findById } from './db/ledger';
+import {
+  createSandbox,
+  findById,
+  setDeadline,
+  updatePolicy,
+} from './db/ledger';
 import type { SandboxRow } from './db/schema';
 import { FakeExecutor } from './executor/fake';
 import { Heartbeat, type HeartbeatOptions } from './heartbeat';
 import { KeyedQueue } from './keyed-queue';
+import { freezeSandbox, stopSandbox } from './lifecycle';
 
 /**
- * The two lifecycle loops, staged on the 2026-10-09 Beijing incident: the
+ * The lifecycle loops, staged on the 2026-10-09 Beijing incident: the
  * full container list stops answering in time, and idle cooling must go on
  * regardless — it was one tick with reconciliation then, and every overdue
  * sandbox stayed active for six hours.
@@ -172,6 +180,55 @@ describe('the heartbeat: cooling and reconciliation never wait on each other', (
     expect(onStall.mock.calls[0]?.[0]).toBe('reconcile');
     expect(onStall.mock.calls[0]?.[1]).toBeGreaterThanOrEqual(10 * 60_000);
     heartbeat.stop();
+  });
+
+  it('keeps deadlines, cooling and reconciliation moving during a long serial archive', async () => {
+    vi.useFakeTimers();
+    const base = setup();
+    const { db, executor, locks } = base;
+    const archiver = new Archiver({
+      ...base,
+      store: new MemStore(),
+      tmpDir: '/unused',
+    });
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const upload = vi
+      .spyOn(archiver, 'archive')
+      .mockImplementationOnce(() => pending);
+    for (const name of ['first', 'second']) {
+      const row = await seed(db, executor, name);
+      updatePolicy(db, row.id, {
+        freezeAfterSeconds: 1,
+        stopAfterSeconds: 2,
+        archiveAfterSeconds: 3,
+      });
+      await freezeSandbox(db, executor, row.id);
+      await stopSandbox(db, executor, row.id);
+    }
+    const heartbeat = heartbeatOf(base, { archiver });
+    heartbeat.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(upload).toHaveBeenCalledTimes(1);
+    const active = await seed(db, executor, 'cool');
+    const expiring = await seed(db, executor, 'deadline');
+    setDeadline(db, expiring.id, {
+      onDeadline: 'kill',
+      deadlineAt: expiring.createdAt,
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(heartbeat.health().archive?.runningSince).not.toBeNull();
+    expect(heartbeat.health().reconcile.lastSuccessAt).not.toBeNull();
+    expect(findById(db, active.id)?.state).toBe('frozen');
+    expect(findById(db, expiring.id)).toBeUndefined();
+    heartbeat.stop();
+    upload.mockResolvedValue(undefined);
+    release();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(upload).toHaveBeenCalledTimes(2);
   });
 
   it('a cooling pass that completes with sandboxes failing their move says how many', async () => {

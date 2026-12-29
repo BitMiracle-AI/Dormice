@@ -172,8 +172,8 @@ const archiver = new Archiver({
   watchers,
 });
 
-// The lifecycle work once the daemon serves: idle cooling and
-// reconciliation as two loops that never wait on each other, each under a
+// The lifecycle work once the daemon serves: cooling, archiving and
+// reconciliation as independent loops, each under a
 // dead-man switch of its own (heartbeat.ts has the 2026-10-09 incident
 // that split them). Built here so the check-in and /healthz report its
 // health from their first answer; started once the daemon listens.

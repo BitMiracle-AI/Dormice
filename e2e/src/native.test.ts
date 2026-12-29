@@ -34,7 +34,7 @@ function sleep(seconds: number) {
 }
 
 describe('native API over a real daemon', () => {
-  it('answers /healthz without a token, with the health of both lifecycle loops', async () => {
+  it('answers /healthz without a token, with the health of all lifecycle loops', async () => {
     const res = await fetch(`${inject('dormiceEndpoint')}/healthz`);
     expect(res.status).toBe(200);
     // Each loop's run of failed passes is counted where an operator looks
@@ -46,7 +46,7 @@ describe('native API over a real daemon', () => {
     });
     expect(await res.json()).toEqual({
       status: 'ok',
-      lifecycle: { cooling: loop, reconcile: loop },
+      lifecycle: { cooling: loop, archive: loop, reconcile: loop },
     });
   });
 

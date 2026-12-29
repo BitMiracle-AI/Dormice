@@ -1,8 +1,8 @@
 import { z } from 'zod';
 
 /**
- * How one of the daemon's two lifecycle loops is doing (server/heartbeat.ts):
- * idle cooling (freeze, stop, archive, the E2B deadlines) and reconciliation
+ * How one of the daemon's lifecycle loops is doing (server/heartbeat.ts):
+ * cooling (freeze, stop and E2B deadlines), archiving and reconciliation
  * (the ledger squared against Docker's full container list). A pass either
  * completes or fails as a whole; within a completed pass, single sandboxes
  * may still fail their move or repair. Both are news an operator must be
@@ -37,6 +37,8 @@ export type LoopHealth = z.infer<typeof loopHealthSchema>;
 
 export const lifecycleHealthSchema = z.object({
   cooling: loopHealthSchema,
+  /** Older nodes report archive work under cooling. */
+  archive: loopHealthSchema.optional(),
   reconcile: loopHealthSchema,
 });
 

@@ -42,7 +42,8 @@ Two rules cover the whole surface:
 
 `GET /healthz` answers `{ "status": "ok" }` whenever the process
 serves. The gateway adds its `build`; a node adds `lifecycle`, how its
-two lifecycle loops are doing — for `cooling` (the idle scanner) and
+lifecycle loops are doing — for `cooling` (idle and deadline moves),
+`archive` (serial disk exports and uploads, absent on older nodes) and
 `reconcile` (the reconciler) each: `lastSuccessAt`, `runningSince` (the
 pass in flight), `failures` (passes failed in a row), `failingSince`,
 `lastError`, and `sandboxFailures` (sandboxes whose move or repair

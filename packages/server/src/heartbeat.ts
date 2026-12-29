@@ -5,16 +5,15 @@ import type { WatcherTable } from './e2b/watcher-table';
 import type { Executor } from './executor/executor';
 import type { KeyedQueue } from './keyed-queue';
 import { reconcile } from './reconciler';
-import { scanOnce } from './scanner';
+import { archiveOnce, coolOnce } from './scanner';
 import { Watchdog } from './watchdog';
 
 /**
- * The daemon's lifecycle work once it serves, as two loops that never wait
- * on each other: idle cooling (scanner.ts — freeze, stop, archive, the E2B
- * deadlines) and reconciliation (reconciler.ts — the ledger squared against
- * Docker's full container list).
+ * Cooling, archiving and reconciliation run independently. Archives are
+ * serialized on their own loop: minutes of disk export and upload cannot
+ * delay the next freeze, stop or E2B deadline on other sandboxes.
  *
- * Why two (2026-10-09, Beijing production): they used to be one tick,
+ * Why separate reconciliation (2026-10-09, Beijing production): they used to be one tick,
  * reconcile then scan, in one try. Reconciliation opens with the container
  * list, the one Docker read whose cost grows with the fleet; at the evening
  * peak 2,600 containers took 88s to list against a 30s deadline, every tick
@@ -29,7 +28,7 @@ import { Watchdog } from './watchdog';
  *
  * Each loop is chained — its next pass is scheduled when this one is done,
  * so a long pass (a backlog of freezes at up to 45s of memory.reclaim each,
- * a list of thousands) never has passes pile up on it — and the two share
+ * a list of thousands) never has passes pile up on it — and all three share
  * the per-sandbox slots (KeyedQueue), so no sandbox is moved by both at
  * once. Failures are logged, never fatal: the ledger is only written after
  * reality moved, so the next pass retries whatever failed.
@@ -49,7 +48,7 @@ import { Watchdog } from './watchdog';
  * where on 2026-10-09 they went unread for six hours.
  */
 
-export type LoopName = 'cooling' | 'reconcile';
+export type LoopName = 'cooling' | 'archive' | 'reconcile';
 
 export interface HeartbeatLog {
   info(obj: object, msg: string): void;
@@ -160,6 +159,7 @@ class Loop {
 
 export class Heartbeat {
   private readonly cooling: Loop;
+  private readonly archiving: Loop;
   private readonly reconciling: Loop;
   /** Reconciliation's first strikes, carried from one pass to the next (reconciler.ts). */
   private suspects: ReadonlySet<string> = new Set();
@@ -183,35 +183,48 @@ export class Heartbeat {
         work,
       );
     this.cooling = loop('cooling', (beat) => this.cool(now(), beat));
+    this.archiving = loop('archive', async (beat) => {
+      const { db, locks, archiver, log } = opts;
+      if (!archiver?.enabled()) return 0;
+      const pass = await archiveOnce(db, locks, now, archiver, beat);
+      for (const failure of pass.failures) {
+        log.error(failure, 'archive: sandbox upload failed');
+      }
+      return pass.failures.length;
+    });
     this.reconciling = loop('reconcile', (beat) => this.reconcile(beat));
   }
 
-  /** Both loops, each first passing one interval from now (the startup reconcile has just run). */
+  /** Each loop first passes one interval from now (the startup reconcile has just run). */
   start(): void {
     this.cooling.start();
+    this.archiving.start();
     this.reconciling.start();
   }
 
   stop(): void {
     this.cooling.stop();
+    this.archiving.stop();
     this.reconciling.stop();
   }
 
   /** One pass of one loop, now and outside its schedule — the suites' handle. */
   pass(loop: LoopName): Promise<void> {
+    if (loop === 'archive') return this.archiving.runOnce();
     return (loop === 'cooling' ? this.cooling : this.reconciling).runOnce();
   }
 
   health(): LifecycleHealth {
     return {
       cooling: this.cooling.health(),
+      archive: this.archiving.health(),
       reconcile: this.reconciling.health(),
     };
   }
 
   private async cool(now: Date, beat: () => void): Promise<number> {
     const { db, executor, locks, archiver, watchers, log } = this.opts;
-    const scan = await scanOnce(
+    const scan = await coolOnce(
       db,
       executor,
       locks,
