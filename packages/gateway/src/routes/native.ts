@@ -5,6 +5,7 @@ import {
 } from '@dormice/shared';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import type { TemplateClaims } from '../db/templates';
 import { relay } from '../errors';
 import type { Finder } from '../find';
 import type { Fleet, NodeState } from '../fleet';
@@ -64,13 +65,14 @@ export interface NativeRoutesOptions {
   locks: KeyedQueue;
   knobs: PlacementKnobs;
   token: string;
+  templates: TemplateClaims;
 }
 
 export const nativeRoutes: FastifyPluginAsyncZod<NativeRoutesOptions> = async (
   app,
-  { fleet, finder, locks, knobs, token },
+  { fleet, finder, locks, knobs, token, templates },
 ) => {
-  // Bodies stay bytes: the gateway reads one field (`name`) and forwards
+  // Bodies stay bytes: the gateway reads routing fields and forwards
   // the bytes it received, never a re-serialization. Scoped to this
   // plugin — the gateway's own verbs keep Fastify's JSON parsing.
   app.addContentTypeParser(
@@ -178,8 +180,24 @@ export const nativeRoutes: FastifyPluginAsyncZod<NativeRoutesOptions> = async (
         // daemon holds its own slot per name for the ones that touch the
         // sandbox (routes/sandboxes.ts locks.run), and a relay in front of
         // it has nothing to add to their order.
-        if (verb === 'acquireSandbox') {
-          return locks.run(name, () => acquire(request, reply, name, body));
+        if (verb === 'acquireSandbox' || verb === 'updateTemplate') {
+          const template = (parseJson(body) as { template?: unknown }).template;
+          const release =
+            typeof template === 'string'
+              ? templates.claim(template)
+              : undefined;
+          if (release === null) {
+            return reply.code(400).send({
+              message: `template '${template}' is unavailable or being removed`,
+            });
+          }
+          try {
+            return verb === 'acquireSandbox'
+              ? await locks.run(name, () => acquire(request, reply, name, body))
+              : await forwardNamed(request, reply, name, body);
+          } finally {
+            release?.();
+          }
         }
         if (verb === 'destroySandbox') {
           return locks.run(name, () => destroy(request, reply, name, body));

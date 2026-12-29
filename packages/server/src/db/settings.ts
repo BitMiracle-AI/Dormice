@@ -1,8 +1,13 @@
 import type { NodeConfigBundle, RuntimeSettings } from '@dormice/shared';
-import { eq } from 'drizzle-orm';
+import { eq, isNotNull } from 'drizzle-orm';
 import type { S3Settings } from '../archive/s3-store';
 import type { Db } from './db';
-import { type RuntimeSettingsRow, runtimeSettings, templates } from './schema';
+import {
+  type RuntimeSettingsRow,
+  runtimeSettings,
+  sandboxes,
+  templates,
+} from './schema';
 
 /** The console_account fixed-id pattern: "at most one row" as a schema fact. */
 const SETTINGS_ROW_ID = 1;
@@ -66,6 +71,25 @@ export function applyNodeConfig(
   now = new Date(),
 ): void {
   const { settings, node } = bundle;
+  // Direct node calls can overlap the gap between the gateway's last
+  // templateUsers answer and bundle delivery. Never drop a live reference.
+  const names = new Set(bundle.templates.map((entry) => entry.name));
+  const claimed = db
+    .selectDistinct({ name: sandboxes.template })
+    .from(sandboxes)
+    .where(isNotNull(sandboxes.template))
+    .all();
+  for (const { name } of claimed) {
+    if (
+      name &&
+      !names.has(name) &&
+      db.select().from(templates).where(eq(templates.name, name)).get()
+    ) {
+      throw new Error(
+        `template '${name}' is still in use on this node — detach or move the sandboxes before removing it`,
+      );
+    }
+  }
   const row = {
     id: SETTINGS_ROW_ID,
     configVersion: bundle.version,

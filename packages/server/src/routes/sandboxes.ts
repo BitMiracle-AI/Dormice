@@ -247,7 +247,9 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     // The executor and the row use the same overrides. Absent knobs
     // continue to follow the live fleet defaults.
     const row = await provisionSandbox(
+      db,
       executor,
+      template,
       { image: resolveImage(db, template), ...spec },
       (id) =>
         createSandbox(db, {
@@ -931,22 +933,21 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
         },
       },
     },
-    async (request, reply) => {
+    async (request) => {
       const { name, template } = request.body;
-      // Same placement as acquire's template check — needs no row, so it
-      // answers 400 before the slot; an unknown template is the caller's
-      // mistake, never silently ignored. null needs no check: detaching to
-      // the base image is always legal.
-      if (template !== null && !findTemplate(db, template)) {
-        return reply.code(400).send({
-          message: `unknown template '${template}' — register it first`,
-        });
-      }
       // updateSpec's manners: inside the slot so a concurrent destroy
       // cannot delete the row between check and write. A pure ledger write
       // — no container work, no wake, no touch; the next cold wake
       // converges the shell (lifecycle.ts).
       const row = await locks.run(name, async () => {
+        // A bundle can remove the target while this request is queued.
+        // Validate here, in the same synchronous turn as the ledger write.
+        if (template !== null && !findTemplate(db, template)) {
+          throw httpError(
+            400,
+            `unknown template '${template}' — register it first`,
+          );
+        }
         const existing = findByName(db, name);
         if (!existing) {
           // Not a creator: an unknown key is a typo, same manners as rebuild.

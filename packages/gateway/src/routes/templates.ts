@@ -14,12 +14,14 @@ import {
   listTemplates,
   registerTemplate,
   removeTemplate,
+  type TemplateClaims,
 } from '../db/templates';
 import type { Fleet } from '../fleet';
 import { RETRY_AFTER_SECONDS } from '../raw';
 
 export interface TemplateRoutesOptions {
   db: Db;
+  templates: TemplateClaims;
   fleet: Fleet;
   /** Asks one node one verb on the gateway's account (ask.ts httpAsk). */
   ask: AskVerb;
@@ -43,7 +45,7 @@ export interface TemplateRoutesOptions {
  */
 export const templateRoutes: FastifyPluginAsyncZod<
   TemplateRoutesOptions
-> = async (app, { db, fleet, ask }) => {
+> = async (app, { db, fleet, ask, templates }) => {
   app.post(
     '/registerTemplate',
     {
@@ -86,44 +88,54 @@ export const templateRoutes: FastifyPluginAsyncZod<
     },
     async (request, reply) => {
       const { name } = request.body;
-      const answers = await Promise.all(
-        fleet.all().map(async (node) => ({
-          node,
-          asked: await ask(
+      const release = templates.beginRemoval(name);
+      if (!release) {
+        return reply
+          .code(409)
+          .send({ message: `template '${name}' has an operation in progress` });
+      }
+      try {
+        const answers = await Promise.all(
+          fleet.all().map(async (node) => ({
             node,
-            'templateUsers',
-            { name },
-            templateUsersResponseSchema,
-          ),
-        })),
-      );
-      const silent = answers.flatMap(({ node, asked }) =>
-        asked.kind === 'silent' ? [`node ${node.id} (${asked.why})`] : [],
-      );
-      if (silent.length > 0) {
-        reply.header('retry-after', String(RETRY_AFTER_SECONDS));
-        return reply.code(503).send({
-          message: `cannot remove template '${name}' while a node has not answered whether its sandboxes use it: ${silent.join(', ')} — retry after Retry-After, or remove the node if it is gone for good`,
-        });
-      }
-      const users = answers.flatMap(({ node, asked }) =>
-        asked.kind === 'answer' && asked.value.sandboxNames.length > 0
-          ? [`${asked.value.sandboxNames.join(', ')} on node ${node.id}`]
-          : [],
-      );
-      if (users.length > 0) {
-        return reply.code(409).send({
-          message: `template '${name}' is used by sandboxes: ${users.join('; ')} — use updateTemplate to move them to another template or detach them with template: null first`,
-        });
-      }
-      const removed = removeTemplate(db, name);
-      if (removed) {
-        request.log.info(
-          { template: name },
-          'template removed; the nodes drop it at their next check-in',
+            asked: await ask(
+              node,
+              'templateUsers',
+              { name },
+              templateUsersResponseSchema,
+            ),
+          })),
         );
+        const silent = answers.flatMap(({ node, asked }) =>
+          asked.kind === 'silent' ? [`node ${node.id} (${asked.why})`] : [],
+        );
+        if (silent.length > 0) {
+          reply.header('retry-after', String(RETRY_AFTER_SECONDS));
+          return reply.code(503).send({
+            message: `cannot remove template '${name}' while a node has not answered whether its sandboxes use it: ${silent.join(', ')} — retry after Retry-After, or remove the node if it is gone for good`,
+          });
+        }
+        const users = answers.flatMap(({ node, asked }) =>
+          asked.kind === 'answer' && asked.value.sandboxNames.length > 0
+            ? [`${asked.value.sandboxNames.join(', ')} on node ${node.id}`]
+            : [],
+        );
+        if (users.length > 0) {
+          return reply.code(409).send({
+            message: `template '${name}' is used by sandboxes: ${users.join('; ')} — use updateTemplate to move them to another template or detach them with template: null first`,
+          });
+        }
+        const removed = removeTemplate(db, name);
+        if (removed) {
+          request.log.info(
+            { template: name },
+            'template removed; the nodes drop it at their next check-in',
+          );
+        }
+        return { removed };
+      } finally {
+        release();
       }
-      return { removed };
     },
   );
 };

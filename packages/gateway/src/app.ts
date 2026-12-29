@@ -25,6 +25,7 @@ import { getConsoleAccount } from './db/account';
 import { isLiveApiKey, verifyApiKeyToken } from './db/api-keys';
 import type { Db } from './db/db';
 import { readSettings } from './db/settings';
+import { TemplateClaims } from './db/templates';
 import { renderError } from './errors';
 import type { Finder } from './find';
 import type { Fleet } from './fleet';
@@ -149,6 +150,7 @@ export function buildGatewayApp({
   // The fleet upgrade's live half, judged against this gateway's build:
   // the check-ins ask it, the upgrade routes read and steer it.
   const rolling = new Rolling(fleet, build);
+  const templates = new TemplateClaims(db);
 
   // The faces keyed on a header sit in front of Fastify, exactly as the
   // daemon's port proxy does (server/app.ts): refuse what is not an
@@ -305,7 +307,14 @@ export function buildGatewayApp({
     await api.register(fleetRoutes, { db, fleet });
     // Its own sub-scope: the byte-preserving body parser it installs must
     // not reach the gateway's own verbs, which keep Fastify's JSON parsing.
-    await api.register(nativeRoutes, { fleet, finder, locks, knobs, token });
+    await api.register(nativeRoutes, {
+      fleet,
+      finder,
+      locks,
+      knobs,
+      token,
+      templates,
+    });
   });
 
   // The admin gate: everything that configures the fleet.
@@ -320,7 +329,12 @@ export function buildGatewayApp({
       sources,
       ...(probeS3 ? { probeS3 } : {}),
     });
-    await admin.register(templateRoutes, { db, fleet, ask: askVerb });
+    await admin.register(templateRoutes, {
+      db,
+      fleet,
+      ask: askVerb,
+      templates,
+    });
     await admin.register(ingressRoutes, { ingress });
     await admin.register(upgradeRoutes, { updater, fleet, rolling });
   });
@@ -334,6 +348,8 @@ export function buildGatewayApp({
 
   // The E2B control plane, its own auth and dialect, like the daemon's.
   app.register(e2bControlRoutes, {
+    db,
+    templates,
     fleet,
     finder,
     locks,

@@ -12,9 +12,10 @@ import {
 import { deleteSandboxMetricsSamples } from './db/metrics';
 import type { SandboxRow } from './db/schema';
 import { readRuntimeSettings } from './db/settings';
-import { resolveImage } from './db/templates';
+import { findTemplate, resolveImage } from './db/templates';
 import type { WatcherTable } from './e2b/watcher-table';
 import type { CreateOptions, Executor, ShellExit } from './executor/executor';
+import { httpError } from './http-error';
 import { resolveSpec, shellSpecOf } from './spec';
 
 /**
@@ -43,7 +44,9 @@ const creating = new WeakMap<Executor, Set<string>>();
  * Keep its ID reserved through the ledger insert for both native and E2B calls.
  */
 export async function provisionSandbox(
+  db: Db,
   executor: Executor,
+  template: string | null,
   options: CreateOptions,
   record: (id: string) => SandboxRow,
 ): Promise<SandboxRow> {
@@ -53,6 +56,15 @@ export async function provisionSandbox(
   ids.add(id);
   try {
     await executor.create(id, options);
+    if (template && !findTemplate(db, template)) {
+      // The template went away during an image pull on a direct node call.
+      // This ID has never been published and has no owner to preserve.
+      await executor.destroy(id);
+      throw httpError(
+        409,
+        `template '${template}' was removed during creation`,
+      );
+    }
     return record(id);
   } finally {
     ids.delete(id);
