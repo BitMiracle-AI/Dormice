@@ -4,7 +4,10 @@ import type Docker from 'dockerode';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EXEC_END_SILENCE_SECONDS, VERB_DEADLINE_SECONDS } from './deadline';
 import { DockerExecutor, rootfsBytesOf } from './docker';
-import { FILE_OP_TIMEOUT_SECONDS } from './docker-scripts';
+import {
+  FILE_OP_TIMEOUT_SECONDS,
+  STREAM_FILE_IDLE_SECONDS,
+} from './docker-scripts';
 import { END_PROBE_MS } from './docker-streams';
 
 /**
@@ -133,6 +136,41 @@ describe('DockerExecutor exec pipeline', () => {
     ]);
     end(exec, 0);
     await expect(made).resolves.toBe(true);
+  });
+
+  it('streamed files can outlive an hour with progress and still time out when idle', async () => {
+    vi.useFakeTimers();
+    const { docker, execs } = stubDocker();
+    const sandbox = executor(docker);
+    const parts: string[] = [];
+    const reading = sandbox.readFileStream('box', 'slow.bin', (chunk) => {
+      parts.push(chunk.toString());
+    });
+    const transfer = await started(execs, 0);
+    expect(transfer.cmd[0]).toBe('bash');
+    for (const piece of ['a', 'b', 'c']) {
+      await vi.advanceTimersByTimeAsync(1_500_000);
+      transfer.stream.write(stdoutFrame(piece));
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    end(transfer, 0);
+    await reading;
+    expect(parts.join('')).toBe('abc');
+
+    const upload = new PassThrough();
+    const writing = sandbox.writeFileStream('box', 'slow.bin', upload);
+    const target = await started(execs, 1);
+    expect(target.cmd[0]).toBe('bash');
+    for (let i = 0; i < 3; i++) {
+      await vi.advanceTimersByTimeAsync(1_500_000);
+      upload.write(stdoutFrame('x'));
+    }
+    expect(target.stream.destroyed).toBe(false);
+    const timedOut = expect(writing).rejects.toThrow(/made no progress/);
+    await vi.advanceTimersByTimeAsync(STREAM_FILE_IDLE_SECONDS * 1000);
+    await timedOut;
+    expect(target.stream.destroyed).toBe(true);
+    upload.destroy();
   });
 
   it('an exec whose end dockerd never reports rejects past its deadline plus the grace, destroying its stream, and the next exec runs', async () => {

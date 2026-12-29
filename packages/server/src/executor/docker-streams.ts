@@ -155,7 +155,10 @@ export class OutputDelivery {
   /** Wakes the pump waiting in hand(): a delivery done, an answer, an abort. */
   private wake = () => {};
 
-  constructor(private readonly ended?: () => Promise<boolean>) {}
+  constructor(
+    private readonly ended?: () => Promise<boolean>,
+    private readonly progress?: () => void,
+  ) {}
 
   /** Whether output is still on its way to a sink. */
   get undelivered(): boolean {
@@ -173,7 +176,10 @@ export class OutputDelivery {
     this.last = this.last.then(async () => {
       try {
         // Aborted: nothing more reaches a sink.
-        if (this.failure === undefined) await deliver(sink, chunk);
+        if (this.failure === undefined) {
+          await deliver(sink, chunk);
+          this.progress?.();
+        }
       } catch (error) {
         this.fail(error instanceof Error ? error : new Error(String(error)));
       } finally {

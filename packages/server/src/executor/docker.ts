@@ -53,7 +53,7 @@ import {
   REMOVE_SCRIPT,
   SIGNAL_SCRIPT,
   STAT_SCRIPT,
-  STREAM_FILE_OP_TIMEOUT_SECONDS,
+  STREAM_FILE_IDLE_SECONDS,
   TOO_LARGE_EXIT,
   WATCH_BACKSTOP_SECONDS,
   WATCH_SCRIPT,
@@ -1644,9 +1644,6 @@ export class DockerExecutor implements Executor {
     const stderr = new CappedBuffer(EXEC_OUTPUT_LIMIT_BYTES);
     const started = await this.startInContainer(container, sandboxId, {
       cmd: [
-        'timeout',
-        '--signal=KILL',
-        String(STREAM_FILE_OP_TIMEOUT_SECONDS),
         'bash',
         '-c',
         range ? READ_FILE_RANGE_SCRIPT : READ_FILE_STREAM_SCRIPT,
@@ -1654,7 +1651,7 @@ export class DockerExecutor implements Executor {
         resolved,
         ...(range ? [String(range.offset), String(range.length)] : []),
       ],
-      deadlineSeconds: STREAM_FILE_OP_TIMEOUT_SECONDS,
+      deadlineSeconds: null,
       stdout: new CallbackSink(onChunk),
       stderr,
       user,
@@ -1682,14 +1679,16 @@ export class DockerExecutor implements Executor {
     const resolved = resolveSandboxPath(path, user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
-    const run = await this.runInContainer(container, sandboxId, {
+    const stderr = new CappedBuffer(EXEC_OUTPUT_LIMIT_BYTES);
+    const started = await this.startInContainer(container, sandboxId, {
       cmd: ['bash', '-c', WRITE_FILE_SCRIPT, 'bash', resolved],
-      timeoutSeconds: STREAM_FILE_OP_TIMEOUT_SECONDS,
-      outputCap: EXEC_OUTPUT_LIMIT_BYTES,
+      deadlineSeconds: null,
+      stdout: new CappedBuffer(0),
+      stderr,
       stdin: content,
       user,
     });
-    this.checkWriteResult(sandboxId, resolved, run.exitCode, run.stderr);
+    this.checkWriteResult(sandboxId, resolved, await started.wait(), stderr);
   }
 
   private checkWriteResult(
@@ -2029,8 +2028,8 @@ export class DockerExecutor implements Executor {
    * ends, the same measured lag as kill vs exited in stop(). Tty stays off:
    * the multiplexed stream is what the pump can split back into distinct
    * stdout and stderr. Resolving means the command has started; everything
-   * after start is the wait's business — bounded by `deadlineSeconds`, the
-   * in-container deadline the command runs under (waitForEnd).
+   * after start is the wait's business. Commands have an in-container
+   * deadline. Streaming files have no fixed duration, only an idle limit.
    *
    * stdin comes in three shapes: bytes (written and ended — EOF now), a
    * source stream (piped, its end is the EOF), or 'open' — the hijacked
@@ -2043,8 +2042,8 @@ export class DockerExecutor implements Executor {
     sandboxId: string,
     spec: {
       cmd: string[];
-      /** The in-container deadline the command runs under — its own `timeout --signal=KILL`. */
-      deadlineSeconds: number;
+      /** Seconds for a bounded command. Streaming file transfers use an idle clock. */
+      deadlineSeconds: number | null;
       stdout: Writable;
       stderr: Writable;
       stdin?: Buffer | NodeJS.ReadableStream | 'open';
@@ -2082,7 +2081,12 @@ export class DockerExecutor implements Executor {
     );
     // Not modem.demuxStream: stock demux has no backpressure, and completion
     // must mean "delivered", not "read" — see pumpMultiplexedStream.
-    const output = new OutputDelivery(this.endProbe(exec));
+    let idle: NodeJS.Timeout | undefined;
+    const progress = () => idle?.refresh();
+    const output = new OutputDelivery(
+      this.endProbe(exec),
+      spec.deadlineSeconds === null ? progress : undefined,
+    );
     const delivered = pumpMultiplexedStream(
       stream,
       spec.stdout,
@@ -2093,22 +2097,50 @@ export class DockerExecutor implements Executor {
       if (Buffer.isBuffer(spec.stdin)) {
         stream.end(spec.stdin);
       } else {
-        // pipe() forwards the source's end as the exec's stdin EOF. A source
-        // error would otherwise leave the in-container reader waiting for
-        // the timeout wrapper to kill it — destroying the stream surfaces
-        // the failure now instead.
+        // pipe() sends EOF. Forward read errors too so a broken upload
+        // cannot leave the remote reader waiting for input.
         spec.stdin.on('error', (err) => stream.destroy(err));
         spec.stdin.pipe(stream);
       }
     }
-    const finished = this.waitForEnd(
-      exec,
-      stream,
-      delivered,
-      output,
-      sandboxId,
-      spec.deadlineSeconds,
-    );
+    let finished: Promise<number>;
+    if (spec.deadlineSeconds === null) {
+      // A large transfer can take hours. Count incoming upload bytes and
+      // delivered download chunks, including a buffered tail after exit.
+      const source =
+        spec.stdin && spec.stdin !== 'open' && !Buffer.isBuffer(spec.stdin)
+          ? spec.stdin
+          : undefined;
+      const stalled = new Promise<never>((_, reject) => {
+        idle = setTimeout(() => {
+          const error = new Error(
+            `file transfer in ${sandboxId} made no progress for ${STREAM_FILE_IDLE_SECONDS}s`,
+          );
+          stream.destroy();
+          output.abort(error);
+          reject(error);
+        }, STREAM_FILE_IDLE_SECONDS * 1000);
+        idle.unref();
+      });
+      source?.on('data', progress);
+      finished = Promise.race([
+        this.awaitExitCode(exec, delivered, sandboxId),
+        stalled,
+      ]).finally(() => {
+        clearTimeout(idle);
+        idle = undefined;
+        source?.off('data', progress);
+      });
+    } else {
+      finished = this.waitForEnd(
+        exec,
+        stream,
+        delivered,
+        output,
+        sandboxId,
+        spec.deadlineSeconds,
+      );
+    }
     // A failure before anyone calls wait must not crash the daemon as an
     // unhandled rejection; wait() still observes it through the same promise.
     finished.catch(() => {});
