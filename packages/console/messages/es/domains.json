@@ -18,7 +18,7 @@
   "domains_loading": "Cargando la configuración de dominios",
   "domains_load_failed": "Error al cargar",
   "domains_unmanaged_title": "Este daemon no administra el proxy inverso",
-  "domains_unmanaged_description": "DORMICE_INGRESS_FILE no está configurado, así que la vinculación desde la web no está disponible. Volver a ejecutar install.sh instala Caddy y habilita esta página; también puedes seguir manteniendo tu propia configuración de proxy.",
+  "domains_unmanaged_description": "Para vincular dominios aquí, configura DORMICE_INGRESS_FILE en la puerta de enlace con la ruta de un archivo dedicado de Caddy. También puedes seguir administrando tu propio proxy.",
   "domains_empty_title": "Aún no hay dominios vinculados",
   "domains_empty_description": "Tras vincular, los certificados HTTPS se solicitan y renuevan de forma automática; el acceso por IP se conserva siempre, tanto si la vinculación funciona como si falla, así que nunca te quedas fuera.",
   "domains_probe_footnote": "Estos sondeos se ejecutan en el propio servidor y no prueban que haya acceso desde internet: si el navegador no abre la dirección HTTPS, lo más común es que el grupo de seguridad de la nube aún no haya abierto el puerto 443; los centros de datos de China continental además exigen que el dominio tenga registro ICP, o el proveedor de nube lo bloquea en el borde (algo ajeno a la configuración de esta máquina).",

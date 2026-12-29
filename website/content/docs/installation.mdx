@@ -124,7 +124,7 @@ the gateway ([what's a reverse
 proxy?](/docs/core-concepts#reverse-proxies-domains-and-https)). To
 give it a domain:
 
-1. Create a DNS A record pointing your domain (say,
+1. Create an A record for IPv4 or an AAAA record for IPv6 pointing your domain (say,
    `dormice.example.com`) at the server's public IP — in the dashboard
    of whoever sold you the domain.
 2. Bind the domain on the web console's domains page (or with the
@@ -132,6 +132,11 @@ give it a domain:
    config, and Caddy obtains and renews the HTTPS certificate on its
    own. The domains page shows each domain's real progress — DNS
    resolution and certificate status — until it turns green.
+
+If Caddy already has a systemd service, the installer leaves that unit
+in place. An upgrade also preserves an omitted `DORMICE_INGRESS_FILE`.
+To enable web domain binding later, configure the gateway to manage a
+dedicated Caddy fragment as described in [configuration](/docs/configuration).
 
 **Note:** Do not hand-edit the managed Caddy config — the next bind
 rewrites it. If you run your own proxy instead, forward to the gateway,

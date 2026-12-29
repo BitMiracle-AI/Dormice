@@ -108,8 +108,6 @@ GATEWAY_DATA_DIR=/var/lib/dormice-gateway
 REGISTRY_CONF_DIR=/etc/dormice/registry
 REGISTRY_DIR=$GATEWAY_DATA_DIR/registry
 DAEMON_JSON=/etc/docker/daemon.json
-PORT=3676
-GATEWAY_PORT=3677
 
 # ---- flags -----------------------------------------------------------------
 MIRROR=''
@@ -157,6 +155,28 @@ log()  { PHASE="$*"; printf '\n==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
 DIE_MSG=''
 die()  { DIE_MSG="$*"; printf '\ninstall.sh: %s\n' "$*" >&2; exit 1; }
+
+# Read only the numeric setting, without evaluating the service environment
+# in the installer. systemd takes the last assignment of a repeated key.
+service_port() {
+  local file=$1 key=$2 port=$3
+  if [ -f "$file" ]; then
+    port=$(awk -v key="$key" -v port="$port" '
+      $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
+        sub(/^[^=]*=[[:space:]]*["\047]?/, "")
+        sub(/["\047]?[[:space:]]*$/, "")
+        port=$0
+      }
+      END {
+        if (port !~ /^[0-9]+$/ || port+0 < 1 || port+0 > 65535) exit 1
+        print port+0
+      }
+    ' "$file") || die "invalid $key in $file — use a port from 1 to 65535"
+  fi
+  printf '%s' "$port"
+}
+PORT=$(service_port "$ENV_FILE" DORMICE_PORT 3676)
+GATEWAY_PORT=$(service_port "$GATEWAY_ENV_FILE" DORMICE_GATEWAY_PORT 3677)
 
 # ---- role -----------------------------------------------------------------
 # Not a file of its own: the daemon's env names its gateway, and a remote
@@ -299,13 +319,15 @@ grep -qw memory /sys/fs/cgroup/cgroup.controllers 2>/dev/null \
 note "Linux x86_64, root, cgroup v2 — ok"
 
 # ---- base packages ---------------------------------------------------------
-log 'base packages (git, curl, openssl, zstd, gpg)'
+log 'base packages (git, curl, openssl, zstd, gpg, xz)'
 missing=''
 # zstd: the archiver's tar -I zstd runs on the host at every archive/restore.
 # gpg: checks the fingerprint of Docker's signing key below (package gnupg).
 for tool in git curl openssl zstd gpg; do
   command -v "$tool" >/dev/null || missing="$missing $tool"
 done
+# tar -xJf needs the xz executable to extract the pinned Node distribution.
+command -v xz >/dev/null || missing="$missing xz-utils"
 if [ -n "$missing" ]; then
   apt-get update -q
   # shellcheck disable=SC2086 # word splitting is the point
@@ -502,8 +524,14 @@ else
   chmod 600 /swapfile
   mkswap /swapfile >/dev/null
   swapon /swapfile
+  note "created a ${SWAP_GB} GiB /swapfile"
+fi
+# An interruption after swapon can leave the live file missing at next boot.
+# Only persist the installer's path, leaving other swap devices alone.
+if awk '$1 == "/swapfile" { seen=1 } END { exit !seen }' /proc/swaps &&
+   ! awk '$1 == "/swapfile" && $3 == "swap" { seen=1 } END { exit !seen }' /etc/fstab; then
   echo '/swapfile none swap sw 0 0' >>/etc/fstab
-  note "created a ${SWAP_GB} GiB /swapfile, persisted in /etc/fstab"
+  note 'persisted /swapfile in /etc/fstab'
 fi
 
 # ---- kernel parameters (sysctl) ----------------------------------------------
@@ -800,6 +828,11 @@ else
 fi
 INGRESS_FILE_READY=''
 CADDY_REPOINT_PENDING=''
+# An absent ingress setting on an existing host means operator-managed.
+FRESH_GATEWAY=''
+if [ ! -f "$ENV_FILE" ] && [ ! -f "$GATEWAY_ENV_FILE" ]; then
+  FRESH_GATEWAY=1
+fi
 if command -v caddy >/dev/null; then
   mkdir -p /etc/caddy
   if [ "$ROLE" = node ]; then
@@ -884,7 +917,6 @@ EOF
       INGRESS_FILE_READY=1
     else
       note "$ingress_target exists but was not written by Dormice — left untouched; domain binding will refuse to overwrite it"
-      INGRESS_FILE_READY=1
     fi
     # The hand-written files (an outer Caddyfile importing the fragment,
     # with the wildcard sandbox domain block): a proxy line there still
@@ -897,14 +929,17 @@ EOF
       printf '%s\n' "$leftovers" | sed 's/^/      /'
     fi
   fi
-  if [ ! -f /etc/systemd/system/caddy.service ]; then
-    cat >/etc/systemd/system/caddy.service <<EOF
+  # A package unit in /lib or /usr/lib is just as real as one in /etc.
+  # Writing a new /etc unit would shadow it on the next restart.
+  caddy_unit=/etc/systemd/system/caddy.service
+  if [ ! -e "$caddy_unit" ] && [ "$(systemctl show -p LoadState --value caddy.service)" = not-found ]; then
+    cat >"$caddy_unit" <<EOF
 [Unit]
 Description=Caddy reverse proxy for Dormice
 After=network.target
 
 [Service]
-ExecStart=/usr/local/bin/caddy run --config $CADDYFILE
+ExecStart=$(command -v caddy) run --config $CADDYFILE
 Restart=always
 
 [Install]
@@ -913,12 +948,16 @@ EOF
     systemctl daemon-reload
     note 'wrote /etc/systemd/system/caddy.service'
   fi
-  systemctl enable caddy >/dev/null 2>&1
-  if [ "$(systemctl is-active caddy)" != active ]; then
-    systemctl start caddy
-    note 'started caddy'
+  if grep -qx 'Description=Caddy reverse proxy for Dormice' "$caddy_unit" 2>/dev/null; then
+    systemctl enable caddy >/dev/null 2>&1
+    if [ "$(systemctl is-active caddy)" != active ]; then
+      systemctl start caddy
+      note 'started caddy'
+    else
+      note '[skip] caddy is running'
+    fi
   else
-    note '[skip] caddy is running'
+    note '[skip] existing Caddy unit left under operator control'
   fi
 fi
 
@@ -1042,9 +1081,9 @@ EOF
     note "wrote $GATEWAY_ENV_FILE (mode 600) with the fleet token"
   fi
 fi
-# Appended outside the create-once block so an upgrade re-run picks the
-# knob up too. The knob is what turns on web domain binding in the console.
-if [ -n "$INGRESS_FILE_READY" ] && ! grep -q '^DORMICE_INGRESS_FILE=' "$GATEWAY_ENV_FILE"; then
+# A legacy explicit setting was carried over above. Only a first install
+# should opt into managing a proxy without an operator-supplied setting.
+if [ -n "$FRESH_GATEWAY" ] && [ -n "$INGRESS_FILE_READY" ]; then
   {
     echo '# The Caddy config file the gateway owns: enables binding domains (and'
     echo '# getting HTTPS) from the console domains page.'
@@ -1071,7 +1110,12 @@ if [ -n "$existing_image" ] && docker image inspect "$existing_image" >/dev/null
   base_image=$existing_image
   note "[skip] $base_image is present"
 else
-  base_image="dormice-base:$(date +%Y%m%d)"
+  # Rebuild an installer image under its recorded tag. Giving the stock
+  # Dockerfile a missing custom image's name would change what callers run.
+  if [ -n "$existing_image" ] && [[ ! "$existing_image" =~ ^dormice-base:[0-9]{8}$ ]]; then
+    die "configured image $existing_image is missing — restore that image on this host before re-running"
+  fi
+  base_image=${existing_image:-dormice-base:$(date +%Y%m%d)}
   if [ "$MIRROR" = cn ] && ! docker image inspect ubuntu:24.04 >/dev/null 2>&1; then
     # Personal registry mirrors in mainland China often proxy only an image
     # whitelist; daocloud + retag is the measured workaround.

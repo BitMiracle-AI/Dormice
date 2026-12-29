@@ -18,7 +18,7 @@
   "domains_loading": "ドメイン設定を読み込み中",
   "domains_load_failed": "読み込みに失敗しました",
   "domains_unmanaged_title": "この daemon はリバースプロキシを管理していません",
-  "domains_unmanaged_description": "DORMICE_INGRESS_FILE が未設定のため、ウェブからのバインドは利用できません。install.sh を再実行すると Caddy が自動で構成され、このページが有効になります。あるいは引き続きご自身のプロキシ設定を管理してください。",
+  "domains_unmanaged_description": "ここでドメインを紐付けるには、ゲートウェイの DORMICE_INGRESS_FILE に専用の Caddy 設定ファイルを指定してください。引き続きご自身でプロキシを管理することもできます。",
   "domains_empty_title": "バインド済みのドメインはまだありません",
   "domains_empty_description": "バインド後は HTTPS 証明書が自動で申請・更新されます。バインドの成否にかかわらず IP でのアクセスは常に維持され、締め出されることはありません。",
   "domains_probe_footnote": "上記のプローブはサーバー本体で実行されるため、公開ネットワークからの到達性は証明できません。ブラウザで HTTPS アドレスを開けない場合、多くはクラウドのセキュリティグループで 443 番ポートがまだ開放されていないことが原因です。中国本土のデータセンターではドメインの ICP 登録も必要で、なければクラウド事業者が入口で遮断します(このマシンの設定とは無関係です)。",

@@ -18,7 +18,7 @@
   "domains_loading": "Chargement de la configuration des domaines",
   "domains_load_failed": "Échec du chargement",
   "domains_unmanaged_title": "Ce daemon ne gère pas le proxy inverse",
-  "domains_unmanaged_description": "DORMICE_INGRESS_FILE n'est pas configuré, la liaison depuis le web est donc indisponible. Relancer install.sh installe Caddy et active cette page ; ou continuez à maintenir votre propre configuration de proxy.",
+  "domains_unmanaged_description": "Pour associer des domaines ici, définissez DORMICE_INGRESS_FILE sur la passerelle avec le chemin d’un fichier de configuration Caddy dédié. Vous pouvez aussi continuer à gérer votre propre proxy.",
   "domains_empty_title": "Aucun domaine lié pour l'instant",
   "domains_empty_description": "Après liaison, les certificats HTTPS sont demandés et renouvelés automatiquement ; que la liaison réussisse ou non, l'accès par IP reste toujours ouvert — vous ne serez jamais bloqué dehors.",
   "domains_probe_footnote": "Ces sondes s'exécutent sur le serveur lui-même et ne prouvent pas l'accessibilité publique : si le navigateur n'ouvre pas l'adresse HTTPS, c'est en général que le groupe de sécurité du cloud n'a pas encore ouvert le port 443 ; les centres de données en Chine continentale exigent en plus un enregistrement ICP du domaine, sinon le fournisseur cloud bloque en bordure (sans rapport avec la configuration de cette machine).",

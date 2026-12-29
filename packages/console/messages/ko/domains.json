@@ -18,7 +18,7 @@
   "domains_loading": "도메인 설정 읽는 중",
   "domains_load_failed": "읽기 실패",
   "domains_unmanaged_title": "이 daemon은 리버스 프록시를 관리하지 않습니다",
-  "domains_unmanaged_description": "DORMICE_INGRESS_FILE이 설정되지 않아 웹에서의 바인딩을 사용할 수 없습니다. install.sh를 다시 실행하면 Caddy가 자동 구성되고 이 페이지가 열립니다. 아니면 지금처럼 프록시 설정을 직접 관리해도 됩니다.",
+  "domains_unmanaged_description": "여기서 도메인을 연결하려면 게이트웨이의 DORMICE_INGRESS_FILE에 전용 Caddy 설정 파일을 지정하세요. 프록시를 계속 직접 관리해도 됩니다.",
   "domains_empty_title": "아직 바인딩된 도메인이 없습니다",
   "domains_empty_description": "바인딩하면 HTTPS 인증서가 자동으로 발급되고 갱신됩니다. 바인딩의 성패와 무관하게 IP 접속은 항상 유지되므로 밖에 갇힐 일은 없습니다.",
   "domains_probe_footnote": "위 탐지는 서버 자체에서 실행되므로 공개망 도달 가능성까지 증명하지는 못합니다: 브라우저에서 HTTPS 주소가 열리지 않는다면 보통 클라우드 보안 그룹이 아직 443 포트를 열지 않은 것입니다. 중국 본토 데이터센터라면 도메인에 ICP 등록도 필요하며, 없으면 클라우드 업체가 입구에서 차단합니다(이 머신의 설정과는 무관).",
