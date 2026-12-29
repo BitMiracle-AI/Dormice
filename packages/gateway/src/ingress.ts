@@ -1,5 +1,19 @@
 import { Resolver } from 'node:dns/promises';
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  chownSync,
+  existsSync,
+  linkSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import path from 'node:path';
 import tls from 'node:tls';
 import type { GetIngressResponse, IngressProbe } from '@dormice/shared';
 import { execa } from 'execa';
@@ -103,10 +117,8 @@ export class Ingress {
    * Rewrites the file to serve exactly the given set (empty = back to
    * IP-only) and reloads the proxy. Hostnames are case-insensitive, so the
    * set is lowercased and deduped here — the one place that decides what
-   * the file says. On a failed reload the previous file is restored —
-   * `caddy reload` rejects a bad config without applying it, so file and
-   * running proxy stay consistent — and the failure is thrown with Caddy's
-   * own words.
+   * the file says. Even a failed reload may have applied the new file
+   * before its reply was lost. Restore and reload the previous version.
    */
   setDomains(domains: string[]): Promise<void> {
     const wanted = [...new Set(domains.map((domain) => domain.toLowerCase()))];
@@ -143,14 +155,55 @@ export class Ingress {
           'move your configuration elsewhere, or point DORMICE_INGRESS_FILE at a file the gateway may own',
       );
     }
-    writeFileSync(this.filePath, this.render(domains));
-    const reload = await this.runCommand(this.reloadCommand);
-    if (!reload.ok) {
-      if (previous === null) unlinkSync(this.filePath);
-      else writeFileSync(this.filePath, previous);
+    // Stage on the same filesystem. A short write cannot truncate the live
+    // file, and retaining its inode lets us restore it even on a full disk.
+    const target =
+      previous === null ? this.filePath : realpathSync(this.filePath);
+    const dir = mkdtempSync(
+      path.join(path.dirname(target), '.dormice-ingress-'),
+    );
+    const next = path.join(dir, 'next');
+    const saved = path.join(dir, 'previous');
+    let keepBackup = false;
+    try {
+      writeFileSync(next, this.render(domains), { flush: true });
+      if (previous !== null) {
+        const { uid, gid, mode } = statSync(target);
+        const staged = statSync(next);
+        if (staged.uid !== uid || staged.gid !== gid) chownSync(next, uid, gid);
+        chmodSync(next, mode & 0o777);
+        linkSync(target, saved);
+      }
+      renameSync(next, target);
+      const failure = await this.reload();
+      if (failure === null) return;
+      if (previous === null) {
+        unlinkSync(target);
+      } else {
+        // If restoring the path itself fails, retain the old file for recovery.
+        keepBackup = true;
+        renameSync(saved, target);
+        keepBackup = false;
+      }
+      const rollback = await this.reload();
+      const outcome =
+        rollback === null
+          ? 'the previous configuration was restored and reloaded'
+          : `the previous file was restored, but reloading it failed: ${rollback}`;
       throw new Error(
-        `reloading the proxy failed (${this.reloadCommand}): ${reload.stderr.trim()} — the previous configuration was restored`,
+        `reloading the proxy failed (${this.reloadCommand}): ${failure} — ${outcome}`,
       );
+    } finally {
+      if (!keepBackup) rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  private async reload(): Promise<string | null> {
+    try {
+      const result = await this.runCommand(this.reloadCommand);
+      return result.ok ? null : result.stderr.trim();
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
     }
   }
 
