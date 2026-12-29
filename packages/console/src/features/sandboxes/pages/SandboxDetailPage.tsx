@@ -1,3 +1,4 @@
+import type { Sandbox } from '@dormice/shared';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -45,10 +46,7 @@ import { useSandbox } from '../hooks/useSandboxes';
  */
 export function SandboxDetailPage() {
   const { name } = useParams({ from: '/_app/sandboxes/$name' });
-  const navigate = useNavigate({ from: '/sandboxes/$name' });
   const { sandbox, isSuccess } = useSandbox(name);
-  const [selected, setSelected] = useState<EnvdEntry | null>(null);
-  const isMobile = useIsMobile();
 
   if (!sandbox) {
     return isSuccess ? (
@@ -70,6 +68,15 @@ export function SandboxDetailPage() {
       </Empty>
     ) : null;
   }
+
+  // 选中文件和窗格状态都属于这个 ID。同名重建时一起清空。
+  return <SandboxWorkbench key={sandbox.id} sandbox={sandbox} />;
+}
+
+function SandboxWorkbench({ sandbox }: { sandbox: Sandbox }) {
+  const navigate = useNavigate({ from: '/sandboxes/$name' });
+  const [selected, setSelected] = useState<EnvdEntry | null>(null);
+  const isMobile = useIsMobile();
 
   const header = (
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-3">
@@ -96,8 +103,7 @@ export function SandboxDetailPage() {
     // 窄屏:普通纵向滚动流,窗格装进定高框(它们全是 h-full flex-col,
     // 装进什么高度都成立),右栏卡片自然流淌。
     return (
-      // key=id:同名沙箱销毁重建是新的一世,选中/解锁等窗格状态全部重置。
-      <div key={sandbox.id} className="flex w-full flex-col gap-3 p-4">
+      <div className="flex w-full flex-col gap-3 p-4">
         {header}
         {restore}
         <div className="h-[40vh] overflow-hidden rounded-xl border bg-card">
@@ -125,10 +131,7 @@ export function SandboxDetailPage() {
   }
 
   return (
-    <div
-      key={sandbox.id}
-      className="flex h-full min-h-0 w-full flex-col gap-3 p-4"
-    >
+    <div className="flex h-full min-h-0 w-full flex-col gap-3 p-4">
       {header}
       {restore}
       <ResizablePanelGroup

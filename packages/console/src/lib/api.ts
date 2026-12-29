@@ -62,9 +62,8 @@ let unauthorizedRedirectStarted = false;
  * The latch covers concurrent calls: the first response clears the marker,
  * so later 401s cannot use the marker alone to know a redirect is underway.
  */
-function interceptUnauthorized(): boolean {
-  if (unauthorizedRedirectStarted) return true;
-  if (!hasSessionMarker()) return false;
+export function redirectToLogin(): void {
+  if (unauthorizedRedirectStarted) return;
 
   unauthorizedRedirectStarted = true;
   clearSessionMarker();
@@ -73,7 +72,6 @@ function interceptUnauthorized(): boolean {
   window.location.replace(
     `/console/login?redirect=${encodeURIComponent(here)}`,
   );
-  return true;
 }
 
 async function rpc<T>(
@@ -89,7 +87,12 @@ async function rpc<T>(
     },
     body: JSON.stringify(body),
   });
-  if (res.status === 401 && intercept401 && interceptUnauthorized()) {
+  if (
+    res.status === 401 &&
+    intercept401 &&
+    (unauthorizedRedirectStarted || hasSessionMarker())
+  ) {
+    redirectToLogin();
     return redirectingUnauthorized;
   }
   if (!res.ok) {
