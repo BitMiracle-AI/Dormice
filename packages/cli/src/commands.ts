@@ -71,6 +71,19 @@ function renderTable(headers: string[], rows: string[][]): string {
   return [line(headers), ...rows.map(line)].join('\n');
 }
 
+/** Report a pending restore explicitly so that a script can check readiness. */
+export async function sandboxAcquire(
+  client: Dormice,
+  name: string,
+): Promise<string> {
+  const result = await client.acquireSandbox(name);
+  const id = printable(result.sandbox.id);
+  if (result.status === 'restoring') {
+    return `${id} restoring (${result.progress.phase} ${result.progress.percent}%)`;
+  }
+  return `${id} ready (${result.created ? 'created' : 'existing'})`;
+}
+
 /**
  * `dor sandbox ls`: every sandbox with its lifecycle state, as plain
  * columns (`table`, for stdout). Asked of the gateway, the list may lack
@@ -300,7 +313,10 @@ async function resolveApiKeyId(
   name: string,
 ): Promise<string | null> {
   const keys = await client.listApiKeys();
-  return keys.find((k) => k.name === name && k.revokedAt === null)?.id ?? null;
+  const canonical = name.trim();
+  return (
+    keys.find((k) => k.name === canonical && k.revokedAt === null)?.id ?? null
+  );
 }
 
 /**
