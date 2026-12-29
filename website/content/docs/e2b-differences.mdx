@@ -22,7 +22,7 @@ daemon:
 | `pause()` / resume | explicit pause; `connect` revives it, files intact |
 | `commands.run` | live streaming (`onStdout` / `onStderr`), background + `connect` / `disconnect`, `sendStdin`, `kill`, `list`, per-command `envs`, `user: 'root'`; a non-zero exit raises the SDK's own `CommandExitError` |
 | `pty.*` | `create` / `sendInput` / `resize` / `kill` — a real interactive bash |
-| `files` read / write | text or bytes, streamed, no artificial size cap — the disk quota is the cap |
+| `files` read / write | streamed text or bytes up to the disk quota. A transfer can run for more than an hour. The executor stops a transfer after an hour without progress. |
 | `uploadUrl()` / `downloadUrl()` | signed URLs: expiry enforced, a tampered signature is a 401; CORS-open, so a browser can POST/GET them directly — with a sandbox domain configured, E2B's `49983-<sandboxId>.<domain>/files` form works too |
 | Range requests on downloads | single-range `Range: bytes=…` gets a `206` with `content-range`; downloads advertise `accept-ranges: bytes` — so `<video>` streams and seeks instead of downloading the whole file, and interrupted downloads resume. A stale or unsupported `If-Range` validator restarts with the full file (200). |
 | `files.list` / `exists` / `makeDir` / `rename` / `remove` | typed errors match the SDK's expectations |

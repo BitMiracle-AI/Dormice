@@ -49,12 +49,8 @@ export const READ_FILE_SCRIPT = [
   'exec cat -- "$1"',
 ].join('\n');
 
-/**
- * Streaming file transfers have no size cap, so their in-container deadline
- * must fit a quota-sized file crawling to a slow client — generous, but
- * still a bound so a wedged transfer cannot hold an exec forever.
- */
-export const STREAM_FILE_OP_TIMEOUT_SECONDS = 3600;
+// The transfer can outlive this interval as long as bytes keep moving.
+export const STREAM_FILE_IDLE_SECONDS = 3600;
 
 /** Ceiling for one directory listing; past it the listing errors instead of silently losing entries. */
 export const LIST_OUTPUT_LIMIT_BYTES = 8 * 1024 * 1024;
