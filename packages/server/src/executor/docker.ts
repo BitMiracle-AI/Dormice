@@ -13,7 +13,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
-import { type Duplex, Transform, type Writable } from 'node:stream';
+import { type Duplex, Readable, type Writable } from 'node:stream';
 import {
   EXEC_END_GRACE_SECONDS,
   EXEC_OUTPUT_LIMIT_BYTES,
@@ -215,6 +215,7 @@ type ContainerHostConfig = Docker.HostConfig & {
 /** One `docker inspect`, reduced to what the executor's verbs decide on. */
 interface Inspected {
   id: string;
+  networks: Docker.ContainerInspectInfo['NetworkSettings']['Networks'];
   status: string;
   nanoCpus: number;
   pidsLimit: number;
@@ -465,7 +466,23 @@ export class DockerExecutor implements Executor {
     // pull. A pull that fails then leaves nothing behind either.
     await this.ensureImage(opts?.image ?? this.opts.baseImage());
     await this.provisionDisk(sandboxId, opts?.diskGb);
-    await this.launchContainer(sandboxId, opts);
+    let shell: Docker.Container | undefined;
+    try {
+      shell = await this.createShell(sandboxId, opts);
+      await this.startShell(sandboxId, shell);
+    } catch (error) {
+      // Only this call's new shell and disk belong to the failed birth.
+      // A name collision must never remove the container that won the race.
+      if (shell) {
+        await deadline(
+          shell.remove({ force: true }),
+          VERB_DEADLINE_SECONDS,
+          `remove failed shell of ${sandboxId}`,
+        );
+      }
+      await this.teardownDisk(sandboxId);
+      throw error;
+    }
   }
 
   async freeze(sandboxId: string): Promise<void> {
@@ -535,7 +552,8 @@ export class DockerExecutor implements Executor {
         throw new Error(`disk ${sandboxId} is absent, cannot start`);
       }
       await this.ensureMounted(sandboxId);
-      await this.launchContainer(sandboxId, opts);
+      const shell = await this.createShell(sandboxId, opts);
+      await this.startShell(sandboxId, shell);
       return;
     }
     const actual = containerStateFromDocker(found.status);
@@ -805,23 +823,22 @@ export class DockerExecutor implements Executor {
     await this.provisionDisk(sandboxId, opts?.diskGb);
     try {
       const { size } = await stat(srcPath);
-      let consumed = 0;
-      // The archive is fed through a byte-counting stream into tar's stdin,
-      // so progress is what actually reached the extractor — not a guess.
-      const meter = new Transform({
-        transform(chunk: Buffer, _encoding, callback) {
+      // A failed host read must reject extraction and reach disk cleanup.
+      // Count bytes on the same stream tar reads so it also sees the error.
+      async function* archiveBytes() {
+        let consumed = 0;
+        for await (const chunk of createReadStream(srcPath)) {
           consumed += chunk.length;
           onProgress?.(size > 0 ? consumed / size : 1);
-          callback(null, chunk);
-        },
-      });
-      createReadStream(srcPath).pipe(meter);
+          yield chunk;
+        }
+      }
       // -p as root restores the recorded owners — uid-1000 files stay
       // uid 1000 (measured in the predecessor system).
       await execa(
         'tar',
         ['-I', 'zstd', '-xpf', '-', '-C', this.mountDir(sandboxId)],
-        { input: meter },
+        { input: Readable.from(archiveBytes(), { objectMode: false }) },
       );
       onProgress?.(1);
     } catch (err) {
@@ -925,15 +942,9 @@ export class DockerExecutor implements Executor {
     sandboxId: string,
     port: number,
   ): Promise<{ host: string; port: number }> {
-    const { id: containerId } = await this.expectState(sandboxId, 'running');
-    const info = await deadline(
-      this.docker.getContainer(containerId).inspect(),
-      QUERY_DEADLINE_SECONDS,
-      `inspect of ${sandboxId}`,
-    );
+    const { networks } = await this.expectState(sandboxId, 'running');
     // The bridge address: icc:false only blocks container-to-container
     // traffic, host-to-container stays open (measured on the test machine).
-    const networks = info.NetworkSettings?.Networks ?? {};
     const ip = Object.values(networks)
       .map((n) => n?.IPAddress)
       .find((addr) => !!addr);
@@ -951,7 +962,7 @@ export class DockerExecutor implements Executor {
         `inspect of ${sandboxId}`,
       );
       // Config.Image is the name the shell was created with — the same
-      // string launchContainer wrote, not a resolved digest.
+      // string createShell wrote, not a resolved digest.
       return info.Config.Image;
     } catch (err) {
       if (isDockerApiError(err) && err.statusCode === 404) return null;
@@ -966,7 +977,7 @@ export class DockerExecutor implements Executor {
         QUERY_DEADLINE_SECONDS,
         `inspect of ${sandboxId}`,
       );
-      // HostConfig echoes exactly what launchContainer wrote — integer
+      // HostConfig echoes exactly what createShell wrote — integer
       // physical units, so the ledger comparison is drift-free.
       const hostConfig = info.HostConfig as ContainerHostConfig | undefined;
       return {
@@ -1086,7 +1097,7 @@ export class DockerExecutor implements Executor {
       (stats.cpu_stats?.system_cpu_usage ?? 0) -
       (stats.precpu_stats?.system_cpu_usage ?? 0);
     const resources = this.opts.resources();
-    // The shell's own allowance, read from what launchContainer wrote —
+    // The shell's own allowance, read from what createShell wrote —
     // per-sandbox truth; the global default only covers a shell born
     // before limits existed.
     const cpuCount = found.nanoCpus > 0 ? found.nanoCpus / 1e9 : resources.cpus;
@@ -2122,15 +2133,15 @@ export class DockerExecutor implements Executor {
   }
 
   /**
-   * Creates and starts the sandbox's container around its already-mounted
+   * Creates the sandbox's container around its already-mounted
    * disk — the shell half of a sandbox, shared by create() (first birth)
    * and start() (rebuild after the container object was lost). The single
    * point where an image becomes a container.
    */
-  private async launchContainer(
+  private async createShell(
     sandboxId: string,
     opts?: ShellOptions,
-  ): Promise<void> {
+  ): Promise<Docker.Container> {
     const image = opts?.image ?? this.opts.baseImage();
     // The image first, so a host that lacks it pulls it here rather than
     // failing the birth: one image inspect per birth (a millisecond on the
@@ -2174,9 +2185,8 @@ export class DockerExecutor implements Executor {
       // must not resurrect anything on its own.
       RestartPolicy: { Name: 'no' },
     };
-    let container: Docker.Container;
     try {
-      container = await deadline(
+      return await deadline(
         this.docker.createContainer({
           name: containerName(sandboxId),
           Image: image,
@@ -2203,6 +2213,12 @@ export class DockerExecutor implements Executor {
       }
       throw err;
     }
+  }
+
+  private async startShell(
+    sandboxId: string,
+    container: Docker.Container,
+  ): Promise<void> {
     await deadline(
       container.start(),
       VERB_DEADLINE_SECONDS,
@@ -2254,7 +2270,7 @@ export class DockerExecutor implements Executor {
     const mnt = this.mountDir(sandboxId);
     await mkdir(path.dirname(img), { recursive: true });
     await mkdir(mnt, { recursive: true });
-    const file = await open(img, 'w');
+    const file = await open(img, 'wx');
     try {
       await file.truncate(
         Math.round((diskGb ?? this.opts.resources().diskSizeGb) * 1024 ** 3),
@@ -2317,6 +2333,7 @@ export class DockerExecutor implements Executor {
       );
       return {
         id: info.Id,
+        networks: info.NetworkSettings?.Networks ?? {},
         status: info.State.Status,
         nanoCpus: info.HostConfig?.NanoCpus ?? 0,
         pidsLimit: info.HostConfig?.PidsLimit ?? 0,

@@ -80,6 +80,9 @@ function shellDocker(status: string, remove: () => Promise<unknown>) {
               FinishedAt: '0001-01-01T00:00:00Z',
             },
             HostConfig: { NanoCpus: 1e9, PidsLimit: 4096 },
+            NetworkSettings: {
+              Networks: { bridge: { IPAddress: '192.0.2.12' } },
+            },
           };
         },
         async unpause() {
@@ -205,6 +208,11 @@ describe('stop', () => {
     await expect(executor(docker).stop('alice')).rejects.toThrow(
       'container alice is running, expected paused',
     );
+    expect(calls).toEqual(['inspect sbx-alice']);
+
+    calls.length = 0;
+    const target = await executor(docker).resolvePortTarget('alice', 8080);
+    expect(target).toEqual({ host: '192.0.2.12', port: 8080 });
     expect(calls).toEqual(['inspect sbx-alice']);
   });
 });

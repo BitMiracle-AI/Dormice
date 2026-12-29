@@ -763,6 +763,7 @@ export class FakeExecutor implements Executor {
     }
     const io = new FakeProcessIO();
     if (opts.pty) io.ptySize = { ...opts.pty };
+    else if (!opts.stdin) io.closeStdin();
     this.trackProcess(sandboxId, io);
     // The timeout and the kill switch race the interpreter, same outcomes
     // as the real executor's in-container `timeout --signal=KILL` and the
