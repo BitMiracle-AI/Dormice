@@ -1,12 +1,13 @@
 import { mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Db } from '../db/db';
-import { findById, setPausedByUser, touch, transition } from '../db/ledger';
+import { findById, setArchivePending, setPausedByUser, touch, transition } from '../db/ledger';
 import type { SandboxRow } from '../db/schema';
 import { resolveImage } from '../db/templates';
 import type { WatcherTable } from '../e2b/watcher-table';
 import type { Executor } from '../executor/executor';
 import type { KeyedQueue } from '../keyed-queue';
+import { clearArchiveCopy } from '../lifecycle';
 import { shellSpecOf } from '../spec';
 import { type ArchiveStore, objectKey } from './store';
 
@@ -194,6 +195,9 @@ export class Archiver {
       );
     }
     const store = this.requireStore();
+    // Pin the target before the first await. A crash after PUT but before
+    // publication leaves a local disk and a durable cleanup obligation.
+    setArchivePending(this.db, row.id, true);
     const startedAt = Date.now();
     const tmp = path.join(this.tmpDir, `${row.id}.archive.tar.zst`);
     await mkdir(this.tmpDir, { recursive: true });
@@ -205,7 +209,10 @@ export class Archiver {
         growth?.stop();
       }
       await store.put(objectKey(row.id), tmp, onPulse);
-      transition(this.db, row.id, 'archived');
+      this.db.transaction(() => {
+        transition(this.db, row.id, 'archived');
+        setArchivePending(this.db, row.id, false);
+      });
       await this.executor.destroy(row.id);
     } finally {
       await rm(tmp, { force: true });
@@ -338,25 +345,33 @@ export class Archiver {
         if (fresh.pausedByUser) {
           setPausedByUser(this.db, sandboxId, false);
         }
-        transition(this.db, sandboxId, 'active');
-        touch(this.db, sandboxId);
+        this.db.transaction(() => {
+          setArchivePending(this.db, sandboxId, true);
+          transition(this.db, sandboxId, 'active');
+          touch(this.db, sandboxId);
+        });
         this.log(`restored ${sandboxId} (${name}): disk back from S3, active`);
+        // Keep the name slot through deletion. Otherwise a later archive
+        // could overwrite this key just before the old delete arrives.
+        try {
+          await clearArchiveCopy(this.db, sandboxId, store);
+        } catch (error) {
+          this.log(`archive cleanup pending for ${sandboxId}: ${error instanceof Error ? error.message : String(error)}`);
+        }
       });
-      // The object's job is done — the disk is local again, so from here
-      // "an object exists" means "the row is archived", and destroy never
-      // has to chase stale copies. Best effort: a leaked object costs
-      // pennies, failing a finished restore over cleanup costs a wake.
-      await store.delete(objectKey(sandboxId)).catch(() => {});
+
     } catch (err) {
       this.log(
         `restore of ${sandboxId} failed: ${err instanceof Error ? err.message : String(err)}`,
       );
-      await this.executor.removeDisk(sandboxId).catch(() => {});
       await this.locks.run(name, async () => {
         const fresh = findById(this.db, sandboxId);
-        if (fresh?.state === 'restoring') {
-          transition(this.db, sandboxId, 'archived');
-        }
+        if (fresh?.state !== 'restoring') return;
+        // An error after the shell started leaves a live local disk.
+        // Reconciliation can adopt it and track its old object.
+        if (await this.executor.containerState(sandboxId) !== null) return;
+        await this.executor.removeDisk(sandboxId);
+        transition(this.db, sandboxId, 'archived');
       });
       throw err;
     } finally {

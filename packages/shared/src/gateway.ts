@@ -78,6 +78,8 @@ export const endpointSchema = z
  * (host.ts), minus the daemon-local knobs no gateway places by.
  */
 export const nodeReadingSchema = z.object({
+  /** Local disks with an upload in flight or a remote copy awaiting cleanup. */
+  pendingArchives: z.number().int().nonnegative().optional(),
   host: hostReadingSchema,
   dataDisk: dataDiskSchema.nullable(),
   sandboxes: z.object({

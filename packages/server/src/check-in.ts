@@ -8,7 +8,7 @@ import {
   type SelfUpgrade,
 } from '@dormice/shared';
 import type { Db } from './db/db';
-import { countSandboxesByState } from './db/ledger';
+import { countPendingArchives, countSandboxesByState } from './db/ledger';
 import type { Executor } from './executor/executor';
 import { type CpuSampler, readHostReading } from './host-metrics';
 import type { SwapControl } from './swap';
@@ -35,6 +35,7 @@ export async function readNodeReading(
   return {
     ...(await readHostReading(cpu, dataDir)),
     sandboxes: { total, byState },
+    pendingArchives: countPendingArchives(db),
     sandboxDisks: await executor.diskUsage(),
     managedSwap:
       swap === undefined ? null : { activeGb: (await swap.status()).activeGb },

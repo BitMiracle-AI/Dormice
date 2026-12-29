@@ -1,16 +1,18 @@
 import type { SandboxState } from '@dormice/shared';
+import type { ArchiveStore } from './archive/store';
 import type { Db } from './db/db';
 import {
   deleteSandbox,
   findById,
   listSandboxes,
   overwriteState,
+  setArchivePending,
 } from './db/ledger';
 import type { SandboxRow } from './db/schema';
 import type { WatcherTable } from './e2b/watcher-table';
 import type { ContainerState, Executor } from './executor/executor';
 import type { KeyedQueue } from './keyed-queue';
-import { isCreating, recordShellDeath } from './lifecycle';
+import { clearArchiveCopy, isCreating, recordShellDeath } from './lifecycle';
 
 export interface ReconcileResult {
   /** Rows whose state was corrected to what reality actually shows. */
@@ -42,7 +44,7 @@ export interface ReconcileOptions {
    * exited shells are left to the runtime passes.
    */
   priorSuspects?: ReadonlySet<string>;
-  archiver?: { hasLiveRestore(sandboxId: string): boolean };
+  archiver?: { hasLiveRestore(sandboxId: string): boolean; currentStore?(): ArchiveStore | null };
   watchers?: WatcherTable;
   /**
    * Called once per row/orphan/disk considered — the watchdog's evidence
@@ -226,7 +228,10 @@ export async function reconcile(
       }
       await repairUnderLock(row, async (current) => {
         if (current !== null) {
-          overwriteState(db, row.id, LEDGER_STATE[current]);
+          db.transaction(() => {
+            setArchivePending(db, row.id, true);
+            overwriteState(db, row.id, LEDGER_STATE[current]);
+          });
         } else {
           await executor.removeDisk(row.id);
           overwriteState(db, row.id, 'archived');
@@ -234,6 +239,16 @@ export async function reconcile(
         result.repairedStates += 1;
       });
       continue;
+    }
+    if (row.archivePending) {
+      // No remote deletion without the local copy. A failed cleanup keeps
+      // its ledger owner until a later pass or an explicit destroy.
+      await attempt(row.id, () => locks.tryRun(row.name, async () => {
+        const fresh = findById(db, row.id);
+        if (!fresh?.archivePending || fresh.state === 'archived' || fresh.state === 'restoring') return;
+        if (!disks.has(row.id)) throw new Error(`archive cleanup deferred: no local disk for ${row.id}`);
+        await clearArchiveCopy(db, row.id, archiver?.currentStore?.() ?? null);
+      }));
     }
     const healthy =
       observed === undefined
@@ -244,6 +259,7 @@ export async function reconcile(
     await repairUnderLock(row, async (current) => {
       if (current === null) {
         if (!disks.has(row.id)) {
+          if (findById(db, row.id)?.archivePending) return;
           watchers?.disposeSandbox(row.id);
           deleteSandbox(db, row.id);
           result.deletedRows += 1;

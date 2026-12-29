@@ -26,6 +26,7 @@ function row(overrides: Partial<SandboxRow>): SandboxRow {
     onDeadline: null,
     autoPauseMemory: true,
     pausedByUser: false,
+    archivePending: false,
     ...overrides,
   };
 }

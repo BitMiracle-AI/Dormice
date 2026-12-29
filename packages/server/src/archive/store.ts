@@ -28,7 +28,7 @@ export interface ArchiveStore {
 
 /**
  * The object key an archived sandbox lives under. Derived, never stored —
- * the ledger needs no archive column because the id is the whole address.
+ * the sandbox ID identifies its object within the configured store.
  */
 export function objectKey(sandboxId: string): string {
   return `disks/${sandboxId}.tar.zst`;

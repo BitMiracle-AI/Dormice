@@ -1,0 +1,1 @@
+ALTER TABLE `sandboxes` ADD `archive_pending` integer DEFAULT false NOT NULL;
