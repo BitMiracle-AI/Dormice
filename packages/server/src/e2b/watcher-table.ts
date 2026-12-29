@@ -84,6 +84,7 @@ interface CreateArgs {
   executor: Executor;
   sandboxId: string;
   path: string;
+  user?: string;
   recursive: boolean;
   operationId?: string;
 }
@@ -124,7 +125,7 @@ export class WatcherTable {
     const operation = args.operationId
       ? {
           id: args.operationId,
-          fingerprint: this.fingerprint(args.path, args.recursive),
+          fingerprint: this.fingerprint(args),
         }
       : undefined;
 
@@ -389,7 +390,8 @@ export class WatcherTable {
   ): Promise<string> {
     try {
       const handle = await args.executor.watchDir(args.sandboxId, {
-        path: resolveSandboxPath(args.path),
+        path: resolveSandboxPath(args.path, args.user),
+        user: args.user,
         recursive: args.recursive,
         onEvent,
         onEnd: (error) => {
@@ -492,8 +494,8 @@ export class WatcherTable {
     }
   }
 
-  private fingerprint(path: string, recursive: boolean): string {
-    return JSON.stringify([resolveSandboxPath(path), recursive]);
+  private fingerprint({ path, recursive, user = 'user' }: CreateArgs): string {
+    return JSON.stringify([resolveSandboxPath(path, user), recursive, user]);
   }
 
   private operationKey(sandboxId: string, operationId: string): string {

@@ -24,6 +24,8 @@ import {
   rawWriter,
   sandboxIdOf,
   streamError,
+  usernameOf,
+  vetUsername,
   wireDeadlineMs,
 } from './shared';
 
@@ -111,6 +113,13 @@ export function registerWatchRoutes(
     if (!message.path) {
       return streamError(reply, 'invalid_argument', 'missing path');
     }
+    let user: string | undefined;
+    try {
+      user = vetUsername(usernameOf(request));
+    } catch (error) {
+      const e = error as { code: string | number; message: string };
+      return streamError(reply, String(e.code), e.message);
+    }
     const sandboxId = sandboxIdOf(request);
     let reservationId: string;
     try {
@@ -151,6 +160,7 @@ export function registerWatchRoutes(
         executor,
         sandboxId: row.id,
         reservationId,
+        user,
         path: message.path,
         recursive: message.recursive === true,
         onEvent: async (event) => {
@@ -248,12 +258,14 @@ export function registerWatchRoutes(
     if (!body.path) throw connectError('invalid_argument', 'missing path');
     const path = body.path;
     const operationId = operationIdOf(request);
+    const user = vetUsername(usernameOf(request));
     return ctx.inSlot(sandboxIdOf(request), async (row) => {
       try {
         const watcherId = await watchers.create({
           executor,
           sandboxId: row.id,
           path,
+          user,
           recursive: body.recursive === true,
           operationId,
         });

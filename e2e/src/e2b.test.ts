@@ -557,22 +557,33 @@ describe('official e2b SDK against the daemon', () => {
     try {
       const events: Array<{ name: string; type: string }> = [];
       const handle = await sbx.files.watchDir(
-        '/home/user',
+        '.',
         (event) => {
           events.push({ name: event.name, type: event.type });
         },
-        { recursive: true, timeoutMs: 30_000 },
+        { recursive: true, timeoutMs: 30_000, user: 'root' },
       );
-      await sbx.files.write('watched.txt', 'hello');
+      const root = { user: 'root' };
+      const written = await sbx.files.write('watched.txt', 'hello', root);
+      expect(written.path).toBe('/root/watched.txt');
+      expect(await sbx.files.read('watched.txt', root)).toBe('hello');
+      expect(await sbx.files.exists('/home/user/watched.txt')).toBe(false);
       await until(() =>
         events.some((e) => e.name === 'watched.txt' && e.type === 'create'),
       );
       // Recursive: a change deep in the tree arrives with its relative path.
-      await sbx.files.makeDir('nested');
-      await sbx.files.write('nested/deep.txt', 'deeper');
+      await sbx.files.makeDir('nested', root);
+      await sbx.files.write('nested/deep.txt', 'deeper', root);
       await until(() =>
         events.some((e) => e.name === 'nested/deep.txt' && e.type === 'create'),
       );
+      const renamed = await sbx.files.rename('watched.txt', 'moved.txt', root);
+      expect(renamed.path).toBe('/root/moved.txt');
+      expect(
+        (await sbx.files.list('.', root)).map((entry) => entry.name),
+      ).toContain('moved.txt');
+      await sbx.files.remove('moved.txt', root);
+      expect(await sbx.files.exists('moved.txt', root)).toBe(false);
       await handle.stop();
     } finally {
       await sbx.kill();

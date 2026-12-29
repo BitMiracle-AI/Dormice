@@ -124,7 +124,7 @@ export interface ExecStreamHandle {
 }
 
 export interface FileToWrite {
-  /** Absolute, or relative to /home/user — resolveSandboxPath's rules. */
+  /** Absolute, or relative to the selected home — resolveSandboxPath's rules. */
   path: string;
   content: Buffer;
 }
@@ -147,7 +147,9 @@ export interface WatchEvent {
 }
 
 export interface WatchDirOptions {
-  /** Absolute, or relative to /home/user — resolveSandboxPath's rules. */
+  /** Same vetted identity as every other filesystem operation. */
+  user?: string;
+  /** Absolute, or relative to the selected home — resolveSandboxPath's rules. */
   path: string;
   /** Watch the whole subtree; directories created later are picked up too. */
   recursive: boolean;
@@ -706,8 +708,6 @@ export interface Executor {
    * events cannot be missed while frozen — the disk only changes from
    * inside, and anything that reaches inside wakes the sandbox first.
    * Lifetime is bounded by the sandbox's own 24h exec backstop.
-   * Deliberately no user option (a v1 narrowing): the watcher runs as
-   * 'user', and watching a root-only subtree refuses honestly.
    */
   watchDir(sandboxId: string, opts: WatchDirOptions): Promise<WatchDirHandle>;
 }

@@ -53,10 +53,14 @@ daemon:
 - **`metadata.name`** turns `Sandbox.create` into Dormice's
   idempotent acquire — see
   [Using the official E2B SDKs](/docs/e2b-sdks).
+- **File paths and watches follow the selected user.** The default
+  account resolves relative paths under `/home/user`. With `user: 'root'`
+  the base is `/root`, outside the persistent sandbox disk. Absolute
+  paths are unchanged.
 - **Replay-safe polling watches are opt-in.** `CreateWatcher` accepts the
   Dormice extension header `x-dormice-watcher-operation-id` with a UUID.
-  Within one sandbox, reusing it with the same normalized path and
-  `recursive` value returns the original watcher ID; changing either is a
+  Within one sandbox, reusing it with the same user, normalized path and
+  `recursive` value returns the original watcher ID. Changing any of them yields a
   `409`. The binding lives as long as its watcher, then for a bounded
   five-minute replay window. The header is outside the protobuf message,
   so official SDKs remain wire-compatible and keep their native behavior.

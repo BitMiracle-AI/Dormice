@@ -356,7 +356,7 @@ export async function serveFileUpload(
         }
         throw error;
       }
-      const resolved = resolveSandboxPath(path);
+      const resolved = resolveSandboxPath(path, user);
       written.push({
         name: resolved.slice(resolved.lastIndexOf('/') + 1),
         type: 'file',
