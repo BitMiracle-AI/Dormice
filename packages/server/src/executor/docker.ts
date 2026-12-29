@@ -1571,7 +1571,7 @@ export class DockerExecutor implements Executor {
     // In array order, failing fast — the batch saves round-trips, it is not
     // a transaction; earlier files stay written, as the protocol documents.
     for (const file of files) {
-      const path = resolveSandboxPath(file.path);
+      const path = resolveSandboxPath(file.path, user);
       const run = await this.runInContainer(container, sandboxId, {
         cmd: ['bash', '-c', WRITE_FILE_SCRIPT, 'bash', path],
         timeoutSeconds: FILE_OP_TIMEOUT_SECONDS,
@@ -1579,14 +1579,7 @@ export class DockerExecutor implements Executor {
         stdin: file.content,
         user,
       });
-      if (run.exitCode === NOT_A_FILE_EXIT) {
-        throw new NotAFileError(`not a regular file: ${path}`);
-      }
-      if (run.exitCode !== 0) {
-        throw new Error(
-          `writing ${path} in ${sandboxId} failed (exit ${run.exitCode}): ${run.stderr.text().trim()}`,
-        );
-      }
+      this.checkWriteResult(sandboxId, path, run.exitCode, run.stderr);
     }
   }
 
@@ -1595,7 +1588,7 @@ export class DockerExecutor implements Executor {
     path: string,
     user?: string,
   ): Promise<Buffer> {
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
     const run = await this.runInContainer(container, sandboxId, {
@@ -1645,7 +1638,7 @@ export class DockerExecutor implements Executor {
     user?: string,
     range?: ByteRange,
   ): Promise<void> {
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
     const stderr = new CappedBuffer(EXEC_OUTPUT_LIMIT_BYTES);
@@ -1686,7 +1679,7 @@ export class DockerExecutor implements Executor {
     content: NodeJS.ReadableStream,
     user?: string,
   ): Promise<void> {
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
     const run = await this.runInContainer(container, sandboxId, {
@@ -1696,16 +1689,25 @@ export class DockerExecutor implements Executor {
       stdin: content,
       user,
     });
-    if (run.exitCode === NOT_A_FILE_EXIT) {
+    this.checkWriteResult(sandboxId, resolved, run.exitCode, run.stderr);
+  }
+
+  private checkWriteResult(
+    sandboxId: string,
+    resolved: string,
+    exitCode: number,
+    stderr: CappedBuffer,
+  ): void {
+    if (exitCode === NOT_A_FILE_EXIT) {
       throw new NotAFileError(`not a regular file: ${resolved}`);
     }
-    if (run.exitCode !== 0) {
-      const message = run.stderr.text().trim();
+    if (exitCode !== 0) {
+      const message = stderr.text().trim();
       if (/no space left/i.test(message)) {
         throw new DiskFullError(`no space left on device: ${resolved}`);
       }
       throw new Error(
-        `writing ${resolved} in ${sandboxId} failed (exit ${run.exitCode}): ${message}`,
+        `writing ${resolved} in ${sandboxId} failed (exit ${exitCode}): ${message}`,
       );
     }
   }
@@ -1716,7 +1718,7 @@ export class DockerExecutor implements Executor {
     depth: number,
     user?: string,
   ): Promise<SandboxEntry[]> {
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
     const run = await this.runInContainer(container, sandboxId, {
@@ -1756,7 +1758,7 @@ export class DockerExecutor implements Executor {
     path: string,
     user?: string,
   ): Promise<SandboxEntry> {
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
     const run = await this.runInContainer(container, sandboxId, {
@@ -1781,7 +1783,7 @@ export class DockerExecutor implements Executor {
     path: string,
     user?: string,
   ): Promise<boolean> {
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
     const run = await this.runInContainer(container, sandboxId, {
@@ -1807,8 +1809,8 @@ export class DockerExecutor implements Executor {
     to: string,
     user?: string,
   ): Promise<SandboxEntry> {
-    const source = resolveSandboxPath(from);
-    const destination = resolveSandboxPath(to);
+    const source = resolveSandboxPath(from, user);
+    const destination = resolveSandboxPath(to, user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
     const run = await this.runInContainer(container, sandboxId, {
@@ -1829,7 +1831,7 @@ export class DockerExecutor implements Executor {
   }
 
   async remove(sandboxId: string, path: string, user?: string): Promise<void> {
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
     const run = await this.runInContainer(container, sandboxId, {
@@ -1852,7 +1854,7 @@ export class DockerExecutor implements Executor {
     sandboxId: string,
     opts: WatchDirOptions,
   ): Promise<WatchDirHandle> {
-    const resolved = resolveSandboxPath(opts.path);
+    const resolved = resolveSandboxPath(opts.path, opts.user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
     const pidfile = `/tmp/.dormice-exec-${randomUUID()}.pid`;
@@ -1913,6 +1915,7 @@ export class DockerExecutor implements Executor {
         resolved,
       ],
       deadlineSeconds: WATCH_BACKSTOP_SECONDS,
+      user: opts.user,
       stdout: new CallbackSink(onStdout),
       stderr,
     });
@@ -1946,7 +1949,7 @@ export class DockerExecutor implements Executor {
     lifecycle = new WatchProcessLifecycle({
       exit: exitInfo,
       stopProcess: () =>
-        this.signalProcess(container, sandboxId, pidfile, 'SIGKILL'),
+        this.signalProcess(container, sandboxId, pidfile, 'SIGKILL', opts.user),
       classifyFailedStop: async () => {
         try {
           const { State: state } = await deadline(

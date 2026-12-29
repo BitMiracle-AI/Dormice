@@ -38,7 +38,7 @@ function base64DecodedBytes(value: string): number {
 
 /**
  * A path inside the sandbox. Absolute, or relative — relative paths resolve
- * against /home/user, the same base execCommand's default cwd uses. NUL is
+ * against /home/user by default or /root for the root user. NUL is
  * the one byte no filesystem path can contain.
  */
 export const sandboxPathSchema = z
@@ -49,13 +49,14 @@ export const sandboxPathSchema = z
 
 /**
  * The protocol's single answer to "what does this path mean": absolute stays,
- * relative is joined to /home/user, `.`/`..`/repeated slashes normalize the
+ * relative uses the selected home, `.`/`..`/repeated slashes normalize the
  * way a kernel would (`..` above the root clamps to the root — which is the
  * container's own root, so there is nothing to escape to). Pure string logic
  * on purpose: shared/ also runs in the browser, node:path does not.
  */
-export function resolveSandboxPath(path: string): string {
-  const absolute = path.startsWith('/') ? path : `/home/user/${path}`;
+export function resolveSandboxPath(path: string, user?: string): string {
+  const home = user === 'root' ? '/root' : '/home/user';
+  const absolute = path.startsWith('/') ? path : `${home}/${path}`;
   const parts: string[] = [];
   for (const segment of absolute.split('/')) {
     if (segment === '' || segment === '.') continue;

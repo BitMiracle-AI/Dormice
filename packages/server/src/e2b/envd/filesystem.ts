@@ -85,7 +85,7 @@ export function registerFilesystemRoutes(
         // The SDK reads already_exists as makeDir() === false.
         throw connectError(
           'already_exists',
-          `already exists: ${resolveSandboxPath(body.path as string)}`,
+          `already exists: ${resolveSandboxPath(body.path as string, user)}`,
         );
       }
       return executor.statEntry(row.id, body.path as string, user);

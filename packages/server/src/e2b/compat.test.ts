@@ -1049,6 +1049,26 @@ describe('E2B envd surface', () => {
       message: "invalid username: 'nobody'",
     });
 
+    const watcher = await t.app.inject({
+      method: 'POST',
+      url: '/e2b/envd/filesystem.Filesystem/CreateWatcher',
+      headers: { ...envdHeaders(t, sandboxID), ...basic('nobody') },
+      payload: { path: '.' },
+    });
+    expect(watcher.statusCode).toBe(401);
+    const watch = await t.app.inject({
+      method: 'POST',
+      url: '/e2b/envd/filesystem.Filesystem/WatchDir',
+      headers: {
+        ...envdHeaders(t, sandboxID),
+        ...basic('nobody'),
+        'content-type': 'application/connect+json',
+      },
+      payload: enveloped({ path: '.' }),
+    });
+    expect(parseEnvelopes(watch.rawPayload)).toEqual(frames);
+    expect(t.watchers.count(sandboxID)).toBe(0);
+
     // Files face: username in the query, vetted the same way.
     const filesRefused = await t.app.inject({
       method: 'GET',
@@ -1593,13 +1613,14 @@ describe('E2B envd surface', () => {
     const t = testApp();
     const { sandboxID } = await createSandbox(t);
     const operationId = '11111111-1111-4111-8111-111111111111';
-    const create = (path: string, recursive = false) =>
+    const create = (path: string, recursive = false, user = 'user') =>
       t.app.inject({
         method: 'POST',
         url: '/e2b/envd/filesystem.Filesystem/CreateWatcher',
         headers: {
           ...envdHeaders(t, sandboxID),
           'x-dormice-watcher-operation-id': operationId,
+          authorization: `Basic ${Buffer.from(`${user}:`).toString('base64')}`,
         },
         payload: { path, recursive },
       });
@@ -1611,6 +1632,7 @@ describe('E2B envd surface', () => {
     expect(replay.json()).toEqual(first.json());
     expect(t.watchers.count(sandboxID)).toBe(1);
 
+    expect((await create('/home/user', false, 'root')).statusCode).toBe(409);
     const conflict = await create('/home/user/other');
     expect(conflict.statusCode).toBe(409);
     expect(conflict.json().code).toBe('already_exists');
@@ -2293,7 +2315,7 @@ describe('signed file URLs at the daemon root', () => {
 
     // root exists: a root-signed download passes the vet (the fake has no
     // permission model — root's real powers are the docker e2e's business).
-    await putFile(t, sandboxID, 'rooted.txt', 'root readable\n');
+    await putFile(t, sandboxID, '/root/rooted.txt', 'root readable\n');
     const rootSig = sdkSignature({
       path: 'rooted.txt',
       operation: 'read',
