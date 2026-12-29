@@ -1,11 +1,10 @@
 ---
 title: Metrics
-description: Learn how to read live metrics for a sandbox and for the host — without ever waking anything.
+description: Read live and historical measurements for sandboxes, nodes and the fleet.
 ---
 
-Dormice answers "how are things *right now*" with single snapshots —
-deliberately not a monitoring system. For history, trends, and alerting,
-point a real monitoring stack at the box.
+Use the live endpoints for a snapshot and the history endpoints to
+inspect a time window. The sampler stores readings in SQLite.
 
 One rule governs all metrics: **observation never wakes a sandbox and
 never resets its idle clock** — the same principle as listing
@@ -39,15 +38,33 @@ and the OOM kill lands when both are full. A guard that reads only the
 first half sees the wall, not the drop. The E2B `getMetrics()` shape has
 no swap field, so this pair is native-only.
 
-The E2B SDK's `getMetrics()` reads the same numbers, returned as an
-array with one sample. Either way:
+A frozen sandbox remains measurable. A stopped, archived or restoring
+sandbox has no live reading, so the native snapshot returns `null`.
+Stored samples remain available until their retention period ends.
 
-- A **frozen** sandbox is readable without waking it.
-- A **stopped** (or archived, or restoring) sandbox has no running
-  container, so the answer is honestly empty — `null` natively, an
-  empty array through E2B — never zeros pretending to be measurements.
-- The E2B SDK's `start` / `end` range parameters are accepted and
-  ignored — there is no metrics history, only now.
+## Read a time window
+
+Native history methods accept ISO timestamps. The default window ends
+now and covers one hour for a sandbox or 24 hours for a host.
+
+```ts
+const end = new Date().toISOString();
+const start = new Date(Date.now() - 2 * 3600_000).toISOString();
+const history = await client.getSandboxMetricsHistory('my-agent', { start, end });
+const host = await client.getHostMetricsHistory({ nodeId: 'node-1', start, end });
+```
+
+With the default settings each node samples every 30 seconds and retains
+sandbox readings for seven days. See [configuration](/docs/configuration)
+for the two metrics settings. Windows with more than 360 samples use
+buckets. `bucketSeconds` gives their width. The server retains per-field
+extremes so that short spikes are still visible.
+
+The E2B SDK's `getMetrics()` reads stored sandbox samples as an array.
+The HTTP endpoint accepts `start` and `end` in Unix seconds. If the window
+contains no samples but includes the current time, E2B takes one live
+reading for a running or frozen sandbox. A past window with no samples
+returns an empty array.
 
 ## Get metrics for every sandbox at once
 

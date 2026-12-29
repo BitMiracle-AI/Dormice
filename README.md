@@ -28,8 +28,8 @@ Behind a slow connection to the usual sources, add `-s -- --mirror cn`.
 The installer is idempotent — re-running it upgrades the code and repairs
 drift, and never rotates your API token. It ends by running `dor doctor`,
 a battery of read-only checks — three of them boot a real gVisor
-container — that decides whether the install actually succeeded;
-`dor doctor` can be re-run on its own at any time.
+container — that decides whether the install actually succeeded.
+For a manual check, [load the service environment first](website/content/docs/doctor.mdx).
 
 A second machine joins the same fleet with one more command
 (`--role node --gateway http://<first machine>:80`, the token in the
@@ -68,7 +68,7 @@ await client.destroySandbox('my-agent'); // destroy — the only verb that loses
 
 The wire is plain HTTP RPC (`POST /acquireSandbox`, `POST /execCommand`, …),
 so `curl` works where the SDK doesn't reach, and the `dor` CLI covers the
-operator side: `dor sandbox ls / exec / push / pull / rebuild / destroy`,
+operator side: `dor sandbox acquire / ls / exec / push / pull / meta / rebuild / destroy`,
 plus `dor doctor`. The full native surface is documented in
 [`packages/sdk`](packages/sdk/README.md), and runnable versions of these
 flows live in [`examples/`](examples/).
@@ -120,7 +120,7 @@ official package*, and has passed against a real Docker + gVisor daemon:
 | `files.list` / `exists` / `makeDir` / `rename` / `remove` | typed errors match the SDK's expectations |
 | `files.watchDir` | streamed events, and the polling watcher API the Python sync SDK uses |
 | `getHost(port)` | port proxy with wake-on-traffic (set `DORMICE_SANDBOX_DOMAIN`) |
-| `getMetrics()` | one live sample; observing never wakes a frozen sandbox |
+| `getMetrics()` | retained samples in the requested time window, without waking the sandbox |
 
 Deliberate deltas from the hosted product:
 
@@ -133,7 +133,7 @@ Deliberate deltas from the hosted product:
 - **Permanence stays the default.** Sandboxes created through the E2B
   surface get real deadlines, as E2B semantics demand; deadlines are never
   imposed on natively created sandboxes.
-- **`metadata.externalId`** turns `Sandbox.create` into Dormice's idempotent
+- **`metadata.name`** turns `Sandbox.create` into Dormice's idempotent
   acquire: the same key returns the same sandbox instead of a new one.
 - **Not implemented**, answered with an honest `unimplemented` on the
   wire: `Process/StreamInput` (the JS SDK never calls it) and xattr-based

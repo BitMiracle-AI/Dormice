@@ -122,6 +122,8 @@ describe('templates on the gateway', () => {
     const refused = await rpc(app, '/removeTemplate', { name: 'py' });
     expect(refused.statusCode).toBe(409);
     expect(refused.json().message).toContain('alice, bob on node b');
+    expect(refused.json().message).toContain('updateTemplate');
+    expect(refused.json().message).toContain('template: null');
     expect(refused.json().message).not.toContain('node c');
     expect((await rpc(app, '/listTemplates')).json().templates).toHaveLength(1);
     expect(readConfigVersion(db)).toBe(version);

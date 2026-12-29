@@ -6,8 +6,15 @@ This is the native SDK. It talks to your own Dormice daemon over its RPC API; no
 
 ## Install
 
+Until the first npm release, build the SDK from the repository root
+with Node.js 22 or later and the pinned pnpm version. The examples
+workspace links to this build.
+
 ```sh
-npm install @dormice/sdk
+pnpm install --frozen-lockfile
+pnpm --filter @dormice/sdk... build
+cd examples
+node --input-type=module -e "import { Dormice } from '@dormice/sdk'; console.log(Dormice.name)"
 ```
 
 ## Quick start
@@ -33,7 +40,7 @@ await client.writeFiles('my-agent', [
 const file = await client.readFile('my-agent', 'notes.txt');
 console.log(new TextDecoder().decode(file.content));
 
-await client.releaseSandbox('my-agent'); // destroy, idempotent
+await client.destroySandbox('my-agent'); // removes the sandbox and its disk
 ```
 
 Idle sandboxes freeze (RAM squeezed out, ~50 ms wake), then stop (disk only);
@@ -51,9 +58,10 @@ lifecycle policy is set at creation: `freezeAfterSeconds`, `stopAfterSeconds`
 | `writeFiles(userKey, files)` | Write files onto the sandbox disk (relative paths land under `/home/user`) |
 | `readFile(userKey, path)` | Read a file back as bytes |
 | `rebuildSandbox(userKey)` | Swap the container, keep `/home/user` — next use starts on the current image of its template (or the base image) |
-| `releaseSandbox(userKey)` | Destroy the sandbox (idempotent) |
+| `destroySandbox(userKey)` | Destroy the sandbox (idempotent) |
 | `registerTemplate(name, image)` | Name a Docker image on the host as a template (an upsert — re-register to upgrade) |
 | `listTemplates()` | Every registered template |
+| `updateTemplate(userKey, template)` | Change the template for the next cold wake, or pass `null` to return to the base image. The sandbox disk stays intact. |
 | `removeTemplate(name)` | Remove a template's registration; refused (409) while sandboxes use it |
 | `getHostMetrics({ nodeId? })` | One machine's snapshot: CPU, memory, swap, data disk, sandbox disks, ledger totals — at the gateway, `nodeId` names the machine |
 | `getFleetMetrics()` | The fleet's sums from the nodes' check-ins: nodes total / reachable / reported, the sandbox census, the disks' bill |
