@@ -163,6 +163,7 @@ export const settingsRoutes: FastifyPluginAsyncZod<
         // left archived rows behind with no store, pointing back at the
         // original bucket is the one repair path. Credential/region/
         // path-style changes move nothing and pass freely.
+        const version = readConfigVersion(db);
         const store = readS3Settings(db);
         const moving =
           patch.s3 === null ||
@@ -179,7 +180,7 @@ export const settingsRoutes: FastifyPluginAsyncZod<
           }
           if (held.count > 0) {
             return reply.code(400).send({
-              message: `${held.count} sandbox${held.count === 1 ? ' is' : 'es are'} archived or restoring in the current store across the fleet — restore or destroy them before ${
+              message: `${held.count} sandbox${held.count === 1 ? ' is' : 'es are'} archived or restoring, uploading or awaiting cleanup in the current store across the fleet — restore or destroy them and finish cleanup before ${
                 patch.s3 === null
                   ? 'clearing the archive store'
                   : 'moving it to another endpoint or bucket'
@@ -209,6 +210,23 @@ export const settingsRoutes: FastifyPluginAsyncZod<
             return reply.code(status).send({
               message: `the S3 store did not pass a write-read-delete probe, nothing was saved — ${probeFailure.message}`,
             });
+          }
+          // The probe yields. Check the version and the latest node
+          // readings again in the same synchronous turn as the write.
+          if (readConfigVersion(db) !== version) {
+            return reply.code(400).send({
+              message:
+                'configuration changed during the archive probe — refresh the settings before saving',
+            });
+          }
+          if (store !== null && moving) {
+            const held = archivedAcrossFleet(fleet);
+            if ('unknown' in held || held.count > 0) {
+              return reply.code(400).send({
+                message:
+                  'archive ownership changed during the probe — the current store is still in use',
+              });
+            }
           }
         }
       }
@@ -278,7 +296,8 @@ function archivedAcrossFleet(
     }
     count +=
       node.reading.sandboxes.byState.archived +
-      node.reading.sandboxes.byState.restoring;
+      node.reading.sandboxes.byState.restoring +
+      (node.reading.pendingArchives ?? 0);
   }
   return unknown.length > 0 ? { unknown: unknown.sort() } : { count };
 }

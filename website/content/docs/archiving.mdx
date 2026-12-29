@@ -95,8 +95,21 @@ half-written object. A failed restore deletes its half-built disk and
 returns the sandbox to archived; the object was never touched, so the
 retry is clean.
 
-There is one object per sandbox (`disks/<sandboxId>.tar.zst`). A
-successful restore deletes the object, and destroying an archived
-sandbox deletes it too — nothing leaks in the bucket. If you unset the
-S3 variables while sandboxes sit archived, touching one answers a 503
-naming the missing variables.
+There is one object per sandbox (`disks/<sandboxId>.tar.zst`). The node
+records a pending copy before uploading. Once the upload is confirmed the
+archived row owns the object. Restoring a disk keeps a cleanup record
+until the object store confirms deletion. If cleanup fails, the sandbox
+can still run. Reconciliation attempts the deletion again, and an explicit
+destroy will keep the row and disk if the remote cleanup still fails.
+
+Changing the endpoint or bucket requires all nodes to finish uploads,
+restore archived disks and complete cleanup first. The gateway rechecks
+the latest node readings after the settings probe. A node that started an
+archive since reporting keeps its current configuration until its archive
+work is settled. The next check-in can then apply the new configuration.
+Credential rotation for the same endpoint and bucket remains available.
+
+The `archive_pending` column defaults to false for existing rows. There
+is no rewrite of existing objects. For a rollback, finish outstanding
+uploads and remote cleanup first. The previous daemon can leave the
+additional column in place.

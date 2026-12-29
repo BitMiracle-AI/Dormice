@@ -6,12 +6,20 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_LIFECYCLE_POLICY } from '@dormice/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { type Db, migrateDb, openDb } from '../db/db';
-import { createSandbox, findByName, transition } from '../db/ledger';
+import {
+  countPendingArchives,
+  createSandbox,
+  findByName,
+  transition,
+} from '../db/ledger';
 import type { SandboxRow } from '../db/schema';
 import { WatcherTable } from '../e2b/watcher-table';
 import type { Executor } from '../executor/executor';
 import { FakeExecutor } from '../executor/fake';
 import { KeyedQueue } from '../keyed-queue';
+import { destroySandbox } from '../lifecycle';
+import { reconcile } from '../reconciler';
+import { configureNode, TEST_S3 } from '../testing';
 import { Archiver, pulseFileGrowth } from './archiver';
 import { MemStore } from './mem-store';
 import { objectKey } from './store';
@@ -300,6 +308,61 @@ describe('the swappable store provider', () => {
     current = new MemStore();
     expect(archiver.enabled()).toBe(true);
     expect(archiver.currentStore()).toBe(current);
+  });
+
+  it('pins a store through export, a failed delete and cleanup on a later pass', async () => {
+    const { db, executor, locks, store, archiver } = setup();
+    configureNode(db, { s3: TEST_S3 });
+    const move = () =>
+      configureNode(db, { s3: { ...TEST_S3, bucket: 'other' } });
+    const row = await seedStopped(db, executor, 'move');
+    const put = store.put.bind(store);
+    store.put = async (...args) => {
+      expect(countPendingArchives(db)).toBe(1);
+      expect(move).toThrow(/store change deferred/);
+      await put(...args);
+    };
+    await archiver.archive(row);
+    expect(move).toThrow(/store change deferred/);
+    expect(countPendingArchives(db)).toBe(0);
+    const drop = vi
+      .spyOn(store, 'delete')
+      .mockRejectedValue(new Error('offline'));
+    await archiver.restoreJoin(row.id);
+    expect(findByName(db, 'move')?.state).toBe('active');
+    expect(countPendingArchives(db)).toBe(1);
+    expect(move).toThrow(/store change deferred/);
+    await expect(destroySandbox(db, executor, row.id, store)).rejects.toThrow(
+      'offline',
+    );
+    expect(await executor.readFile(row.id, 'kept.txt')).toEqual(
+      Buffer.from('data of move'),
+    );
+    expect(store.has(objectKey(row.id))).toBe(true);
+    drop.mockRestore();
+    const pass = await reconcile(db, executor, locks, {
+      archiver,
+      priorSuspects: new Set(),
+    });
+    expect(pass.failures).toEqual([]);
+    expect(store.has(objectKey(row.id))).toBe(false);
+    expect(countPendingArchives(db)).toBe(0);
+    expect(move().settings.s3?.bucket).toBe('other');
+    await destroySandbox(db, executor, row.id, store);
+    expect(findByName(db, 'move')).toBeUndefined();
+  });
+
+  it('destroys an active sandbox only after removing the remote copy left by a failed delete', async () => {
+    const { db, executor, store, archiver } = setup();
+    const row = await seedStopped(db, executor, 'pending');
+    await archiver.archive(row);
+    vi.spyOn(store, 'delete').mockRejectedValueOnce(new Error('offline'));
+    await archiver.restoreJoin(row.id);
+    expect(countPendingArchives(db)).toBe(1);
+    await destroySandbox(db, executor, row.id, store);
+    expect(store.size).toBe(0);
+    expect(findByName(db, 'pending')).toBeUndefined();
+    expect(await executor.listDisks()).toEqual([]);
   });
 
   it('a transfer keeps the store it began with across a provider switch', async () => {

@@ -70,6 +70,10 @@ export const sandboxes = sqliteTable('sandboxes', {
    */
   /** JSON object; sandbox-level default envs, merged under per-command envs. */
   envs: text('envs'),
+  /** The local disk owns an upload in progress or a remote copy still to delete. */
+  archivePending: integer('archive_pending', { mode: 'boolean' })
+    .notNull()
+    .default(false),
   /** ISO 8601; the E2B timeout's absolute deadline. NULL = no deadline. */
   deadlineAt: text('deadline_at'),
   /** What the scanner does when deadlineAt passes. Non-null iff deadlineAt is. */

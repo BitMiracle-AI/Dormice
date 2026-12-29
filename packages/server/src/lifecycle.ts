@@ -5,6 +5,7 @@ import type { Db } from './db/db';
 import {
   deleteSandbox,
   findById,
+  setArchivePending,
   setPausedByUser,
   transition,
   writeShellDeath,
@@ -95,6 +96,21 @@ export async function stopSandbox(
   return transition(db, sandboxId, 'stopped');
 }
 
+/** The caller holds the sandbox slot, so a newer archive cannot reuse
+ * the same key until this delete has completed. */
+export async function clearArchiveCopy(
+  db: Db,
+  id: string,
+  store: ArchiveStore | null,
+): Promise<void> {
+  if (!store)
+    throw new Error(
+      `archive cleanup pending for ${id} but no store is configured`,
+    );
+  await store.delete(objectKey(id));
+  setArchivePending(db, id, false);
+}
+
 /**
  * The end of a sandbox's life: container and disk destroyed, row removed.
  * Same order as everything else — reality first, ledger second; a crash in
@@ -130,6 +146,8 @@ export async function destroySandbox(
     deleteSandboxMetricsSamples(db, sandboxId);
     return;
   }
+  // Forgetting the row also forgets how to finish cleanup. Do it first.
+  if (row?.archivePending) await clearArchiveCopy(db, sandboxId, store);
   await executor.destroy(sandboxId);
   watchers?.disposeSandbox(sandboxId);
   deleteSandbox(db, sandboxId);

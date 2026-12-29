@@ -2,6 +2,7 @@ import type { NodeConfigBundle, RuntimeSettings } from '@dormice/shared';
 import { eq, isNotNull } from 'drizzle-orm';
 import type { S3Settings } from '../archive/s3-store';
 import type { Db } from './db';
+import { countPendingArchives, countSandboxesByState } from './ledger';
 import {
   type RuntimeSettingsRow,
   runtimeSettings,
@@ -87,6 +88,21 @@ export function applyNodeConfig(
     ) {
       throw new Error(
         `template '${name}' is still in use on this node — detach or move the sandboxes before removing it`,
+      );
+    }
+  }
+  // A node can start an archive after its last check-in. The gateway's
+  // census is then stale. Keep the actual store until this node is clear.
+  const previous = readConfigVersion(db) === null ? null : readS3Settings(db);
+  if (
+    previous &&
+    (previous.endpoint !== settings.s3?.endpoint ||
+      previous.bucket !== settings.s3?.bucket)
+  ) {
+    const { byState } = countSandboxesByState(db);
+    if (byState.archived + byState.restoring + countPendingArchives(db) > 0) {
+      throw new Error(
+        'archive store change deferred: restore or destroy remaining archives and finish pending object cleanup first',
       );
     }
   }
