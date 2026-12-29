@@ -229,7 +229,11 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bRoutesOptions> = async (
         return `e2b/api/v2/sandboxes?${own.toString()}`;
       },
       schema: z.array(e2bListItemSchema),
-      options: { method: 'GET', credential: 'x-api-key' },
+      options: {
+        method: 'GET',
+        credential: 'x-api-key',
+        userAgent: request.headers['user-agent'],
+      },
     });
     if (silent.length > 0) {
       reply.header('retry-after', String(RETRY_AFTER_SECONDS));

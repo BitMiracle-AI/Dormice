@@ -18,6 +18,7 @@ import { objectKey } from './archive/store';
 import { loadConfig } from './config';
 import { migrateDb, openDb } from './db/db';
 import { createSandbox, findById, transition } from './db/ledger';
+import { DiskFullError } from './executor/executor';
 import { FakeExecutor } from './executor/fake';
 import { KeyedQueue } from './keyed-queue';
 import { ARCHIVE_DEFAULT_SECONDS } from './policy';
@@ -796,7 +797,7 @@ describe('POST /writeFiles and /readFile', () => {
     expect(executor.stateOf(created.sandbox.id)).toBe('running');
   });
 
-  it('maps the typed file errors onto 404, 400 and 413', async () => {
+  it('maps the typed file errors onto 404, 400, 413 and 507', async () => {
     const { app, executor } = testApp();
     const created = (await acquire(app, { name: 'alice' })).json();
 
@@ -829,6 +830,18 @@ describe('POST /writeFiles and /readFile', () => {
     expect(big.json().message).toBe(
       `file too large: /home/user/big.bin is ${size} bytes, limit ${FILE_SIZE_LIMIT_BYTES}`,
     );
+
+    executor.writeFiles = async () => {
+      throw new DiskFullError('no space left on device');
+    };
+    const file = { path: 'notes.txt', contentBase64: 'YQ==' };
+    for (const res of [
+      await rpc(app, '/writeFile', { name: 'alice', ...file }),
+      await rpc(app, '/writeFiles', { name: 'alice', files: [file] }),
+    ]) {
+      expect(res.statusCode).toBe(507);
+      expect(res.json().message).toBe('no space left on device');
+    }
   });
 
   it('rejects an over-limit write with a 400 from the schema, not a body-limit 413', async () => {

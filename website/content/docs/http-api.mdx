@@ -66,7 +66,7 @@ The [E2B compatibility surface](/docs/e2b-sdks) is a separate wire under
 | `POST /updateMetadata` | both | replace an existing sandbox's label set wholesale (`{}` clears); never wakes, never resets the idle clock | 404 unknown name |
 | `POST /listSandboxes` | both | every sandbox and its state; never wakes anything. At the gateway: every node's list, with `silent` naming any node it could not include (down, not listening yet, or too slow) — a shorter list is never mistaken for the whole fleet | — |
 | `POST /execCommand` | both | run a command, buffered | 404 unknown name, 409 archived/restoring |
-| `POST /writeFiles` | both | batch write, base64 in JSON | 404/409 as above; body over 48 MiB refused |
+| `POST /writeFiles` | both | batch write, base64 in JSON | 404/409 as above, 507 disk full, request bodies over 48 MiB refused |
 | `POST /writeFile` | both | write one file — the single form of `writeFiles` | same as `writeFiles` |
 | `POST /readFile` | both | read one file, base64 out | 404 no such file, 400 not a file, 413 over 16 MiB (names the real size) |
 | `POST /readFiles` | both | batch read, all or nothing, request order | first bad path fails the whole batch; 413 over 48 MiB total |
