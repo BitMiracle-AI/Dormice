@@ -40,7 +40,7 @@
   "domains_copy_value_label": "Copy",
   "domains_sandbox_card_title": "Sandbox domain",
   "domains_sandbox_card_desc": "The wildcard domain behind port previews: with it set, every sandbox port gets its own URL, and frozen sandboxes wake on traffic. Several domains can serve at once: aliases only take inbound traffic, while new URLs always speak the canonical domain. Lives in the ledger; changes apply immediately, no restart.",
-  "domains_sandbox_not_set": "Not set — port previews and E2B getHost() are unavailable.",
+  "domains_sandbox_not_set": "Not set — port previews are off, and the E2B SDK's getHost() then returns a host under e2b.app, which is not this deployment.",
   "domains_sandbox_set": "Set sandbox domain",
   "domains_sandbox_clear": "Clear all",
   "domains_sandbox_dialog_title": "Set the sandbox domain",

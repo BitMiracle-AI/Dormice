@@ -85,9 +85,10 @@ export interface ExecStreamOptions {
    * server-side. A returned promise MAY be awaited before the next chunk
    * (the real executor does — backpressure travels to the container; the
    * fake's in-memory source has nothing to press back on).
-   * Never called before execStream itself resolves: the caller gets to
-   * finish its own bookkeeping (write a wire start frame, register the
-   * process) knowing no output has slipped past it.
+   * May be called before execStream itself resolves — a terminal prints
+   * its prompt while the engine still answers the resize that follows its
+   * start: a caller with something to write first holds the output at a
+   * gate of its own (e2b/envd/process.ts, Start).
    */
   onStdout: (chunk: Buffer) => void | Promise<void>;
   onStderr: (chunk: Buffer) => void | Promise<void>;
@@ -188,6 +189,8 @@ export interface SandboxEntry {
   mode: number;
   owner: string;
   group: string;
+  /** Where a link leads, as an absolute path; absent on what is not a link. Listings carry it. */
+  symlinkTarget?: string;
 }
 
 /**
@@ -378,9 +381,9 @@ export interface ImportDiskOptions {
  * The executor is where lifecycle decisions become physical reality:
  * containers created, paused, stopped. The daemon's decision logic (the
  * idle scanner, acquire's wake-ups) only ever talks to this interface, so
- * the Docker+gVisor implementation can land later without touching a line
- * of that logic — and unit tests run against an in-memory fake instead of
- * a container runtime.
+ * the Docker+gVisor implementation touches no line of that logic — and
+ * unit tests run against an in-memory fake instead of a container
+ * runtime.
  */
 export interface Executor {
   /**

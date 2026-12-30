@@ -225,10 +225,17 @@ export function FileTreePane({
   sandbox,
   selected,
   onSelect,
+  leave,
 }: {
   sandbox: Sandbox;
   selected: EnvdEntry | null;
   onSelect: (entry: EnvdEntry | null) => void;
+  /**
+   * Runs a step that takes the open file out of the editor — at once, or
+   * after the operator has agreed to lose what is unsaved there (the page
+   * asks; SandboxDetailPage).
+   */
+  leave: (then: () => void) => void;
 }) {
   const [unlocked, setUnlocked] = useState(sandbox.state === 'active');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -250,6 +257,13 @@ export function FileTreePane({
     enabled: unlocked,
     active: sandbox.state === 'active',
   });
+
+  // The open file itself, or a directory above it: renaming this entry
+  // re-reads that file under its new path (or closes it).
+  const holdsOpenFile = (entry: EnvdEntry) =>
+    selected !== null &&
+    (selected.path === entry.path ||
+      selected.path.startsWith(`${entry.path}/`));
 
   // 删除/重命名后的状态收敛:命中选中文件(或其祖先目录)就清掉/跟上,
   // 展开集与焦点目录同步剪枝 — 不留指向已不存在路径的悬挂状态。
@@ -440,15 +454,25 @@ export function FileTreePane({
               setFocusDir(entry.path);
             },
             onFileClick: (entry) => {
-              onSelect(entry);
-              setFocusDir(entry.path.slice(0, entry.path.lastIndexOf('/')));
+              const open = () => {
+                onSelect(entry);
+                setFocusDir(entry.path.slice(0, entry.path.lastIndexOf('/')));
+              };
+              // Clicking the file already open takes nothing away.
+              if (entry.path === selected?.path) open();
+              else leave(open);
             },
             onDownload: (entry) =>
               mutations.download.mutate(
                 { path: entry.path, name: entry.name },
                 { onError: (error) => toast.error(error.message) },
               ),
-            onRename: setRenaming,
+            onRename: (entry) =>
+              holdsOpenFile(entry)
+                ? leave(() => setRenaming(entry))
+                : setRenaming(entry),
+            // Deleting asks its own question, and its answer covers the
+            // edit: what is being edited is what is being deleted.
             onDelete: setDeleting,
           }}
           path={HOME}

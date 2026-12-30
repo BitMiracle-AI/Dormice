@@ -40,7 +40,7 @@
   "domains_copy_value_label": "복사",
   "domains_sandbox_card_title": "샌드박스 도메인",
   "domains_sandbox_card_desc": "포트 미리 보기를 뒷받침하는 와일드카드 도메인입니다. 설정하면 샌드박스의 각 포트마다 전용 URL이 생기고, 동결된 샌드박스는 트래픽이 오면 자동으로 깨어납니다. 여러 도메인을 함께 쓸 수 있습니다: 별칭은 들어오는 트래픽만 받고, 새 URL은 항상 정식 도메인을 사용합니다. 장부에 저장되어 변경 즉시 적용되며 재시작이 필요 없습니다.",
-  "domains_sandbox_not_set": "미설정 — 포트 미리 보기와 E2B getHost()를 사용할 수 없습니다.",
+  "domains_sandbox_not_set": "미설정 — 포트 미리 보기를 사용할 수 없습니다. 이때 E2B SDK의 getHost()는 e2b.app 아래의 호스트를 반환하는데, 이 배포가 아닙니다.",
   "domains_sandbox_set": "샌드박스 도메인 설정",
   "domains_sandbox_clear": "모두 지우기",
   "domains_sandbox_dialog_title": "샌드박스 도메인 설정",

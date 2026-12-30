@@ -4,6 +4,7 @@ import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import {
   isEnvdFilesForm,
+  isSandboxWebSocket,
   parseSandboxHost,
   sandboxDomainsInForce,
 } from '@dormice/shared';
@@ -18,6 +19,11 @@ import { startExecHeartbeat } from './exec-heartbeat';
 import type { Executor } from './executor/executor';
 import type { KeyedQueue } from './keyed-queue';
 import { wakeSandbox } from './lifecycle';
+import {
+  OF_ITS_CONNECTION,
+  refuseUpgrade,
+  relayUpgrade,
+} from './upgrade-relay';
 
 /**
  * The sandbox port proxy: the server half of E2B's getHost(). A request
@@ -58,6 +64,8 @@ export interface SandboxProxyDeps {
 export interface SandboxProxy {
   /** Is this request sandbox traffic? Cheap: a Host header parse. */
   matches(req: http.IncomingMessage): boolean;
+  /** Is this offer of an upgrade one the proxy takes — a sandbox's WebSocket handshake? */
+  takesUpgrade(req: http.IncomingMessage): boolean;
   handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void;
   handleUpgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer): void;
 }
@@ -81,6 +89,16 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
           : `sandbox ${sandboxId} is paused`,
       );
     }
+    // Traffic wakes what a wake can bring back in its own time. An
+    // archive is minutes of restore, and what comes back is a cold start
+    // with nothing listening yet — so traffic does not begin one, and
+    // says why, where the wake's own refusal of an archived row read as
+    // "sandbox proxy failed".
+    if (row.state === 'archived' || row.state === 'restoring') {
+      throw new ProxyRefusal(
+        `sandbox ${sandboxId} is archived — acquire it to restore it, then start what serves this port`,
+      );
+    }
     return row;
   }
 
@@ -97,13 +115,6 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
     const parsed = parseSandboxHost(req.headers.host, domains());
     if (!parsed) throw new ProxyRefusal('not sandbox traffic');
     const before = liveRow(parsed.sandboxId);
-    // The logical gate must run first. The restore's final step needs this
-    // name's queue slot, so join it before taking the slot for the wake.
-    if (before.state === 'archived' || before.state === 'restoring') {
-      if (!deps.archiver?.enabled())
-        throw new ProxyRefusal('archive store is unavailable');
-      await deps.archiver.restoreJoin(before.id);
-    }
     const row = await locks.run(before.name, async () => {
       const fresh = liveRow(parsed.sandboxId);
       const awake = await wakeSandbox(db, executor, fresh, watchers);
@@ -119,7 +130,12 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
       return;
     }
     const body = JSON.stringify({ message });
-    res.writeHead(502, {
+    // The reason spelled out: a writeHead that threw (handleRequest's, on
+    // an answer HTTP cannot carry) may have left one on `res` before it
+    // did — Node's own for the status the app gave — and Node keeps the
+    // first: after an unchunked 200 with a Trailer, the status line read
+    // "502 OK".
+    res.writeHead(502, 'Bad Gateway', {
       'content-type': 'application/json',
       'content-length': String(Buffer.byteLength(body)),
     });
@@ -133,6 +149,11 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
       // The browser-direct file form on envd's fixed port belongs to
       // Fastify's signed door, not to a dial into the container.
       return !isEnvdFilesForm(parsed.port, req.url);
+    },
+
+    takesUpgrade(req) {
+      const parsed = parseSandboxHost(req.headers.host, domains());
+      return parsed !== null && isSandboxWebSocket(parsed.port, req);
     },
 
     handleRequest(req, res) {
@@ -150,24 +171,20 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
           return;
         }
         const { row, port, target } = resolved;
+        // The client left while its sandbox woke: its 'close' has been
+        // and gone, the listener below would wait on it for good — and
+        // the heartbeat with it, the sandbox never idle again until the
+        // app dropped a connection nobody was on (found by review,
+        // 2026-11-17).
+        if (res.destroyed) return;
         // A proxied connection is activity: warmth lives exactly as long
         // as the connection, then the idle countdown restarts.
-        const stopHeartbeat = startExecHeartbeat(
-          db,
-          row.id,
-          row.freezeAfterSeconds,
-        );
-        let settled = false;
-        const settle = () => {
-          if (settled) return;
-          settled = true;
-          stopHeartbeat();
-          try {
-            touch(db, row.id);
-          } catch {
-            // Released mid-request; the connection's ending tells the story.
-          }
-        };
+        const settle = startExecHeartbeat(db, row);
+        // An offer of an upgrade that was not taken (takesUpgrade) is a
+        // plain request by the time it is here and travels as one: with
+        // the offer still on it the app could accept, a 101 this path
+        // has nobody to hand to.
+        const { upgrade: _declined, ...headers } = req.headers;
         // Host travels unrewritten — a transparent proxy, like E2B's edge;
         // upstream servers with host allowlists (vite) configure their own.
         const upstream = httpRequest({
@@ -175,12 +192,59 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
           port: target.port,
           method: req.method,
           path: req.url,
-          headers: req.headers,
+          headers,
         });
         req.pipe(upstream);
         upstream.on('response', (upRes) => {
-          res.writeHead(upRes.statusCode ?? 502, upRes.headers);
+          // The answer is the sandbox's to write, any bytes at all, and
+          // one this server cannot repeat must not throw here: an
+          // exception in a listener is the daemon's end, and every other
+          // sandbox's streams with it. Node reads "HTTP/1.1 099" as a
+          // response and then refuses to write status 99 (measured
+          // 2026-11-17: one such answer from inside a sandbox took the
+          // process down). The app's failure is a 502, like a port
+          // nobody listens on; closing `res` lets go of the upstream.
+          // What the app says of its connection is about the one it
+          // answered on, and is not passed on: the connection this
+          // answer leaves on is this server's, shared by every sandbox
+          // of the node, and its caller — the gateway's pool — keeps it
+          // for as long as the answer says. An app that said `Keep-Alive:
+          // timeout=60` had the pool hold on past the six seconds this
+          // server closes an idle connection at, and a request sent as
+          // it closed — anyone's — was lost to a reset (10 of 120 at
+          // that moment, none with the app silent; measured 2026-11-20).
+          const headers = Object.fromEntries(
+            Object.entries(upRes.headers).filter(
+              ([name]) => !OF_ITS_CONNECTION.has(name),
+            ),
+          );
+          try {
+            res.writeHead(upRes.statusCode ?? 502, headers);
+          } catch {
+            refuse(
+              res,
+              `sandbox ${row.id} answered on port ${port} with a response HTTP cannot carry (status ${upRes.statusCode})`,
+            );
+            return;
+          }
+          // The head goes out now, not with the first byte of the body:
+          // an event stream's first byte may be minutes away, and its
+          // reader is told it is open by the head (the gateway's rule —
+          // its forward.ts has the measurement — which a head held here
+          // made moot for every sandbox port: 2 s to an app's first
+          // event was 2 s to its head through either door, 2026-11-19).
+          // An empty write, not flushHeaders(), which writes the head
+          // as UTF-8 and so re-encodes a header value the app sent as
+          // bytes.
+          res.write(Buffer.alloc(0));
           upRes.pipe(res);
+          // An answer the app did not finish — it crashed, it was
+          // restarted — is over for the client too: pipe() ends `res`
+          // only on a clean end, and a stream left open tells a browser
+          // nothing (an EventSource on it never reconnects).
+          upRes.on('close', () => {
+            if (!upRes.complete) res.destroy();
+          });
         });
         upstream.on('error', () => {
           settle();
@@ -209,54 +273,19 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
             error instanceof ProxyRefusal
               ? error.message
               : 'sandbox proxy failed';
-          socket.end(
-            `HTTP/1.1 502 Bad Gateway\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n${JSON.stringify({ message })}`,
-          );
+          refuseUpgrade(socket, 502, message);
           return;
         }
         const { row, target } = resolved;
-        const stopHeartbeat = startExecHeartbeat(
-          db,
-          row.id,
-          row.freezeAfterSeconds,
-        );
-        let settled = false;
-        const settle = () => {
-          if (settled) return;
-          settled = true;
-          stopHeartbeat();
-          try {
-            touch(db, row.id);
-          } catch {
-            // Released mid-connection.
-          }
-        };
-        const upstream = net.connect(target.port, target.host, () => {
-          // Replay the upgrade request verbatim — rawHeaders keeps the
-          // original casing and repetition the handshake may care about.
-          let raw = `${req.method} ${req.url} HTTP/1.1\r\n`;
-          for (let i = 0; i < req.rawHeaders.length; i += 2) {
-            raw += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;
-          }
-          upstream.write(`${raw}\r\n`);
-          if (head.length > 0) upstream.write(head);
-          socket.pipe(upstream);
-          upstream.pipe(socket);
-        });
-        upstream.on('error', () => {
-          settle();
-          socket.destroy();
-        });
-        // No 'error' twin here: the listener above already destroys the
-        // socket, and a destroyed socket always reaches 'close'.
-        socket.on('close', () => {
-          settle();
-          upstream.destroy();
-        });
-        upstream.on('close', () => {
-          settle();
-          socket.destroy();
-        });
+        // The client left while its sandbox woke (handleRequest's rule).
+        if (socket.destroyed) return;
+        // The relay ends both connections (below); the heartbeat stops
+        // with the client's.
+        socket.once('close', startExecHeartbeat(db, row));
+        // The handshake goes to the app as it came, and the two are
+        // joined only if the app switches protocols (upgrade-relay.ts
+        // has what joining them unasked cost).
+        relayUpgrade(req, socket, head, net.connect(target.port, target.host));
       })();
     },
   };

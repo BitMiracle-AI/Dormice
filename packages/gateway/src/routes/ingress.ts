@@ -1,10 +1,10 @@
+import { httpError } from '@dormice/server/http-error';
 import {
   getIngressResponseSchema,
   setIngressRequestSchema,
   setIngressResponseSchema,
 } from '@dormice/shared';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
-import { httpError } from '../http-error';
 import { type Ingress, UnmanagedIngressFileError } from '../ingress';
 
 export interface IngressRoutesOptions {

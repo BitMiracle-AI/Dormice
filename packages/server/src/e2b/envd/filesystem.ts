@@ -26,6 +26,10 @@ export function entryInfoJson(entry: SandboxEntry) {
     owner: entry.owner,
     group: entry.group,
     modifiedTime: entry.modifiedTime,
+    // envd's own field for it (EntryInfo.symlink_target).
+    ...(entry.symlinkTarget === undefined
+      ? {}
+      : { symlinkTarget: entry.symlinkTarget }),
   };
 }
 

@@ -26,6 +26,7 @@ import { registerE2bCompat } from './e2b';
 import { ProcessTable } from './e2b/process-table';
 import { WatcherTable } from './e2b/watcher-table';
 import type { Executor } from './executor/executor';
+import { statusOf } from './http-error';
 import type { KeyedQueue } from './keyed-queue';
 import { envdTokenRoutes } from './routes/envd-token';
 import { hostRoutes } from './routes/host';
@@ -147,16 +148,39 @@ export function buildApp({
   // sockets only.
   const proxy = createSandboxProxy({ db, executor, locks, watchers, archiver });
   const serverFactory: FastifyServerFactory = (handler) => {
-    const server = http.createServer((req, res) => {
-      if (proxy.matches(req)) proxy.handleRequest(req, res);
-      else handler(req, res);
-    });
-    // Fastify itself never handles upgrades; sandbox WebSockets (dev
-    // servers' HMR, notebooks) are the proxy's, everything else is cut.
+    const server = http.createServer(
+      {
+        // Only a sandbox's WebSocket handshake is an upgrade here: any
+        // other request that offers one (h2c, from the JDK's HttpClient
+        // or `curl --http2`) is answered as the request it is — by the
+        // proxy for a sandbox host, by the router otherwise — not cut
+        // with no reply (the gateway's app.ts has the finding).
+        shouldUpgradeCallback: (req) => proxy.takesUpgrade(req),
+      },
+      (req, res) => {
+        if (proxy.matches(req)) proxy.handleRequest(req, res);
+        else handler(req, res);
+      },
+    );
+    // Sandbox WebSockets (dev servers' HMR, notebooks) are the proxy's;
+    // what an older Node hands over regardless of the option is cut.
     server.on('upgrade', (req, socket, head) => {
-      if (proxy.matches(req)) proxy.handleUpgrade(req, socket, head);
+      if (proxy.takesUpgrade(req)) proxy.handleUpgrade(req, socket, head);
       else socket.destroy();
     });
+    // No limit on how long a request may take to arrive: Fastify's own
+    // default, which it writes only onto a server it made itself — one a
+    // factory made keeps Node's, 300 seconds for the whole request, body
+    // included. An upload still arriving then was answered 408 and cut,
+    // however steadily its bytes came, and every retry died at the same
+    // mark: any file that takes a client more than five minutes to send,
+    // through the envd face, a signed URL or a sandbox's own port
+    // (measured 2026-11-18: a steady upload cut at the limit's first
+    // check). What an upload may cost is the disk's to say, and how long
+    // one may hang, the in-container deadline's (docker-scripts.ts
+    // STREAM_FILE_OP_TIMEOUT_SECONDS); a request's head is still due in
+    // Node's sixty seconds.
+    server.requestTimeout = 0;
     return server;
   };
   const app = fastify({
@@ -189,7 +213,7 @@ export function buildApp({
   // validation failures leak its native multi-field shape on routes that
   // declare no error schema — two error dialects on one API.
   app.setErrorHandler((error: FastifyError, request, reply) => {
-    const status = error.statusCode ?? 500;
+    const status = statusOf(error);
     if (status >= 500) {
       // 4xx name the caller's mistake and are expected traffic; 5xx are ours.
       request.log.error(error, 'request failed');

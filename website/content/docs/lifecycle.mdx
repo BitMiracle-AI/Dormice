@@ -52,7 +52,7 @@ await client.acquireSandbox('my-agent', {
 | --- | --- | --- |
 | `freezeAfterSeconds` | 10 minutes | — (freezing is always on) |
 | `stopAfterSeconds` | 3 days | never stop |
-| `archiveAfterSeconds` | 7 days when S3 is configured, otherwise never | never archive |
+| `archiveAfterSeconds` | never, until an archive store is configured and the default switched on ([Archiving](/docs/archiving)) | never archive |
 
 Because all three count on the same clock, they must be ordered:
 freeze ≤ stop ≤ archive.
@@ -69,9 +69,9 @@ freeze ≤ stop ≤ archive.
   daemon without S3 configured, a policy asking to archive is rejected
   outright rather than silently stored.
 - **Your explicit values win over defaults.** If you push
-  `stopAfterSeconds` past the 7-day archive default, the archive
-  threshold follows it instead of turning your valid setting into an
-  ordering error.
+  `stopAfterSeconds` past the archive threshold in force (the fleet's
+  default, once one is switched on), the threshold follows it instead of
+  turning your valid setting into an ordering error.
 
 A background scanner checks every `DORMICE_SCAN_INTERVAL_SECONDS`
 (default 60) and moves each idle sandbox down at most one state per
@@ -90,9 +90,12 @@ await client.updatePolicy('my-agent', { stopAfterSeconds: null });
 ```
 
 It is a patch: fields you omit keep their current values, and `null`
-still means "never take that step". The merged result is validated by
-the same rules as at creation (ordering included), so an update can
-never produce a policy that creation would have refused.
+still means "never take that step". One field follows another: a stop
+you set moves an archive threshold you did not name — never stop means
+never archive, and a stop pushed past the archive threshold takes it
+along — exactly as at creation. The merged result is validated by the
+same rules as at creation (ordering included), so an update can never
+produce a policy that creation would have refused.
 
 **Note:** Changing the policy is not sandbox activity. Nothing is woken
 and the idle clock is not reset — the new thresholds apply immediately,
@@ -112,11 +115,13 @@ wake — and never decays to a cold start. Its processes are never killed
 by idleness; they suspend and resume mid-flight, indefinitely. See
 [Resident agents](/docs/resident-agents) for the full pattern.
 
-The one exception: after you [re-register the sandbox's
-template](/docs/templates#update-a-template) onto a new image, its next
-wake swaps the container for one built from that image — a one-time
-cold start that replaces the suspended processes. You asked for the
-upgrade; the wake is when it lands.
+The exceptions are changes you make to what the sandbox runs on: after
+you [re-register its template](/docs/templates#update-a-template) onto a
+new image — or re-point the fleet's base image under a sandbox that has
+no template, or change its CPU or memory (its own, or the fleet's
+default when it follows that) — its next wake swaps the container for a
+new one: a one-time cold start that replaces the suspended processes.
+You asked for the change; the wake is when it lands.
 
 ## What counts as activity
 
@@ -135,8 +140,9 @@ Sandboxes created through the [E2B surface](/docs/e2b-sdks) additionally
 carry an absolute deadline (`timeoutMs`), because E2B semantics require
 one: at the deadline the sandbox is killed — or parked, with
 `lifecycle: { onTimeout: 'pause' }`. Activity does not extend a deadline;
-only `create`, `connect`, and `setTimeout()` do. The deadline rule runs
-before the idle rules above.
+only `create`, `connect`, and `setTimeout()` do. A sandbox you `pause()`
+has no deadline while it is paused: `connect` brings it back with a new
+one. The deadline rule runs before the idle rules above.
 
 Natively created sandboxes never get a deadline — permanence is the
 native default, and the E2B compatibility layer never imposes deadlines

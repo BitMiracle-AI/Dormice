@@ -1,14 +1,15 @@
+import { statusOf } from '@dormice/server/http-error';
 import type { KeyedQueue } from '@dormice/server/keyed-queue';
-import { sandboxNameSchema } from '@dormice/shared';
+import { decodeListCursor, sandboxNameSchema } from '@dormice/shared';
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import type { AskVerb } from '../ask';
-import { decodeCursor, encodeCursor, mergePages } from '../cursor';
+import { mergePages } from '../cursor';
 import type { Db } from '../db/db';
 import { readSettings } from '../db/settings';
 import type { TemplateClaims } from '../db/templates';
-import { relay } from '../errors';
+import { forwarded, RETRY_FINDS_IT } from '../errors';
 import type { Finder } from '../find';
 import type { Fleet, NodeState } from '../fleet';
 import { forwardStream, replay } from '../forward';
@@ -71,14 +72,16 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bRoutesOptions> = async (
     (_request, body, done) => done(null, body),
   );
   app.setErrorHandler((error: FastifyError, request, reply) => {
-    const status = error.statusCode ?? 500;
+    const status = statusOf(error);
     if (status >= 500) request.log.error(error, 'request failed');
     reply.code(status).send({ code: status, message: error.message });
   });
+  // The daemon's answer for a call nobody serves (its e2b/control.ts
+  // has why it is not 404).
   app.setNotFoundHandler((request, reply) => {
-    reply.code(404).send({
-      code: 404,
-      message: `route ${request.method} ${request.url} not found`,
+    reply.code(501).send({
+      code: 501,
+      message: `${request.method} ${request.url} is not implemented by Dormice`,
     });
   });
 
@@ -97,23 +100,6 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bRoutesOptions> = async (
   const send = (reply: FastifyReply, code: number, message: string) =>
     reply.code(code).send({ code, message });
 
-  /** From the hijack on the raw response is the gateway's to finish, in E2B's dialect (errors.ts relay). */
-  const forwarded = (
-    request: FastifyRequest,
-    reply: FastifyReply,
-    tail: string,
-    step: () => Promise<void>,
-  ) => {
-    reply.hijack();
-    return relay(reply.raw, 'control', request.log, step, (error) => ({
-      status: 502,
-      message: `${error.message}${tail}`,
-    }));
-  };
-
-  const RETRY_FINDS_IT =
-    ' — retry: if the sandbox was built, the node answers for it';
-
   /** `placed`: pick() chose the node for a new name (counted there) — false for a name found on it, a wake. */
   function create(
     request: FastifyRequest,
@@ -123,7 +109,7 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bRoutesOptions> = async (
     body: Buffer | undefined,
     placed: boolean,
   ) {
-    return forwarded(request, reply, RETRY_FINDS_IT, async () => {
+    return forwarded('control', request, reply, RETRY_FINDS_IT, async () => {
       const answer = await forwardCreate(finder.cache, request, reply.raw, {
         target,
         token,
@@ -148,74 +134,79 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bRoutesOptions> = async (
     return placement.node;
   }
 
-  app.post('/sandboxes', async (request, reply) => {
-    const body = request.body as Buffer | undefined;
-    const parsed = parseJson(body) as
-      | { templateID?: unknown; metadata?: { name?: unknown } }
-      | undefined;
-    const template = parsed?.templateID;
-    const release =
-      typeof template === 'string' &&
-      template !== 'base' &&
-      template !== readSettings(db).baseImage
-        ? templates.claim(template)
-        : undefined;
-    if (release === null) {
-      return send(
-        reply,
-        404,
-        `template '${template}' is unavailable or being removed`,
-      );
-    }
-    try {
-      if (parsed?.metadata?.name !== undefined) {
-        // Judged by the wire's own rule before any node is asked (native.ts
-        // nameOf has why); the node's stricter E2B pattern still answers its
-        // own 400, relayed as it came.
-        const judged = sandboxNameSchema.safeParse(parsed.metadata.name);
-        if (!judged.success) {
-          return send(
-            reply,
-            400,
-            `invalid metadata.name: ${judged.error.issues[0]?.message ?? 'refused by the wire'}`,
-          );
-        }
-        const name = judged.data;
-        return await locks.run(name, async () => {
-          // A client that left while waiting for the slot asks nobody
-          // (native.ts acquire has why).
-          if (clientGone(reply)) return reply;
-          // Confirmed with the cached node first (find.ts byName has why):
-          // the daemon's create builds what it does not find.
-          const found = verdict(
-            await finder.byName(name, { confirm: true }),
-            `sandbox "${name}"`,
-          );
-          if (found.kind === 'refuse') {
-            return refuse(reply, found, (message) => ({
-              code: found.status,
-              message,
-            }));
-          }
-          if (found.kind === 'node') {
-            return create(request, reply, found.node, name, body, false);
-          }
-          const target = placeOrRefuse(reply);
-          if (target === null) return reply;
-          return create(request, reply, target, name, body, true);
-        });
+  // The daemon's two spellings of create (its e2b/control.ts has why).
+  for (const url of ['/sandboxes', '/v2/sandboxes'])
+    app.post(url, async (request, reply) => {
+      const body = request.body as Buffer | undefined;
+      const parsed = parseJson(body) as
+        | { templateID?: unknown; metadata?: { name?: unknown } }
+        | undefined;
+      // A template named for this create may be removed while it is on its
+      // way to the node: the claim keeps the reference alive until the
+      // answer, so the removal either waits or never happens (templates.ts).
+      const template = parsed?.templateID;
+      const release =
+        typeof template === 'string' &&
+        template !== 'base' &&
+        template !== readSettings(db).baseImage
+          ? templates.claim(template)
+          : undefined;
+      if (release === null) {
+        return send(
+          reply,
+          404,
+          `template '${template}' is unavailable or being removed`,
+        );
       }
-      const target = placeOrRefuse(reply);
-      if (target === null) return reply;
-      return await create(request, reply, target, null, body, true);
-    } finally {
-      release?.();
-    }
-  });
+      try {
+        if (parsed?.metadata?.name !== undefined) {
+          // Judged by the wire's own rule before any node is asked (native.ts
+          // nameOf has why); the node's stricter E2B pattern still answers its
+          // own 400, relayed as it came.
+          const judged = sandboxNameSchema.safeParse(parsed.metadata.name);
+          if (!judged.success) {
+            return send(
+              reply,
+              400,
+              `invalid metadata.name: ${judged.error.issues[0]?.message ?? 'refused by the wire'}`,
+            );
+          }
+          const name = judged.data;
+          return await locks.run(name, async () => {
+            // A client that left while waiting for the slot asks nobody
+            // (native.ts acquire has why).
+            if (clientGone(reply)) return reply;
+            // Confirmed with the cached node first (find.ts byName has why):
+            // the daemon's create builds what it does not find.
+            const found = verdict(
+              await finder.byName(name, { confirm: true }),
+              `sandbox "${name}"`,
+            );
+            if (found.kind === 'refuse') {
+              return refuse(reply, found, (message) => ({
+                code: found.status,
+                message,
+              }));
+            }
+            if (found.kind === 'node') {
+              return create(request, reply, found.node, name, body, false);
+            }
+            const target = placeOrRefuse(reply);
+            if (target === null) return reply;
+            return create(request, reply, target, name, body, true);
+          });
+        }
+        const target = placeOrRefuse(reply);
+        if (target === null) return reply;
+        return await create(request, reply, target, null, body, true);
+      } finally {
+        release?.();
+      }
+    });
 
-  // The list across nodes: every askable node is asked its own page from
-  // its own offset (cursor.ts carries every node's), the pages are merged
-  // newest first and cut at the caller's limit. A node the answer would
+  // The list across nodes: every askable node is asked what it holds
+  // after the cursor (cursor.ts — one cursor, the nodes' own), the pages
+  // are merged newest first and cut at the caller's limit. A node the answer would
   // lack is a 503 naming it, not a shorter list: this wire is a bare
   // array with nowhere to say what is missing, and the SDK's paginator
   // would take a partial page for the whole fleet. The daemon judges
@@ -233,24 +224,18 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bRoutesOptions> = async (
       );
     }
     const token_ = query.get('nextToken');
-    const offsets =
-      token_ === null || token_ === '' ? {} : decodeCursor(token_);
-    if (offsets === null) {
+    if (token_ !== null && token_ !== '' && decodeListCursor(token_) === null) {
       return send(
         reply,
         400,
         'invalid nextToken — pass back the x-next-token of the previous page unchanged',
       );
     }
-    query.delete('nextToken');
+    // The cursor goes to every node as it came: it names a sandbox, and
+    // each node answers what it holds after it (cursor.ts).
     query.set('limit', String(limit.data));
     const { answers, silent } = await askEach(fleet, ask, {
-      verb: (node) => {
-        const own = new URLSearchParams(query);
-        const offset = offsets[node.id] ?? 0;
-        if (offset > 0) own.set('nextToken', String(offset));
-        return `e2b/api/v2/sandboxes?${own.toString()}`;
-      },
+      verb: `e2b/api/v2/sandboxes?${query.toString()}`,
       schema: z.array(e2bListItemSchema),
       options: {
         method: 'GET',
@@ -272,15 +257,13 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bRoutesOptions> = async (
     }
     const page = mergePages(
       answers.map((a) => ({
-        nodeId: a.node.id,
         items: a.value,
         more: a.headers.get('x-next-token') !== null,
       })),
-      offsets,
       limit.data,
     );
     if (page.next !== null) {
-      reply.header('x-next-token', encodeCursor(page.next));
+      reply.header('x-next-token', page.next);
     }
     return reply.code(200).send(page.items);
   });
@@ -301,13 +284,13 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bRoutesOptions> = async (
     const { node, name } = judged;
     // Only the kill itself — DELETE /sandboxes/<id>, nothing deeper — is
     // captured and learned from (routes/destroy.ts has what is learned).
-    // A DELETE on a sub-route the node lacks answers the same 404 shape as
-    // a kill of an unknown id (measured 2026-09-12 with
-    // DELETE /sandboxes/<id>/bogus). The kill takes the name's slot like
-    // the native destroy (the daemon's own kill does too).
+    // A DELETE on a sub-route is not a kill, whatever it answers: one
+    // the node does not serve is its 501, and a 404 from one it does is
+    // about that route. The kill takes the name's slot like the native
+    // destroy (the daemon's own kill does too).
     if (request.method === 'DELETE' && isKill(request)) {
       return locks.run(name ?? id, () =>
-        forwarded(request, reply, ' — retry', async () => {
+        forwarded('control', request, reply, ' — retry', async () => {
           const answer = await forwardDestroy(
             finder.cache,
             request,
@@ -324,7 +307,7 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bRoutesOptions> = async (
         }),
       );
     }
-    return forwarded(request, reply, ' — retry', async () => {
+    return forwarded('control', request, reply, ' — retry', async () => {
       const status = await forwardStream(request.raw, reply.raw, {
         target: { endpoint: node.endpoint, token },
         credential: 'x-api-key',
@@ -335,13 +318,22 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bRoutesOptions> = async (
   };
   // Every method, not the ones this build of the daemon happens to serve:
   // the node answers for its own routes (e2b 2.31 already PUTs
-  // /sandboxes/:id/network, which the daemon 404s — its 404, not the
-  // gateway's, is the honest one). The path reaches the node exactly as
+  // /sandboxes/:id/network, which the daemon does not serve — its 501,
+  // not an answer made up here, is the honest one). The path reaches the
+  // node exactly as
   // written (forward.ts dispatch), so a sub-route is a sub-route there
   // too, never a create resolved out of dot segments.
   const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
   app.route({ method: [...methods], url: '/sandboxes/:id', handler: byId });
   app.route({ method: [...methods], url: '/sandboxes/:id/*', handler: byId });
+  // What e2b ≥ 2.51 addresses by id under /v2 (connect): found and
+  // forwarded the same way. Not the bare /v2/sandboxes/:id — nothing is
+  // served there, and a DELETE on it must not be taken for a kill.
+  app.route({
+    method: [...methods],
+    url: '/v2/sandboxes/:id/*',
+    handler: byId,
+  });
 };
 
 /** The kill route exactly: `/sandboxes/<id>` with nothing after the id. */

@@ -64,6 +64,24 @@ Everything above runs on any OS. By default the daemon uses an
 in-memory fake executor, so no Docker, no Linux, and no root are needed
 for development.
 
+To run the platform by hand, start both processes — a daemon does not
+listen until it has taken its configuration from a gateway:
+
+```sh
+export DORMICE_API_TOKEN=$(openssl rand -hex 32)
+DORMICE_GATEWAY_DB_PATH=$PWD/data/gateway.db DORMICE_BASE_IMAGE=fake-base \
+  DORMICE_GATEWAY_NODE_CPU_LIMIT_PCT=100 node packages/gateway/dist/main.js &
+node packages/server/dist/main.js &
+```
+
+The gateway answers on 3677 (the console at `/console`), the daemon on
+3676, both databases under `./data`. Started together, the daemon's first
+check-in may find the gateway not yet up; it tries again fifteen seconds
+later, and sandboxes can be created from then on. `DORMICE_BASE_IMAGE` is the image a
+sandbox boots from — the fake executor needs only the name, but without
+one every create is refused. The CPU line turns off the placement gate
+that would refuse new sandboxes while the laptop itself is busy.
+
 ### Real-sandbox tests
 
 The Docker + gVisor executor is verified by a contract suite — the same
@@ -72,7 +90,7 @@ Linux host with root, gVisor (`runsc`) installed, and a base image
 built, and is skipped automatically everywhere else, including CI:
 
 ```sh
-DORMICE_DOCKER_CONTRACT=1 DORMICE_BASE_IMAGE=<image> pnpm --filter @dormice/server test
+DORMICE_DOCKER_CONTRACT=1 DORMICE_DOCKER_CONTRACT_IMAGE=<image> pnpm --filter @dormice/server test
 ```
 
 Real-hardware verification happens before every release.

@@ -860,8 +860,9 @@ describe('the observability verbs over a real daemon', () => {
     // suite in this run, and another suite's write (settings-hot's domain
     // edits) can count the version up between two reads here — CI saw 22
     // where +1 said 21 (2026-09-14). The node's proof keeps its shape:
-    // settled() returns once node A reports the gateway's current version,
-    // which is at least the one this write produced.
+    // settled() returns once node A reports the version the gateway had
+    // when it was asked, or a later one — at least the one this write
+    // produced.
     expect(after.configVersion).toBeGreaterThan(before.configVersion);
     expect(await settled()).toBeGreaterThanOrEqual(after.configVersion);
     // Restore: the exam's gateway is shared by every suite in this run.

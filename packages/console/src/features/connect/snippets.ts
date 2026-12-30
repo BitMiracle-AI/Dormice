@@ -13,6 +13,7 @@ const sandbox = await Sandbox.create({
   sandboxUrl: '${origin}/e2b/envd',
   // ${m.connect_snippet_e2b_comment()}
   metadata: { name: 'my-project' },
+  lifecycle: { onTimeout: 'pause' },
 });
 
 const result = await sandbox.commands.run('echo hello from dormice');`;

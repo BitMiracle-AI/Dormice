@@ -47,9 +47,10 @@ core job is keeping the two in agreement.**
   During normal operation, a new sandbox ID stays reserved through the
   first ledger write, so a long creation can span several cleanup passes.
 
-There is deliberately no cluster mode, no external database, no queue.
-The schema carries the fields sharding would need (node IDs, endpoints),
-but today the simplicity is the feature.
+There is deliberately no external database and no queue. A fleet is this
+same daemon on several machines behind one gateway —
+[the last section](#when-dormice-is-the-wrong-tool) says what that does
+and does not give you.
 
 ## What a sandbox is
 
@@ -123,8 +124,10 @@ older than their template's current one; the console shows it as an
      iptables) or each other (`icc: false`).
   4. Containers may vanish at any time; only the disk is the sandbox.
 - **Credentials never downgrade.** The API token must be 32+ characters
-  and is compared in constant time. The E2B surface derives per-sandbox
-  access tokens from it (HMAC, stateless). The web console trades it
+  and is compared in constant time. The E2B surface gives each sandbox
+  an access token of its own, derived from a secret the node keeps in
+  its database (HMAC, stateless) — not from the API token, so rotating
+  one does not change the other. The web console trades the API token
   once for an httpOnly session cookie and never stores it anywhere page
   JavaScript can read.
 - **Sandbox preview URLs are deliberately unauthenticated** (the

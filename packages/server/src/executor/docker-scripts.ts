@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import type { SandboxEntry, WatchEvent } from './executor';
 
 /**
@@ -40,11 +41,21 @@ export const WRITE_FILE_SCRIPT = [
   'mkdir -p -- "$(dirname -- "$1")" && exec cat > "$1"',
 ].join('\n');
 
-/** $1 = absolute path, $2 = size limit in bytes. Size gate before content: an over-limit file is refused, never truncated. */
+/**
+ * $1 = absolute path, $2 = size limit in bytes. Size gate before content: an over-limit file is refused, never truncated.
+ *
+ * -L: the size is the file's the cat below opens, as the two tests above
+ * follow the path too. Without it a link was sized as the link — a few
+ * dozen bytes, whatever it points at — and passed the gate: the whole
+ * file was then pumped through the exec and dropped past the cap, and
+ * one larger than a minute's pumping failed as the deadline's exit 137
+ * (measured on a plain container, 2026-11-20: a link to a 40 GiB file,
+ * 60 s and a 500 where the file itself is refused in 0.2 s).
+ */
 export const READ_FILE_SCRIPT = [
   `[ -e "$1" ] || exit ${NO_SUCH_FILE_EXIT}`,
   `[ -f "$1" ] || exit ${NOT_A_FILE_EXIT}`,
-  'size=$(stat -c %s -- "$1") || exit 1',
+  'size=$(stat -L -c %s -- "$1") || exit 1',
   `[ "$size" -le "$2" ] || { echo "$size" >&2; exit ${TOO_LARGE_EXIT}; }`,
   'exec cat -- "$1"',
 ].join('\n');
@@ -78,17 +89,56 @@ export const READ_FILE_RANGE_SCRIPT = [
  * $1 = absolute dir, $2 = depth. One NUL-terminated record per entry, tab
  * separated with the path last, so a path containing tabs still parses
  * (nothing else can contain a tab, and a path cannot contain a NUL).
+ *
+ * -H: the path asked about is followed when it is a link, as the two
+ * tests above it follow it — without it a linked directory passed both
+ * and then listed nothing: `/bin`, `/lib` and `/sbin` are links on the
+ * stock image, and so is every package a pnpm install leaves in
+ * node_modules. Links met below it are not followed (-H is the
+ * command-line argument's alone), so a listing never walks out of the
+ * tree it was asked for. Real envd lists the same way: the root
+ * resolved, the walk not.
+ *
+ * %Y, not %y: an entry that is a link is typed by what it points at — as
+ * STAT_SCRIPT types the same path, and as real envd's listing does —
+ * while the walk still does not go through it. Typed as a link it was
+ * neither file nor directory to anyone downstream, and both official
+ * SDKs drop an entry of no type: `files.list('node_modules/.bin')` came
+ * back empty, a venv's `bin` without its `python`, `/usr/bin` dozens
+ * short (found by review, 2026-11-19). A link to nothing, or to itself,
+ * stays untyped (%Y prints N, L).
+ *
+ * And a link says that it is one: %l, what it points at, a string of its
+ * own after the record (a link's text may hold any byte a path may, the
+ * tab included; empty for what is not a link). Typed by its target
+ * alone, a linked directory is indistinguishable from a directory, and a
+ * caller that walks a tree one listing at a time — the way every file
+ * tree is drawn — cannot tell a link back to an ancestor from a
+ * directory to descend into: one `self -> .` in a project turned a walk
+ * of 6 listings into 288, two into one that had not ended after a
+ * minute (measured 2026-11-20 with a product's own walker). Real envd
+ * carries the same field (EntryInfo.symlink_target).
  */
 export const LIST_DIR_SCRIPT = [
   `[ -e "$1" ] || exit ${NO_SUCH_FILE_EXIT}`,
   `[ -d "$1" ] || exit ${NOT_A_DIR_EXIT}`,
-  `exec find "$1" -mindepth 1 -maxdepth "$2" -printf '%y\\t%s\\t%T@\\t%m\\t%u\\t%g\\t%p\\0'`,
+  `exec find -H "$1" -mindepth 1 -maxdepth "$2" -printf '%Y\\t%s\\t%T@\\t%m\\t%u\\t%g\\t%p\\0%l\\0'`,
 ].join('\n');
 
-/** $1 = absolute path. --printf, not -c: only --printf interprets \t. */
+/**
+ * $1 = absolute path. --printf, not -c: only --printf interprets \t.
+ *
+ * -L: a link is what it points at, as it is to the test above and to
+ * every script that opens the path — and to real envd, whose Stat types
+ * a link by its target and whose download opens it. Without it a link
+ * to a file was typed neither file nor directory and its download
+ * refused as "not a regular file" (`/etc/os-release`, a venv's
+ * `bin/python`), while the native readFile of the same path read it. A
+ * link to nothing is still "no such file": the test above follows too.
+ */
 export const STAT_SCRIPT = [
   `[ -e "$1" ] || exit ${NO_SUCH_FILE_EXIT}`,
-  `exec stat --printf '%F\\t%s\\t%Y\\t%a\\t%U\\t%G' -- "$1"`,
+  `exec stat -L --printf '%F\\t%s\\t%Y\\t%a\\t%U\\t%G' -- "$1"`,
 ].join('\n');
 
 /** $1 = absolute path. Exists (whatever it is) -> "already there", else mkdir -p. */
@@ -97,22 +147,51 @@ export const MAKE_DIR_SCRIPT = [
   'exec mkdir -p -- "$1"',
 ].join('\n');
 
-/** $1 = source, $2 = destination. -T = rename(2) semantics: never "move into". */
+/**
+ * $1 = source, $2 = destination. -T = rename(2) semantics: never "move
+ * into". The destination's directories are made first, as a write makes
+ * its own and as real envd's Move does (move.go: EnsureDirs, then
+ * os.Rename) — `rename('a.txt', 'archive/2026/a.txt')` is one call there.
+ */
 export const MOVE_SCRIPT = [
   `[ -e "$1" ] || exit ${NO_SUCH_FILE_EXIT}`,
-  'exec mv -T -- "$1" "$2"',
+  'mkdir -p -- "$(dirname -- "$2")" && exec mv -T -- "$1" "$2"',
 ].join('\n');
 
-export const REMOVE_SCRIPT = [
-  `[ -e "$1" ] || exit ${NO_SUCH_FILE_EXIT}`,
-  'exec rm -rf -- "$1"',
-].join('\n');
+/**
+ * $1 = absolute path. What is not there is removed already: real envd's
+ * Remove is os.RemoveAll, which says nothing about a path that does not
+ * exist, and the official SDK's own suite removes one and expects quiet.
+ */
+export const REMOVE_SCRIPT = 'exec rm -rf -- "$1"';
 
 /**
  * A watcher may outlive any one request, but not the sandbox's day — the
  * same backstop as e2b-surface execs, physical cleanup only.
  */
 export const WATCH_BACKSTOP_SECONDS = 24 * 60 * 60;
+
+/**
+ * The longest line a watcher may print, and the most it may say before
+ * its watches stand, in characters as the parser holds them. A line of
+ * inotifywait's is its event names, a bar and a path — under five
+ * kilobytes at the longest path the kernel takes — and all it says while
+ * setting up is a sentence.
+ *
+ * The program is run from the sandbox's own files, though, and a sandbox
+ * has root: `inotifywait` there is whatever the sandbox made it. What it
+ * prints is kept until a line ends, and one that never ended a line had
+ * every byte kept, joined and searched again from the start at each
+ * chunk — on the daemon's one thread, where every other sandbox's caller
+ * then waited: a command that took 3 ms took 2 s half a minute into such
+ * a watch, and 10 s a minute after its client had closed it and the
+ * program had stepped out of the stop's signal; printed as long lines
+ * into a watcher that is polled, the same program ran the daemon out of
+ * memory (measured 2026-11-20: the official SDK's watchDir through the
+ * gateway, the daemon's parser behind a stand-in dockerd). Past this the
+ * output is not inotifywait's, and the watch ends saying so.
+ */
+export const WATCH_LINE_LIMIT_CHARS = 8 * 1024;
 
 /**
  * $1 = pidfile, $2 = recursive flag (`-r` or empty), $3 = watched dir.
@@ -212,8 +291,11 @@ export const SIGNAL_SCRIPT = [
  */
 export const PTY_WRAPPER = ['echo "$$" > "$1"', 'exec bash -i -l'].join('\n');
 
-/** One `find -printf` record (see LIST_DIR_SCRIPT) -> entry. */
-export function entryFromFindRecord(record: string): SandboxEntry {
+/**
+ * One `find -printf` record and the link text that follows it (see
+ * LIST_DIR_SCRIPT) -> entry.
+ */
+export function entryFromFindRecord(record: string, link = ''): SandboxEntry {
   const fields = record.split('\t');
   const [kind = '', size = '', mtime = '', mode = '', owner = '', group = ''] =
     fields;
@@ -228,6 +310,13 @@ export function entryFromFindRecord(record: string): SandboxEntry {
     mode: Number.parseInt(mode, 8),
     owner,
     group,
+    // Where the link leads, as a path: its text read from the directory
+    // it sits in. One step — real envd follows every further link to the
+    // end, which costs a process per link here and tells a walker
+    // nothing more.
+    ...(link === ''
+      ? {}
+      : { symlinkTarget: posix.resolve(posix.dirname(path), link) }),
   };
 }
 

@@ -9,7 +9,7 @@ Not wired into `pnpm test` or CI: it needs a Python ≥3.10 interpreter, so it
 runs on demand.
 
 ```sh
-pnpm build                                  # the daemon under test is dist/main.js
+pnpm build                                  # the suite boots the built gateway and daemon
 python3 -m venv .venv                       # or: uv venv .venv
 .venv/bin/pip install -r requirements.txt   # or: uv pip install -r requirements.txt --python .venv/bin/python
 .venv/bin/python -m pytest -q               # fake executor by default
@@ -22,6 +22,8 @@ stop the resident daemon first, clean residue after):
 DORMICE_EXECUTOR=docker DORMICE_BASE_IMAGE=<image> .venv/bin/python -m pytest -q
 ```
 
-The conftest boots the daemon exactly like production (`node dist/main.js`
-plus environment variables) on a random port with a throwaway ledger, and
-every test talks to it only through the SDK or plain HTTP.
+The conftest boots a gateway and its daemon exactly like production (`node
+dist/main.js` plus environment variables, each) on random ports with throwaway
+databases — a daemon takes its configuration from its gateway and does not
+listen without one — and every test talks to the daemon only through the SDK
+or plain HTTP.

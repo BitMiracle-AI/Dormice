@@ -781,12 +781,11 @@ export class FakeExecutor implements Executor {
       },
     };
     let finished = false;
+    // The interpreter's first verb runs at once, so its output reaches the
+    // callbacks before this method has resolved — the order the real
+    // executor only sometimes produces (executor.ts, onStdout), here every
+    // time, so a caller that counts on the other order fails its suite.
     const done = (async () => {
-      // One macrotask of quiet: no output before execStream itself resolves
-      // — the interface's promise to callers, which the real executor keeps
-      // physically (I/O events cannot preempt the awaiting caller) and the
-      // interpreter's synchronous first verb would otherwise break.
-      await new Promise((resolve) => setImmediate(resolve));
       let timer: NodeJS.Timeout | undefined;
       const deadline = new Promise<number>((resolve) => {
         timer = setTimeout(() => {
@@ -974,12 +973,14 @@ export class FakeExecutor implements Executor {
   ): Promise<void> {
     // The uncapped path: no size gate, one chunk (the fake has no reason to
     // slice into chunks; chunking is the real pipe's business, not the
-    // contract's). The range IS the contract: exact bytes or nothing.
+    // contract's). The range IS the contract: exact bytes or nothing —
+    // and nothing is no chunk at all, as off the real pipe: a caller
+    // streaming a file of no bytes reaches its end without a write made.
     const node = this.fileNode(sandboxId, resolveSandboxPath(path, user));
     const body = range
       ? node.content.subarray(range.offset, range.offset + range.length)
       : node.content;
-    await onChunk(Buffer.from(body));
+    if (body.length > 0) await onChunk(Buffer.from(body));
   }
 
   async writeFileStream(
@@ -1076,6 +1077,8 @@ export class FakeExecutor implements Executor {
         `moving ${source} to ${destination} failed: destination exists`,
       );
     }
+    // The destination's directories are made first (MOVE_SCRIPT).
+    this.ensureParents(sandboxId, disk, destination);
     const oldPrefix = `${source}/`;
     for (const [p, n] of [...disk]) {
       if (p !== source && !p.startsWith(oldPrefix)) continue;
@@ -1094,8 +1097,8 @@ export class FakeExecutor implements Executor {
     this.expect(sandboxId, 'running');
     const disk = this.disk(sandboxId);
     const resolved = resolveSandboxPath(path, user);
-    const node = disk.get(resolved);
-    if (!node) throw new FileNotFoundError(`no such file: ${resolved}`);
+    // What is not there is removed already (rm -rf's own answer).
+    if (!disk.has(resolved)) return;
     if (BUILTIN_DIRS[resolved]) {
       // rm refuses / outright and cannot rmdir root-owned mount points;
       // wording differs from the real stderr, untested by contract.

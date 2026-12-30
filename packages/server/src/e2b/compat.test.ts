@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { describe, expect, it } from 'vitest';
+import { eq, sql } from 'drizzle-orm';
+import { describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../app';
 import { Archiver } from '../archive/archiver';
 import { MemStore } from '../archive/mem-store';
@@ -76,7 +78,7 @@ const apiKey = { 'x-api-key': `e2b_${TOKEN}` };
 
 function control(
   t: TestApp,
-  method: 'POST' | 'GET' | 'DELETE',
+  method: 'POST' | 'GET' | 'DELETE' | 'PUT',
   url: string,
   payload?: Record<string, unknown>,
 ) {
@@ -227,6 +229,36 @@ async function waitForPid(t: TestApp, sandboxID: string): Promise<number> {
 }
 
 describe('E2B control plane', () => {
+  it('a call this control plane does not serve is 501 — never the 404 the SDK reads as "no such sandbox", for a sandbox that is right there', async () => {
+    const t = testApp();
+    const { sandboxID } = await createSandbox(t);
+    // e2b 2.31's updateNetwork() and createSnapshot(), and a route under
+    // no sandbox at all.
+    for (const [method, path] of [
+      ['PUT', `/sandboxes/${sandboxID}/network`],
+      ['POST', `/sandboxes/${sandboxID}/snapshots`],
+      ['GET', '/volumes'],
+    ] as const) {
+      const res = await control(t, method, path, {});
+      expect(res.statusCode, path).toBe(501);
+      expect(res.json(), path).toEqual({
+        code: 501,
+        message: `${method} /e2b/api${path} is not implemented by Dormice`,
+      });
+    }
+    // The sandbox is there, and one that is not is still a 404.
+    expect(
+      (await control(t, 'GET', `/sandboxes/${sandboxID}`)).statusCode,
+    ).toBe(200);
+    const absent = await control(
+      t,
+      'GET',
+      '/sandboxes/00000000-0000-4000-8000-000000000000',
+    );
+    expect(absent.statusCode).toBe(404);
+    expect(absent.json().code).toBe(404);
+  });
+
   it('guards with X-API-KEY: e2b_-prefixed and bare tokens pass, others do not', async () => {
     const t = testApp();
     const denied = await t.app.inject({
@@ -445,6 +477,56 @@ describe('E2B control plane', () => {
     }
   });
 
+  it('refuses by name a create that asks for what would silently be missing; what the SDK sends by default passes', async () => {
+    const t = testApp();
+    // The official SDK's create body when the caller passes no options.
+    const defaults = {
+      templateID: 'base',
+      timeout: 300,
+      secure: true,
+      allow_internet_access: true,
+      autoPause: false,
+      autoResume: { enabled: false },
+    };
+    expect((await control(t, 'POST', '/sandboxes', defaults)).statusCode).toBe(
+      201,
+    );
+    const before = (await control(t, 'GET', '/v2/sandboxes')).json().length;
+
+    for (const [asked, named] of [
+      [{ allow_internet_access: false }, 'allowInternetAccess: false'],
+      [{ network: { denyOut: ['0.0.0.0/0'] } }, 'network.denyOut'],
+      [{ network: { allowOut: ['api.example.com'] } }, 'network.allowOut'],
+      [
+        { network: { allowPublicTraffic: false } },
+        'network.allowPublicTraffic: false',
+      ],
+    ] as const) {
+      const res = await control(t, 'POST', '/sandboxes', {
+        ...defaults,
+        ...asked,
+      });
+      expect(res.statusCode, named).toBe(400);
+      expect(res.json().message, named).toContain(
+        `${named} is not implemented by Dormice`,
+      );
+    }
+    // Nothing was created on the way to a refusal.
+    expect((await control(t, 'GET', '/v2/sandboxes')).json()).toHaveLength(
+      before,
+    );
+    // An empty rule set and an open preview ask for nothing.
+    expect(
+      (
+        await control(t, 'POST', '/sandboxes', {
+          ...defaults,
+          network: { allowOut: [], allowPublicTraffic: true },
+          volumeMounts: [],
+        })
+      ).statusCode,
+    ).toBe(201);
+  });
+
   it('pause parks (frozen), reports paused, 409s a second pause, connect resumes', async () => {
     const t = testApp();
     const { sandboxID } = await createSandbox(t);
@@ -475,6 +557,93 @@ describe('E2B control plane', () => {
     expect(t.executor.stateOf(sandboxID)).toBe('running');
   });
 
+  it('a paused sandbox outlives the deadline it was created with: the pause takes its clock off, a scan a day later leaves it be — also one an older build paused, its deadline still on the row — and a connect revives it, files intact, with time ahead of it again', async () => {
+    const t = testApp();
+    // The SDK's defaults: five minutes, killed at the deadline.
+    const { sandboxID } = await createSandbox(t, { timeout: 300 });
+    await putFile(t, sandboxID, 'work.txt', 'a day of work\n');
+    await control(t, 'POST', `/sandboxes/${sandboxID}/pause`, {});
+    // Paused, it has no clock — what it is to do at a deadline stays, and
+    // the end the SDK is told of is far ahead.
+    expect(findById(t.db, sandboxID)).toMatchObject({
+      deadlineAt: null,
+      onDeadline: 'kill',
+    });
+    const info = (await control(t, 'GET', `/sandboxes/${sandboxID}`)).json();
+    expect(info.state).toBe('paused');
+    expect(Date.parse(info.endAt)).toBeGreaterThan(Date.now() + 300_000);
+    // And none can be set while the pause lasts.
+    const timeout = await control(
+      t,
+      'POST',
+      `/sandboxes/${sandboxID}/timeout`,
+      { timeout: 60 },
+    );
+    expect(timeout.statusCode).toBe(409);
+    expect(findById(t.db, sandboxID)?.deadlineAt).toBeNull();
+    // The row as a build before this rule left a paused sandbox: the
+    // pause, and the deadline it was created with, long past.
+    setDeadline(t.db, sandboxID, {
+      deadlineAt: new Date(Date.now() - 60_000).toISOString(),
+      onDeadline: 'kill',
+    });
+    // Beside it, a sandbox nobody paused.
+    const running = await createSandbox(t, { timeout: 300 });
+
+    // A day later the deadline both were created with is long past: the
+    // running one is dead by it, the paused one is where it was left.
+    const nextDay = new Date(Date.now() + 24 * 3600 * 1000);
+    const sweep = await scanOnce(t.db, t.executor, t.locks, nextDay);
+    expect(sweep.expiredKilled).toBe(1);
+    expect(findById(t.db, running.sandboxID)).toBeUndefined();
+    expect(findById(t.db, sandboxID)?.state).toBe('frozen');
+
+    const connect = await control(
+      t,
+      'POST',
+      `/sandboxes/${sandboxID}/connect`,
+      { timeout: 300 },
+    );
+    expect(connect.statusCode).toBe(201);
+    const back = await t.app.inject({
+      method: 'GET',
+      url: '/e2b/envd/files?path=work.txt',
+      headers: envdHeaders(t, sandboxID),
+    });
+    expect(back.body).toBe('a day of work\n');
+    // Running again, with its timeout ahead of it.
+    const deadline = findById(t.db, sandboxID)?.deadlineAt;
+    expect(Date.parse(deadline ?? '')).toBeGreaterThan(Date.now() + 290_000);
+  });
+
+  it('a paused sandbox the native face wakes runs on with no deadline, not under the one it was paused with', async () => {
+    const t = testApp();
+    const { sandboxID } = await createSandbox(t, { timeout: 300 });
+    await control(t, 'POST', `/sandboxes/${sandboxID}/pause`, {});
+    // As an older build left it: the deadline still on the row, and past.
+    setDeadline(t.db, sandboxID, {
+      deadlineAt: new Date(Date.now() - 60_000).toISOString(),
+      onDeadline: 'kill',
+    });
+    const name = findById(t.db, sandboxID)?.name;
+    const woken = await t.app.inject({
+      method: 'POST',
+      url: '/acquireSandbox',
+      headers: { authorization: `Bearer ${TOKEN}` },
+      payload: { name },
+    });
+    expect(woken.statusCode).toBe(200);
+    expect(findById(t.db, sandboxID)).toMatchObject({
+      state: 'active',
+      pausedByUser: false,
+      deadlineAt: null,
+    });
+    // The scan that used to destroy it under its caller's feet.
+    const sweep = await scanOnce(t.db, t.executor, t.locks, new Date());
+    expect(sweep.expiredKilled).toBe(0);
+    expect(findById(t.db, sandboxID)?.state).toBe('active');
+  });
+
   it('pause with memory:false maps to stopped — filesystem only, cold boot on resume', async () => {
     const t = testApp();
     const { sandboxID } = await createSandbox(t);
@@ -485,6 +654,21 @@ describe('E2B control plane', () => {
     // Stopped is the disk alone: the shell went with its processes.
     expect(t.executor.stateOf(sandboxID)).toBeUndefined();
     expect(findById(t.db, sandboxID)?.state).toBe('stopped');
+    // The resume: a shell again, and the pause mark lifted with the wake.
+    const resumed = await control(
+      t,
+      'POST',
+      `/sandboxes/${sandboxID}/connect`,
+      {
+        timeout: 60,
+      },
+    );
+    expect(resumed.statusCode).toBe(201);
+    expect(t.executor.stateOf(sandboxID)).toBe('running');
+    expect(findById(t.db, sandboxID)).toMatchObject({
+      state: 'active',
+      pausedByUser: false,
+    });
   });
 
   it('metrics with no history takes one live reading, SDK field names', async () => {
@@ -608,6 +792,85 @@ describe('E2B control plane', () => {
     });
   });
 
+  it('finds by a metadata value that needs escaping, encoded as the official SDKs encode it', async () => {
+    const t = testApp();
+    const metadata = {
+      owner: 'alice@example.com',
+      'path/key': 'a b/c:d 100% 中文+',
+    };
+    const mine = await createSandbox(t, { metadata });
+    await createSandbox(t, { metadata: { owner: 'bob@example.com' } });
+    // The SDK's own three layers (its list paginator): each key and value
+    // through encodeURIComponent, the pairs through URLSearchParams, and
+    // the resulting string as one query parameter's value.
+    const sdkFilter = (pairs: Record<string, string>) =>
+      encodeURIComponent(
+        new URLSearchParams(
+          Object.fromEntries(
+            Object.entries(pairs).map(([key, value]) => [
+              encodeURIComponent(key),
+              encodeURIComponent(value),
+            ]),
+          ),
+        ).toString(),
+      );
+    const found = await control(
+      t,
+      'GET',
+      `/v2/sandboxes?metadata=${sdkFilter(metadata)}`,
+    );
+    expect(found.statusCode).toBe(200);
+    expect(found.json().map((s: { sandboxID: string }) => s.sandboxID)).toEqual(
+      [mine.sandboxID],
+    );
+    // A value that is no valid encoding is compared as written.
+    const literal = await createSandbox(t, { metadata: { rate: '50%' } });
+    const byLiteral = await control(
+      t,
+      'GET',
+      `/v2/sandboxes?metadata=${encodeURIComponent('rate=50%')}`,
+    );
+    expect(
+      byLiteral.json().map((s: { sandboxID: string }) => s.sandboxID),
+    ).toEqual([literal.sandboxID]);
+  });
+
+  it('a sandbox that ends between two pages costs the listing nothing but itself', async () => {
+    // The cursor names the last sandbox a page gave (shared e2b-list.ts).
+    // While it was an offset, a sandbox already listed that ended before
+    // the next page — killed here; the default timeout does it with
+    // nobody's help — moved every later one up, and a live sandbox was
+    // never listed.
+    const t = testApp();
+    const made: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      made.push((await createSandbox(t)).sandboxID);
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    const newestFirst = [...made].reverse();
+    const pageOne = await control(t, 'GET', '/v2/sandboxes?limit=2');
+    expect(
+      pageOne.json().map((s: { sandboxID: string }) => s.sandboxID),
+    ).toEqual(newestFirst.slice(0, 2));
+    const killed = await control(t, 'DELETE', `/sandboxes/${newestFirst[0]}`);
+    expect(killed.statusCode).toBe(204);
+    const rest: string[] = [];
+    let token = pageOne.headers['x-next-token'];
+    while (token !== undefined) {
+      const page = await control(
+        t,
+        'GET',
+        `/v2/sandboxes?limit=2&nextToken=${encodeURIComponent(String(token))}`,
+      );
+      expect(page.statusCode).toBe(200);
+      rest.push(...page.json().map((s: { sandboxID: string }) => s.sandboxID));
+      token = page.headers['x-next-token'];
+    }
+    expect(rest).toEqual(newestFirst.slice(2));
+    const garbage = await control(t, 'GET', '/v2/sandboxes?nextToken=2');
+    expect(garbage.statusCode).toBe(400);
+  });
+
   it('lists with metadata and state filters, paginating via x-next-token', async () => {
     const t = testApp();
     const blue1 = await createSandbox(t, { metadata: { team: 'blue' } });
@@ -631,12 +894,13 @@ describe('E2B control plane', () => {
 
     const pageOne = await control(t, 'GET', '/v2/sandboxes?limit=2');
     expect(pageOne.json()).toHaveLength(2);
+    // Opaque: the sandbox the page ended with (shared e2b-list.ts).
     const token = pageOne.headers['x-next-token'];
-    expect(token).toBe('2');
+    expect(token).toEqual(expect.any(String));
     const pageTwo = await control(
       t,
       'GET',
-      `/v2/sandboxes?limit=2&nextToken=${token}`,
+      `/v2/sandboxes?limit=2&nextToken=${encodeURIComponent(String(token))}`,
     );
     expect(pageTwo.json()).toHaveLength(1);
     expect(pageTwo.headers['x-next-token']).toBeUndefined();
@@ -674,6 +938,48 @@ describe('E2B control plane', () => {
     // Accepted but not applied: immortality is the owner's choice.
     expect(findById(t.db, sandboxId)?.deadlineAt).toBeNull();
   });
+
+  it('serves create and connect on the /v2 routes e2b ≥ 2.51 uses, with the defaults that SDK no longer sends', async () => {
+    const t = testApp();
+    // e2b 2.64's whole create body when the caller chose nothing.
+    const created = await control(t, 'POST', '/v2/sandboxes', {
+      templateID: 'base',
+    });
+    expect(created.statusCode).toBe(201);
+    const { sandboxID, envdAccessToken } = created.json();
+    expect(envdAccessToken).toEqual(expect.any(String));
+    const info = (await control(t, 'GET', `/sandboxes/${sandboxID}`)).json();
+    const ttl = Date.parse(info.endAt) - Date.now();
+    expect(ttl).toBeGreaterThan(295_000);
+    expect(ttl).toBeLessThanOrEqual(300_000);
+    // …and its connect body: no timeout at all.
+    const connected = await control(
+      t,
+      'POST',
+      `/v2/sandboxes/${sandboxID}/connect`,
+      {},
+    );
+    expect(connected.statusCode).toBe(200);
+    expect(connected.json().sandboxID).toBe(sandboxID);
+  });
+
+  it('takes a connect with no body at all, as the /v2 route allows, and a pause whose body is a JSON null, as e2b 2.28 sends it', async () => {
+    const t = testApp();
+    const { sandboxID } = await createSandbox(t);
+    const bare = await t.app.inject({
+      method: 'POST',
+      url: `/e2b/api/v2/sandboxes/${sandboxID}/connect`,
+      headers: apiKey,
+    });
+    expect(bare.statusCode).toBe(200);
+    const paused = await t.app.inject({
+      method: 'POST',
+      url: `/e2b/api/sandboxes/${sandboxID}/pause`,
+      headers: { ...apiKey, 'content-type': 'application/json' },
+      payload: 'null',
+    });
+    expect(paused.statusCode).toBe(204);
+  });
 });
 
 describe('E2B envd surface', () => {
@@ -704,6 +1010,38 @@ describe('E2B envd surface', () => {
     });
     expect(res.statusCode).toBe(401);
     expect(res.json().code).toBe('unauthenticated');
+  });
+
+  it('only the health route answers without the token: a query that ends in /health opens no other door', async () => {
+    const t = testApp();
+    const { sandboxID } = await createSandbox(t);
+    await putFile(t, sandboxID, 'secret.txt', 'the tenant keeps this\n');
+    const bare = (method: 'GET' | 'POST', url: string) =>
+      t.app.inject({
+        method,
+        url: `/e2b/envd${url}`,
+        headers: { 'e2b-sandbox-id': sandboxID },
+      });
+    // What the hook once let through: it judged the URL, query and all.
+    for (const url of [
+      '/files?path=secret.txt&x=/health',
+      '/files?path=secret.txt&username=root&x=/health',
+    ]) {
+      const res = await bare('GET', url);
+      expect(res.statusCode, url).toBe(401);
+      expect(res.body, url).not.toContain('the tenant keeps this');
+    }
+    // And what it never did: a path below /files, the plain request.
+    for (const url of [
+      '/files/health?path=secret.txt',
+      '/files?path=secret.txt',
+    ]) {
+      expect((await bare('GET', url)).statusCode, url).toBe(401);
+    }
+    // The probe itself is open — with a query too, which the old hook,
+    // reading the URL's end, refused.
+    expect((await bare('GET', '/health')).statusCode).toBe(204);
+    expect((await bare('GET', '/health?x=1')).statusCode).toBe(204);
   });
 
   it('a token derived from the API token no longer opens the envd door', async () => {
@@ -893,6 +1231,80 @@ describe('E2B envd surface', () => {
     expect(down.body).toBe(plain);
   });
 
+  it("a body that is not the gzip its Content-Encoding claims is the caller's 400", async () => {
+    const t = testApp();
+    const { sandboxID } = await createSandbox(t);
+    const res = await t.app.inject({
+      method: 'POST',
+      url: '/e2b/envd/files?path=claimed.txt&username=user',
+      headers: {
+        ...envdHeaders(t, sandboxID),
+        'content-type': 'application/octet-stream',
+        'content-encoding': 'gzip',
+      },
+      payload: 'this is not gzip at all',
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: 'invalid_argument' });
+    expect(res.json().message).toContain('not valid gzip');
+    // The fake writes a file once its stream has ended, so here there is
+    // none; a real sandbox's writer has made the file by then and leaves
+    // it empty.
+    const down = await t.app.inject({
+      method: 'GET',
+      url: '/e2b/envd/files?path=claimed.txt&username=user',
+      headers: envdHeaders(t, sandboxID),
+    });
+    expect(down.statusCode).toBe(404);
+  });
+
+  it('a decoder that has failed before the executor listens to it leaves no error for the process, and is still the 400', async () => {
+    // The real executor is three engine round trips from listening when
+    // the route hands it the decoder, and zlib has refused the body by
+    // then. The fake listens in the tick it is called, which hid this:
+    // here it listens late.
+    const executor = new FakeExecutor();
+    const t = testApp(executor);
+    const { sandboxID } = await createSandbox(t);
+    const write = executor.writeFileStream.bind(executor);
+    executor.writeFileStream = async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return write(...args);
+    };
+    // An 'error' nobody listens for is thrown out of the emitter: the
+    // daemon has no uncaughtException handler, so it is the daemon's end.
+    const crashes: unknown[] = [];
+    const onUncaught = (err: unknown) => crashes.push(err);
+    process.on('uncaughtException', onUncaught);
+    try {
+      const res = await t.app.inject({
+        method: 'POST',
+        url: '/e2b/envd/files?path=late.txt&username=user',
+        headers: {
+          ...envdHeaders(t, sandboxID),
+          'content-type': 'application/octet-stream',
+          'content-encoding': 'gzip',
+        },
+        payload: 'this is not gzip at all',
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().message).toContain('not valid gzip');
+      expect(crashes).toEqual([]);
+    } finally {
+      process.off('uncaughtException', onUncaught);
+    }
+  });
+
+  it('a route the envd face does not serve is 501 unimplemented, not the not_found the SDKs read as "no such file"', async () => {
+    const t = testApp();
+    const { sandboxID } = await createSandbox(t);
+    const res = await envdRpc(t, sandboxID, '/filesystem.Filesystem/Compose', {
+      path: '/home/user/x',
+    });
+    expect(res.statusCode).toBe(501);
+    expect(res.json().code).toBe('unimplemented');
+  });
+
   it('speaks the filesystem service: Stat, ListDir, MakeDir, Move, Remove', async () => {
     const t = testApp();
     const { sandboxID } = await createSandbox(t);
@@ -957,6 +1369,26 @@ describe('E2B envd surface', () => {
     });
     expect(gone.statusCode).toBe(404);
     expect(gone.json().code).toBe('not_found');
+
+    // Real envd's Remove is os.RemoveAll: a path that is not there is not
+    // an error (the official SDK's suite removes one and expects quiet).
+    const again = await envdRpc(t, sandboxID, '/filesystem.Filesystem/Remove', {
+      path: '/home/user/dir',
+    });
+    expect(again.statusCode).toBe(200);
+    // Real envd's Move makes the destination's directories (EnsureDirs).
+    await envdRpc(t, sandboxID, '/filesystem.Filesystem/MakeDir', {
+      path: '/home/user/src',
+    });
+    const deep = await envdRpc(t, sandboxID, '/filesystem.Filesystem/Move', {
+      source: '/home/user/src',
+      destination: '/home/user/made/by/move/dst',
+    });
+    expect(deep.statusCode).toBe(200);
+    const parent = await envdRpc(t, sandboxID, '/filesystem.Filesystem/Stat', {
+      path: '/home/user/made/by/move',
+    });
+    expect(parent.json().entry.type).toBe('FILE_TYPE_DIRECTORY');
   });
 
   it('streams Process/Start: start, live data, end with the honest exit code', async () => {
@@ -2117,6 +2549,64 @@ describe('signed file URLs at the daemon root', () => {
     expect(weird.headers['content-type']).toBe('application/octet-stream');
   });
 
+  it("a file a browser would run as a page is answered sandboxed, so the page is no origin's — least of all the console's, which lives at this door", async () => {
+    // The root door is the gateway's own origin. A sandbox's .html opened
+    // there by someone signed in to the console ran as the console, and
+    // minted itself an API key (measured in a browser, 2026-11-19).
+    const t = testApp();
+    const { sandboxID, envdAccessToken } = await createSandbox(t);
+    // Everything a page does, and no allow-same-origin: that absence is
+    // the fix, and allow-top-navigation's is the embedding page's.
+    const sandboxed =
+      'sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads';
+    const fetchSigned = (path: string, extra = '') => {
+      const sig = sdkSignature({ path, operation: 'read', envdAccessToken });
+      return t.app.inject({
+        method: 'GET',
+        url: `/files?path=${encodeURIComponent(path)}&signature=${encodeURIComponent(sig)}${extra}`,
+      });
+    };
+    for (const name of ['page.html', 'PAGE.HTM', 'drawing.svg', 'feed.xml']) {
+      await putFile(
+        t,
+        sandboxID,
+        name,
+        '<script>fetch("/createApiKey")</script>',
+      );
+      const res = await fetchSigned(name);
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['content-security-policy'], name).toBe(sandboxed);
+      // The same file on the envd face: one handler, one answer.
+      const viaEnvd = await t.app.inject({
+        method: 'GET',
+        url: `/e2b/envd/files?path=${encodeURIComponent(name)}`,
+        headers: envdHeaders(t, sandboxID),
+      });
+      expect(viaEnvd.headers['content-security-policy'], name).toBe(sandboxed);
+    }
+    // Types that run nothing are left as they were — a PDF's viewer
+    // refuses a sandboxed document — and so is a file that is saved.
+    for (const name of [
+      'report.pdf',
+      'photo.png',
+      'notes.txt',
+      'data.json',
+      'app.js',
+      'blob',
+    ]) {
+      await putFile(t, sandboxID, name, 'bytes');
+      expect(
+        (await fetchSigned(name)).headers['content-security-policy'],
+        name,
+      ).toBeUndefined();
+    }
+    expect(
+      (await fetchSigned('page.html', '&download=1')).headers[
+        'content-security-policy'
+      ],
+    ).toBeUndefined();
+  });
+
   it('download=1 flips the disposition to attachment — outside the signature, so appending it never breaks one', async () => {
     // clawsgo's browser-download path (2026-07-31): navigating to a signed
     // URL must SAVE renderable types (mp4/pdf/csv…), not open them. The
@@ -2236,6 +2726,94 @@ describe('signed file URLs at the daemon root', () => {
     expect(back.body).toBe('octets through the signed door\n');
   });
 
+  it("a signed upload lands where its URL says: the path that was signed, whatever filename the browser's form carries, or none", async () => {
+    const t = testApp();
+    const { sandboxID, envdAccessToken } = await createSandbox(t);
+    const upload = (path: string, parts: string[]) => {
+      const boundary = 'dormice-signed-boundary';
+      const sig = sdkSignature({ path, operation: 'write', envdAccessToken });
+      return t.app.inject({
+        method: 'POST',
+        url: `/files?path=${encodeURIComponent(path)}&signature=${encodeURIComponent(sig)}`,
+        headers: {
+          'content-type': `multipart/form-data; boundary=${boundary}`,
+        },
+        payload: `${parts.map((part) => `--${boundary}\r\n${part}\r\n`).join('')}--${boundary}--\r\n`,
+      });
+    };
+    const read = async (path: string) =>
+      (
+        await t.app.inject({
+          method: 'GET',
+          url: `/e2b/envd/files?path=${encodeURIComponent(path)}`,
+          headers: envdHeaders(t, sandboxID),
+        })
+      ).body;
+
+    // A browser's <input type=file>: the filename is the user's local one.
+    const fromInput = await upload('uploads/avatar.png', [
+      'Content-Disposition: form-data; name="file"; filename="holiday-photo.png"\r\nContent-Type: image/png\r\n\r\npng bytes',
+    ]);
+    expect(fromInput.statusCode).toBe(200);
+    expect(fromInput.json()).toEqual([
+      {
+        name: 'avatar.png',
+        type: 'file',
+        path: '/home/user/uploads/avatar.png',
+      },
+    ]);
+    expect(await read('uploads/avatar.png')).toBe('png bytes');
+
+    // A signature for one path writes that path: a filename naming another
+    // file of the sandbox does not reach it.
+    await putFile(t, sandboxID, '.bashrc', 'the tenant keeps this\n');
+    const aimedElsewhere = await upload('uploads/note.txt', [
+      'Content-Disposition: form-data; name="file"; filename="/home/user/.bashrc"\r\n\r\necho pwned',
+    ]);
+    expect(aimedElsewhere.json()).toEqual([
+      { name: 'note.txt', type: 'file', path: '/home/user/uploads/note.txt' },
+    ]);
+    expect(await read('.bashrc')).toBe('the tenant keeps this\n');
+
+    // E2B's own presigned example: form.append('file', 'file content') —
+    // a part named `file` with no filename at all.
+    const bare = await upload('hello.txt', [
+      'Content-Disposition: form-data; name="file"\r\n\r\nfile content',
+    ]);
+    expect(bare.statusCode).toBe(200);
+    expect(bare.json()).toEqual([
+      { name: 'hello.txt', type: 'file', path: '/home/user/hello.txt' },
+    ]);
+    expect(await read('hello.txt')).toBe('file content');
+
+    // Such a part is the file's bytes whatever it says it holds: one
+    // that declares JSON is written as sent, not parsed and printed.
+    const declared = await upload('data.json', [
+      'Content-Disposition: form-data; name="file"\r\nContent-Type: application/json\r\n\r\n{"a": [1, 2]}',
+    ]);
+    expect(declared.statusCode).toBe(200);
+    expect(await read('data.json')).toBe('{"a": [1, 2]}');
+
+    // An ordinary form field beside the file is not an upload.
+    const withField = await upload('with-field.txt', [
+      'Content-Disposition: form-data; name="comment"\r\n\r\nnot a file',
+      'Content-Disposition: form-data; name="file"; filename="x"\r\n\r\nthe file',
+    ]);
+    expect(withField.json()).toHaveLength(1);
+    expect(await read('with-field.txt')).toBe('the file');
+
+    // One path, two files: real envd's refusal, the first one kept.
+    const twice = await upload('twice.txt', [
+      'Content-Disposition: form-data; name="file"; filename="a"\r\n\r\nfirst',
+      'Content-Disposition: form-data; name="file"; filename="b"\r\n\r\nsecond',
+    ]);
+    expect(twice.statusCode).toBe(400);
+    expect(twice.json().message).toContain(
+      "you cannot upload multiple files to the same path '/home/user/twice.txt'",
+    );
+    expect(await read('twice.txt')).toBe('first');
+  });
+
   it("refuses in real envd's order and words", async () => {
     const t = testApp();
     const { envdAccessToken } = await createSandbox(t);
@@ -2305,6 +2883,51 @@ describe('signed file URLs at the daemon root', () => {
     expect(headerOnly.json().message).toBe('missing signature query parameter');
   });
 
+  it('the bare door finds a sandbox whose shell is down as it finds a live one, by the second round of asking', async () => {
+    const t = testApp();
+    const live = await createSandbox(t);
+    const cold = await createSandbox(t);
+    await putFile(t, live.sandboxID, 'which.txt', 'the live one\n');
+    await putFile(t, cold.sandboxID, 'which.txt', 'the stopped one\n');
+    await freezeSandbox(t.db, t.executor, cold.sandboxID);
+    await stopSandbox(t.db, t.executor, cold.sandboxID);
+    expect(findById(t.db, cold.sandboxID)?.state).toBe('stopped');
+
+    const download = (token: string) =>
+      t.app.inject({
+        method: 'GET',
+        url: `/files?path=which.txt&signature=${encodeURIComponent(
+          sdkSignature({
+            path: 'which.txt',
+            operation: 'read',
+            envdAccessToken: token,
+          }),
+        )}`,
+      });
+    expect((await download(live.envdAccessToken)).body).toBe('the live one\n');
+    // No live sandbox signed this one: the rows whose shell is down are
+    // asked next, and the door cold-starts the one that did.
+    const fromCold = await download(cold.envdAccessToken);
+    expect(fromCold.statusCode).toBe(200);
+    expect(fromCold.body).toBe('the stopped one\n');
+    expect(findById(t.db, cold.sandboxID)?.state).toBe('active');
+  });
+
+  it('a signature of any other length than a signature has is refused without asking a single row', async () => {
+    const t = testApp();
+    await createSandbox(t);
+    // Whatever would be asked of the ledger, this door must not ask it.
+    t.db.run(sql`drop table sandboxes`);
+    for (const signature of ['v1_', 'x', `v1_${'A'.repeat(44)}`]) {
+      const res = await t.app.inject({
+        method: 'GET',
+        url: `/files?path=a.txt&signature=${signature}`,
+      });
+      expect(res.statusCode).toBe(401);
+      expect(res.json().message).toBe('invalid signature');
+    }
+  });
+
   it('a signed download wakes a frozen sandbox — autoResume through the bare door', async () => {
     const t = testApp();
     const { sandboxID, envdAccessToken } = await createSandbox(t, {
@@ -2363,6 +2986,405 @@ describe('signed file URLs at the daemon root', () => {
     });
     expect(asRoot.statusCode).toBe(200);
     expect(asRoot.body).toBe('root readable\n');
+  });
+});
+
+describe('what an upload may be', () => {
+  it('a multipart form or a raw octet-stream, of any size; a body of any other type is refused before its sandbox is touched, and is never taken into memory past the default limit', async () => {
+    const t = testApp();
+    const { sandboxID, envdAccessToken } = await createSandbox(t);
+    const signature = encodeURIComponent(
+      sdkSignature({ path: 'up.bin', operation: 'write', envdAccessToken }),
+    );
+    // Asleep, to show a refusal wakes nothing.
+    await freezeSandbox(t.db, t.executor, sandboxID);
+    const doors = [
+      {
+        url: '/e2b/envd/files?path=up.bin',
+        headers: envdHeaders(t, sandboxID),
+      },
+      { url: `/files?path=up.bin&signature=${signature}`, headers: {} },
+    ];
+    for (const door of doors) {
+      // What a buffering parser hands on: a string, an object, a buffer —
+      // and nothing at all for a request with no body.
+      const refused = [
+        { 'content-type': 'text/plain', payload: 'not a stream' },
+        { 'content-type': 'application/json', payload: '{"not":"a stream"}' },
+        { payload: undefined },
+      ];
+      for (const { payload, ...type } of refused) {
+        const res = await t.app.inject({
+          method: 'POST',
+          url: door.url,
+          headers: { ...door.headers, ...type },
+          ...(payload === undefined ? {} : { payload }),
+        });
+        expect(res.statusCode).toBe(400);
+        expect(res.json()).toMatchObject({
+          code: 'invalid_argument',
+          message: expect.stringContaining(
+            'expected multipart/form-data or application/octet-stream',
+          ),
+        });
+      }
+      // Past the default limit such a body is not read in at all.
+      const large = await t.app.inject({
+        method: 'POST',
+        url: door.url,
+        headers: { ...door.headers, 'content-type': 'text/plain' },
+        payload: 'x'.repeat(2 * 1024 * 1024),
+      });
+      expect(large.statusCode).toBe(413);
+    }
+    expect(findById(t.db, sandboxID)?.state).toBe('frozen');
+    expect(t.executor.stateOf(sandboxID)).toBe('paused');
+
+    // The two shapes an upload is have no such limit: three megabytes
+    // each way, whole.
+    const bytes = Buffer.alloc(3 * 1024 * 1024, 7);
+    const raw = await t.app.inject({
+      method: 'POST',
+      url: '/e2b/envd/files?path=raw.bin',
+      headers: {
+        ...envdHeaders(t, sandboxID),
+        'content-type': 'application/octet-stream',
+      },
+      payload: bytes,
+    });
+    expect(raw.statusCode).toBe(200);
+    const boundary = 'dormice-size-boundary';
+    const form = await t.app.inject({
+      method: 'POST',
+      url: `/files?path=up.bin&signature=${signature}`,
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+      payload: Buffer.concat([
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="up.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+        ),
+        bytes,
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ]),
+    });
+    expect(form.statusCode).toBe(200);
+    for (const name of ['raw.bin', 'up.bin']) {
+      const back = await t.app.inject({
+        method: 'GET',
+        url: `/e2b/envd/files?path=${name}`,
+        headers: envdHeaders(t, sandboxID),
+      });
+      expect(back.rawPayload.equals(bytes)).toBe(true);
+    }
+  });
+});
+
+describe('a command whose caller left before its stream opened', () => {
+  it("holds nothing awake: the stream is let go at once, though the caller's close came and went before anyone listened for it", async () => {
+    const executor = new FakeExecutor();
+    const t = testApp(executor);
+    const { sandboxID, envdAccessToken } = await createSandbox(t);
+    // A one-second freeze threshold: an attached stream's heartbeat then
+    // refreshes the idle clock twice a second, quick enough to watch stop.
+    t.db
+      .update(sandboxes)
+      .set({ freezeAfterSeconds: 1 })
+      .where(eq(sandboxes.id, sandboxID))
+      .run();
+    await t.app.listen({ port: 0, host: '127.0.0.1' });
+    try {
+      const address = t.app.server.address();
+      if (address === null || typeof address === 'string') {
+        throw new Error('no port');
+      }
+      const client = net.connect(address.port, '127.0.0.1');
+      // The caller gives up while its command is being started — the
+      // exec's start is three dockerd round trips, a wake before it more.
+      const start = executor.execStream.bind(executor);
+      executor.execStream = async (...args) => {
+        const closed = new Promise((resolve) => client.once('close', resolve));
+        client.resetAndDestroy();
+        await closed;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return start(...args);
+      };
+      const body = enveloped({
+        process: { cmd: '/bin/bash', args: ['-l', '-c', 'sleep 30'], envs: {} },
+      });
+      client.write(
+        `POST /e2b/envd/process.Process/Start HTTP/1.1\r\nHost: x\r\nE2b-Sandbox-Id: ${sandboxID}\r\nX-Access-Token: ${envdAccessToken}\r\nContent-Type: application/connect+json\r\nContent-Length: ${body.length}\r\n\r\n`,
+      );
+      client.write(body);
+      // The command runs on — a process is nobody's stream — and the idle
+      // clock, past the stream's own last touch, stands still.
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      const settled = findById(t.db, sandboxID)?.lastActiveAt;
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      expect(findById(t.db, sandboxID)?.lastActiveAt).toBe(settled);
+      const list = await envdRpc(t, sandboxID, '/process.Process/List', {});
+      expect(list.json().processes).toHaveLength(1);
+    } finally {
+      await t.app.close();
+    }
+  });
+
+  it('a watch whose caller left before its stream opened is stopped at once, not kept for the deadline nobody will see', async () => {
+    const executor = new FakeExecutor();
+    const t = testApp(executor);
+    const { sandboxID, envdAccessToken } = await createSandbox(t);
+    await t.app.listen({ port: 0, host: '127.0.0.1' });
+    try {
+      const address = t.app.server.address();
+      if (address === null || typeof address === 'string') {
+        throw new Error('no port');
+      }
+      const client = net.connect(address.port, '127.0.0.1');
+      // The caller gives up while its watcher is being started.
+      const start = executor.watchDir.bind(executor);
+      let stopped = 0;
+      executor.watchDir = async (...args) => {
+        const closed = new Promise((resolve) => client.once('close', resolve));
+        client.resetAndDestroy();
+        await closed;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const handle = await start(...args);
+        return {
+          ...handle,
+          stop: async () => {
+            stopped += 1;
+            await handle.stop();
+          },
+        };
+      };
+      const body = enveloped({ path: '/home/user' });
+      client.write(
+        `POST /e2b/envd/filesystem.Filesystem/WatchDir HTTP/1.1\r\nHost: x\r\nE2b-Sandbox-Id: ${sandboxID}\r\nX-Access-Token: ${envdAccessToken}\r\nContent-Type: application/connect+json\r\nContent-Length: ${body.length}\r\n\r\n`,
+      );
+      client.write(body);
+      await expect.poll(() => stopped, { timeout: 2_000 }).toBe(1);
+    } finally {
+      await t.app.close();
+    }
+  });
+});
+
+describe('a download whose client leaves before its end', () => {
+  // Two moments at which a response has no 'finish' to give. An empty
+  // file: no chunk is written, the head is still to go out with end(),
+  // and the socket is gone — on every Node. A file whose last chunk is
+  // out when the client resets the connection — from Node 24.22 on.
+  it.each([
+    ['an empty file', 'empty.txt', ''],
+    ['a file whose last chunk is out', 'report.pdf', 'the whole file\n'],
+  ] as const)('lets go of the sandbox, %s: the handler returns and the idle clock stops being refreshed', async (_case, name, content) => {
+    const executor = new FakeExecutor();
+    const t = testApp(executor);
+    // A one-second freeze threshold: the transfer's heartbeat then
+    // refreshes the idle clock twice a second, quick enough to watch stop.
+    const { sandboxID, envdAccessToken } = await createSandbox(t);
+    await putFile(t, sandboxID, name, content);
+    t.db
+      .update(sandboxes)
+      .set({ freezeAfterSeconds: 1 })
+      .where(eq(sandboxes.id, sandboxID))
+      .run();
+    await t.app.listen({ port: 0, host: '127.0.0.1' });
+    try {
+      const address = t.app.server.address();
+      if (address === null || typeof address === 'string') {
+        throw new Error('no port');
+      }
+      const client = net.connect(address.port, '127.0.0.1');
+      const leave = async () => {
+        const closed = new Promise((resolve) => client.once('close', resolve));
+        client.resetAndDestroy();
+        await closed;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      };
+      // The client is gone once the file's chunks are out and before the
+      // exec's end is known — dockerd answers that a moment later. A file
+      // of no bytes has no read made for it: its client is gone while
+      // the file is being asked about, the one wait before its head.
+      const read = executor.readFileStream.bind(executor);
+      executor.readFileStream = async (...args) => {
+        await read(...args);
+        await leave();
+      };
+      const stat = executor.statEntry.bind(executor);
+      executor.statEntry = async (...args) => {
+        const entry = await stat(...args);
+        if (content === '') await leave();
+        return entry;
+      };
+      client.write(
+        `GET /e2b/envd/files?path=${name} HTTP/1.1\r\nHost: x\r\nE2b-Sandbox-Id: ${sandboxID}\r\nX-Access-Token: ${envdAccessToken}\r\n\r\n`,
+      );
+      // Past the handler's own last touch, the clock must stand still.
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      const settled = findById(t.db, sandboxID)?.lastActiveAt;
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      expect(findById(t.db, sandboxID)?.lastActiveAt).toBe(settled);
+    } finally {
+      await t.app.close();
+    }
+  });
+});
+
+describe('a download is the length it announced, and ends with it', () => {
+  // The length is one program's answer inside the sandbox and the bytes
+  // are another's, a moment later — and both programs are the sandbox's
+  // own. What the stand-in executor is made to do here is what `cat` does
+  // with a file that grew after `stat` read its size.
+  async function listening(executor: FakeExecutor) {
+    const t = testApp(executor);
+    const { sandboxID, envdAccessToken } = await createSandbox(t);
+    await t.app.listen({ port: 0, host: '127.0.0.1' });
+    const address = t.app.server.address();
+    if (address === null || typeof address === 'string') {
+      throw new Error('no port');
+    }
+    const auth = `E2b-Sandbox-Id: ${sandboxID}\r\nX-Access-Token: ${envdAccessToken}\r\n`;
+    return { t, sandboxID, port: address.port, auth };
+  }
+
+  /** Everything one connection is sent, until `settleMs` passes with it open or it closes. */
+  function wire(port: number, requests: string, settleMs: number) {
+    return new Promise<{ bytes: string; closedAfterMs: number | null }>(
+      (resolve) => {
+        const started = Date.now();
+        const chunks: Buffer[] = [];
+        const client = net.connect(port, '127.0.0.1');
+        const done = (closedAfterMs: number | null) => {
+          clearTimeout(timer);
+          client.destroy();
+          resolve({
+            bytes: Buffer.concat(chunks).toString('latin1'),
+            closedAfterMs,
+          });
+        };
+        const timer = setTimeout(() => done(null), settleMs);
+        client.on('data', (chunk: Buffer) => chunks.push(chunk));
+        client.on('error', () => {});
+        client.once('close', () => done(Date.now() - started));
+        client.write(requests);
+      },
+    );
+  }
+
+  it("bytes the sandbox sends past the announced length reach nobody: the next answer on the connection is the next request's own", async () => {
+    const executor = new FakeExecutor();
+    const { t, sandboxID, port, auth } = await listening(executor);
+    try {
+      await putFile(t, sandboxID, 'app.log', 'line 1\nline 2\n');
+      // The file grew by a line between its stat and its read — the new
+      // line in the same chunk as the old ones — and more follows a
+      // moment later, shaped as an answer to somebody.
+      let readStopped = false;
+      executor.readFileStream = async (_id, _path, onChunk) => {
+        try {
+          await onChunk(Buffer.from('line 1\nline 2\nline 3 new\n'));
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          await onChunk(
+            Buffer.from('HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nno'),
+          );
+        } catch (error) {
+          readStopped = true;
+          throw error;
+        }
+      };
+      // Two requests on one connection, as the gateway's pool sends them.
+      const { bytes } = await wire(
+        port,
+        `GET /e2b/envd/files?path=app.log HTTP/1.1\r\nHost: x\r\n${auth}\r\n` +
+          `GET /e2b/envd/health HTTP/1.1\r\nHost: x\r\n${auth}\r\n`,
+        400,
+      );
+      const body = bytes.indexOf('\r\n\r\n') + 4;
+      expect(bytes.slice(0, body)).toMatch(/content-length: 14\r\n/);
+      expect(bytes.slice(body, body + 14)).toBe('line 1\nline 2\n');
+      // What follows the fourteen bytes is the second request's answer.
+      expect(bytes.slice(body + 14)).toMatch(/^HTTP\/1\.1 204 /);
+      expect(bytes).not.toContain('line 3');
+      expect(bytes).not.toContain('content-length: 2');
+      // And the read is over at its first byte too many, not run to the
+      // end of whatever the file has become.
+      expect(readStopped).toBe(true);
+    } finally {
+      await t.app.close();
+    }
+  });
+
+  it("the response ends with its last announced byte, not with the read: a read that lingers holds up nobody's next request", async () => {
+    const executor = new FakeExecutor();
+    const { t, sandboxID, port, auth } = await listening(executor);
+    try {
+      await putFile(t, sandboxID, 'app.log', 'line 1\nline 2\n');
+      // The bytes, and then a program in no hurry to end. Whoever reads
+      // the response has its whole body and sends the next request down
+      // the same connection — which waits behind this response's end.
+      const read = executor.readFileStream.bind(executor);
+      let lingering: Promise<void> | undefined;
+      executor.readFileStream = async (...args) => {
+        await read(...args);
+        lingering = new Promise((resolve) => setTimeout(resolve, 1_500));
+        await lingering;
+      };
+      const { bytes } = await wire(
+        port,
+        `GET /e2b/envd/files?path=app.log HTTP/1.1\r\nHost: x\r\n${auth}\r\n` +
+          `GET /e2b/envd/health HTTP/1.1\r\nHost: x\r\n${auth}\r\n`,
+        500,
+      );
+      expect(bytes).toMatch(/line 1\nline 2\nHTTP\/1\.1 204 /);
+      await lingering;
+    } finally {
+      await t.app.close();
+    }
+  });
+
+  it('a file that reports no bytes and has some — /proc is full of them — is the empty body it announced', async () => {
+    const executor = new FakeExecutor();
+    const { t, sandboxID, port, auth } = await listening(executor);
+    try {
+      await putFile(t, sandboxID, 'cpuinfo', '');
+      executor.readFileStream = async (_id, _path, onChunk) => {
+        await onChunk(Buffer.from('processor\t: 0\n'));
+      };
+      const { bytes } = await wire(
+        port,
+        `GET /e2b/envd/files?path=cpuinfo HTTP/1.1\r\nHost: x\r\n${auth}\r\n` +
+          `GET /e2b/envd/health HTTP/1.1\r\nHost: x\r\n${auth}\r\n`,
+        300,
+      );
+      const body = bytes.indexOf('\r\n\r\n') + 4;
+      expect(bytes.slice(0, body)).toMatch(/content-length: 0\r\n/);
+      expect(bytes.slice(body)).toMatch(/^HTTP\/1\.1 204 /);
+      expect(bytes).not.toContain('processor');
+    } finally {
+      await t.app.close();
+    }
+  });
+
+  it('a file that ends short of the announced length is a broken transfer at once: the connection is closed, not left for its reader to wait out', async () => {
+    const executor = new FakeExecutor();
+    const { t, sandboxID, port, auth } = await listening(executor);
+    try {
+      await putFile(t, sandboxID, 'app.log', 'line 1\nline 2\n');
+      // Truncated between its stat and its read.
+      executor.readFileStream = async (_id, _path, onChunk) => {
+        await onChunk(Buffer.from('line 1'));
+      };
+      const { bytes, closedAfterMs } = await wire(
+        port,
+        `GET /e2b/envd/files?path=app.log HTTP/1.1\r\nHost: x\r\n${auth}\r\n`,
+        2_000,
+      );
+      // Closed while its reader still waits for bytes: whatever of the
+      // six made it out, the fourteen announced never do.
+      expect(closedAfterMs).not.toBeNull();
+      expect(bytes).not.toContain('line 2');
+    } finally {
+      await t.app.close();
+    }
   });
 });
 
@@ -2647,6 +3669,57 @@ describe('browser-direct signed files: the 49983 subdomain form and CORS', () =>
     });
     expect(rpc.statusCode).toBe(401);
   });
+
+  it("a '#' in the request target moves neither rule: only /health is open, and a signed query opens only /files", async () => {
+    // Over a real socket: inject() drops a fragment before the server sees
+    // the target, and Node's parser hands it on. The router ends a path at
+    // the first '?' or '#'; a hook that reads the URL's text for itself —
+    // to its end, as the /health exemption did, or to the first '?', as
+    // the test for /files did — takes the two requests below for /health
+    // and for /files.
+    const t = testApp();
+    const { sandboxID, envdAccessToken } = await createSandbox(t);
+    await putFile(t, sandboxID, 'secret.txt', 'the tenant keeps this\n');
+    // What a browser holds: a signature to write one path.
+    const signature = encodeURIComponent(
+      sdkSignature({ path: 'up.txt', operation: 'write', envdAccessToken }),
+    );
+    const list = JSON.stringify({ path: '/home/user' });
+    await t.app.listen({ port: 0, host: '127.0.0.1' });
+    try {
+      const address = t.app.server.address();
+      if (address === null || typeof address === 'string') {
+        throw new Error('no port');
+      }
+      const answerTo = (head: string, body = '') =>
+        new Promise<string>((resolve, reject) => {
+          const chunks: Buffer[] = [];
+          const socket = net.connect(address.port, '127.0.0.1', () =>
+            socket.write(
+              `${head}\r\nHost: x\r\nE2b-Sandbox-Id: ${sandboxID}\r\nConnection: close\r\n\r\n${body}`,
+            ),
+          );
+          socket.on('data', (chunk: Buffer) => chunks.push(chunk));
+          socket.on('close', () => resolve(Buffer.concat(chunks).toString()));
+          socket.on('error', reject);
+        });
+
+      const read = await answerTo(
+        'GET /e2b/envd/files?path=secret.txt&x=1#/health HTTP/1.1',
+      );
+      expect(read).toMatch(/^HTTP\/1\.1 401 /);
+      expect(read).not.toContain('the tenant keeps this');
+
+      const listed = await answerTo(
+        `POST /e2b/envd/filesystem.Filesystem/ListDir#/files?x=1&path=up.txt&signature=${signature} HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(list)}`,
+        list,
+      );
+      expect(listed).toMatch(/^HTTP\/1\.1 401 /);
+      expect(listed).not.toContain('secret.txt');
+    } finally {
+      await t.app.close();
+    }
+  });
 });
 
 describe('E2B templates', () => {
@@ -2778,10 +3851,10 @@ describe('E2B surface vs the archiver', () => {
   }
 
   /**
-   * Walks an autoPause sandbox down to archived. Only pause-type sandboxes
-   * can ever get there on this surface: a kill-type deadline destroys the
-   * sandbox long before any archive threshold — which is why every test
-   * here creates with autoPause.
+   * Walks an autoPause sandbox down to archived. A sandbox created to be
+   * killed at its deadline gets there one way only, paused by its user
+   * (the test of that below walks by itself): running, the deadline
+   * destroys it long before any archive threshold.
    */
   async function walkToArchived(
     t: ReturnType<typeof archiverTestApp>,
@@ -2828,6 +3901,81 @@ describe('E2B surface vs the archiver', () => {
     // The envd face serves immediately: the restore really finished.
     const list = await envdRpc(t, sandboxID, '/process.Process/List', {});
     expect(list.statusCode).toBe(200);
+  });
+
+  it('a sandbox its user paused comes back from the archive, by connect and by its name, long after the deadline it was created with', async () => {
+    // The clock really travels here: what a connect makes of a deadline
+    // is judged against it, not against a scan's `now`.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      for (const way of ['connect', 'name'] as const) {
+        const t = archiverTestApp();
+        // The SDK's defaults — five minutes, killed at the deadline.
+        const name = `kept-by-${way}`;
+        const { sandboxID } = await createSandbox(t, {
+          timeout: 300,
+          metadata: { name },
+        });
+        await putFile(t, sandboxID, 'work.txt', 'a week of work\n');
+        const paused = await control(
+          t,
+          'POST',
+          `/sandboxes/${sandboxID}/pause`,
+          {},
+        );
+        expect(paused.statusCode).toBe(204);
+        // The harder row: one an older build paused, the deadline it was
+        // created with still on it.
+        setDeadline(t.db, sandboxID, {
+          deadlineAt: new Date(Date.now() + 300_000).toISOString(),
+          onDeadline: 'kill',
+        });
+
+        // Left alone, the default idle policy stops it at three days and
+        // archives it at seven.
+        const pausedAt = Date.now();
+        for (const days of [3, 7]) {
+          vi.setSystemTime(pausedAt + days * 86_400_000);
+          await scanOnce(t.db, t.executor, t.locks, new Date(), t.archiver);
+        }
+        expect(findById(t.db, sandboxID)?.state).toBe('archived');
+
+        const back =
+          way === 'connect'
+            ? await control(t, 'POST', `/sandboxes/${sandboxID}/connect`, {
+                timeout: 300,
+              })
+            : await control(t, 'POST', '/sandboxes', {
+                timeout: 300,
+                metadata: { name },
+              });
+        expect(back.statusCode).toBe(201);
+        expect(back.json().sandboxID).toBe(sandboxID);
+        const file = await t.app.inject({
+          method: 'GET',
+          url: '/e2b/envd/files?path=work.txt',
+          headers: envdHeaders(t, sandboxID),
+        });
+        expect(file.body).toBe('a week of work\n');
+        // Running again with its timeout ahead of it, and the next scan
+        // finds nothing to end.
+        const deadline = findById(t.db, sandboxID)?.deadlineAt;
+        expect(Date.parse(deadline ?? '')).toBeGreaterThan(
+          Date.now() + 290_000,
+        );
+        const sweep = await scanOnce(
+          t.db,
+          t.executor,
+          t.locks,
+          new Date(),
+          t.archiver,
+        );
+        expect(sweep.expiredKilled).toBe(0);
+        expect(findById(t.db, sandboxID)?.state).toBe('active');
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('answers 502 for envd on a paused-archived sandbox WITHOUT restoring it', async () => {
@@ -2906,6 +4054,59 @@ describe('E2B surface vs the archiver', () => {
     await t.archiver.restoreJoin(sandboxID);
     expect(t.executor.stateOf(sandboxID)).toBe('paused');
     expect(findById(t.db, sandboxID)?.pausedByUser).toBe(true);
+  });
+
+  it('with the archive store gone, both faces refuse an archived sandbox in words and leave it archived', async () => {
+    const t = archiverTestApp();
+    const acquired = await t.app.inject({
+      method: 'POST',
+      url: '/acquireSandbox',
+      headers: { authorization: `Bearer ${TOKEN}` },
+      payload: {
+        name: 'native',
+        policy: {
+          freezeAfterSeconds: 1,
+          stopAfterSeconds: 2,
+          archiveAfterSeconds: 3,
+        },
+      },
+    });
+    const sandboxID = acquired.json().sandbox.id as string;
+    const row = findById(t.db, sandboxID);
+    if (!row) throw new Error('row missing');
+    const at = (s: number) => new Date(Date.parse(row.lastActiveAt) + s * 1000);
+    for (const s of [1, 2, 3]) {
+      await scanOnce(t.db, t.executor, t.locks, at(s), t.archiver);
+    }
+    expect(findById(t.db, sandboxID)?.state).toBe('archived');
+    // The operator cleared the S3 settings: no store in force any more.
+    vi.spyOn(t.store, 'current').mockReturnValue(null as never);
+
+    // Begun all the same, the restore would leave the row `restoring`
+    // with no task behind it (the archiver takes its store after the
+    // transition) — so both faces refuse before it begins.
+    const connect = await control(
+      t,
+      'POST',
+      `/sandboxes/${sandboxID}/connect`,
+      {
+        timeout: 60,
+      },
+    );
+    expect(connect.statusCode).toBe(502);
+    expect(connect.json()).toMatchObject({
+      code: 502,
+      message: expect.stringMatching(/no S3 archive store is configured/),
+    });
+    const stat = await envdRpc(t, sandboxID, '/filesystem.Filesystem/Stat', {
+      path: '/home/user',
+    });
+    expect(stat.statusCode).toBe(502);
+    expect(stat.json()).toMatchObject({
+      code: 'unavailable',
+      message: expect.stringMatching(/no S3 archive store is configured/),
+    });
+    expect(findById(t.db, sandboxID)?.state).toBe('archived');
   });
 
   it('create with metadata.name resumes its archived sandbox', async () => {

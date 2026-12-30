@@ -6,13 +6,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSandboxHost } from '@dormice/shared';
-import { afterEach, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from './app';
 import { Archiver } from './archive/archiver';
 import { MemStore } from './archive/mem-store';
 import { loadConfig } from './config';
 import { migrateDb, openDb } from './db/db';
 import { findById } from './db/ledger';
+import { sandboxes } from './db/schema';
 import { getOrCreateSigningSecret } from './db/secrets';
 import { mintEnvdToken } from './e2b/protocol';
 import { FakeExecutor } from './executor/fake';
@@ -87,6 +89,7 @@ describe('sandbox port proxy', () => {
     },
   ): Promise<{
     status: number;
+    reason: string;
     body: string;
     headers: http.IncomingHttpHeaders;
   }> {
@@ -107,6 +110,7 @@ describe('sandbox port proxy', () => {
           res.on('end', () =>
             resolve({
               status: res.statusCode ?? 0,
+              reason: res.statusMessage ?? '',
               body,
               headers: res.headers,
             }),
@@ -227,6 +231,49 @@ describe('sandbox port proxy', () => {
     expect(JSON.parse(native.body)).toEqual({ status: 'ok' });
   });
 
+  it('answers 502 for a sandbox app whose response HTTP cannot carry, and keeps serving', async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    // What any process in a sandbox can be: a socket that answers what
+    // Node parses and then refuses to write — a status below 100, a
+    // Trailer on a response that is not chunked.
+    for (const [answer, named] of [
+      ['HTTP/1.1 099 Weird\r\ncontent-length: 2\r\n\r\nok', 'status 99'],
+      [
+        'HTTP/1.1 200 OK\r\ntrailer: x-sum\r\ncontent-length: 2\r\n\r\nok',
+        'status 200',
+      ],
+    ] as const) {
+      const app = net.createServer((socket) => {
+        socket.on('error', () => {});
+        socket.on('data', () => socket.write(answer));
+      });
+      await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
+      cleanups.push(() => void app.close());
+      const address = app.address();
+      if (address === null || typeof address === 'string') {
+        throw new Error('no port');
+      }
+      t.executor.resolvePortTarget = async () => ({
+        host: '127.0.0.1',
+        port: address.port,
+      });
+
+      const res = await rawRequest(t.port, {
+        path: '/',
+        host: `8000-${sandboxId}.${DOMAIN}`,
+      });
+      expect(res.status, answer).toBe(502);
+      // The refusal's own status line, not the reason the refused answer
+      // had already left on the response.
+      expect(res.reason, answer).toBe('Bad Gateway');
+      expect(JSON.parse(res.body).message, answer).toContain(named);
+      // The daemon is still here: the same door answers the next request.
+      const next = await rawGet(t.port, '/healthz', 'localhost');
+      expect(next.status).toBe(200);
+    }
+  });
+
   it('wakes a frozen sandbox on traffic — autoResume, applied to the web', async () => {
     const t = await listeningApp();
     const sandboxId = await createSandbox(t.port);
@@ -253,10 +300,14 @@ describe('sandbox port proxy', () => {
     await freezeSandbox(t.db, t.executor, id);
     const stopped = await stopSandbox(t.db, t.executor, id);
     await t.archiver.archive(stopped);
-    const restored = await rawGet(t.port, '/restored', `3000-${id}.${DOMAIN}`);
-    expect(restored.status).toBe(200);
-    expect(findById(t.db, id)?.state).toBe('active');
-    expect(t.executor.stateOf(id)).toBe('running');
+    // Archived is not a wake: a restore is minutes of S3 and a request
+    // that would outlive its client. Traffic is told the archive's name,
+    // and acquire is the way back (the frozen sandbox above is the cheap
+    // case traffic does bring back).
+    const archived = await rawGet(t.port, '/restored', `3000-${id}.${DOMAIN}`);
+    expect(archived.status).toBe(502);
+    expect(JSON.parse(archived.body).message).toContain('is archived');
+    expect(findById(t.db, id)?.state).toBe('archived');
   });
 
   it('carves /files on the envd port out of the proxy — browser-direct upload, end to end', async () => {
@@ -332,6 +383,213 @@ describe('sandbox port proxy', () => {
     const other = await rawGet(t.port, '/health', host);
     expect(other.status).toBe(200);
     expect(JSON.parse(other.body)).toMatchObject({ sandboxId });
+  });
+
+  /** An app in the sandbox that is a bare socket: it counts who dials and does what the test tells it. */
+  async function socketApp(
+    t: Awaited<ReturnType<typeof listeningApp>>,
+    onData: (socket: net.Socket) => void = () => {},
+  ) {
+    const dialed = { count: 0 };
+    const app = net.createServer((socket) => {
+      dialed.count += 1;
+      socket.on('error', () => {});
+      socket.once('data', () => onData(socket));
+    });
+    await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
+    cleanups.push(() => void app.close());
+    const address = app.address();
+    if (address === null || typeof address === 'string') {
+      throw new Error('no port');
+    }
+    t.executor.resolvePortTarget = async () => ({
+      host: '127.0.0.1',
+      port: address.port,
+    });
+    return dialed;
+  }
+
+  it('a client that left while its sandbox woke is not dialed for — request or upgrade', async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    const name = findById(t.db, sandboxId)?.name;
+    if (name === undefined) throw new Error('no sandbox row');
+    // An app that would hold a connection for as long as it is given one.
+    const dialed = await socketApp(t);
+
+    for (const handshake of [
+      `GET / HTTP/1.1\r\nHost: 8000-${sandboxId}.${DOMAIN}\r\n\r\n`,
+      `GET /ws HTTP/1.1\r\nHost: 8000-${sandboxId}.${DOMAIN}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+    ]) {
+      // The wake's window, held open: the sandbox's slot is taken.
+      let release!: () => void;
+      const slot = t.locks.run(
+        name,
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      );
+      const socket = net.connect(t.port, '127.0.0.1', () =>
+        socket.write(handshake),
+      );
+      socket.on('error', () => {});
+      await new Promise((r) => setTimeout(r, 100));
+      // A reset, as a closed tab sends one: an upgrade's socket is the
+      // handler's own, and a mere end of input is not yet its end.
+      socket.resetAndDestroy();
+      await new Promise((r) => setTimeout(r, 100));
+      release();
+      await slot;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    // Nobody was there to dial for: no connection held open in the
+    // sandbox, and no heartbeat started for one.
+    expect(dialed.count).toBe(0);
+  });
+
+  it("an answer the app cut short ends the client's response too", async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    // The app promises a hundred bytes, sends ten and dies.
+    await socketApp(t, (socket) => {
+      socket.write('HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n0123456789');
+      setTimeout(() => socket.destroy(), 50);
+    });
+    const outcome = await new Promise<string>((resolve) => {
+      const socket = net.connect(t.port, '127.0.0.1', () =>
+        socket.write(
+          `GET /stream HTTP/1.1\r\nHost: 8000-${sandboxId}.${DOMAIN}\r\n\r\n`,
+        ),
+      );
+      socket.on('error', () => {});
+      socket.on('data', () => {});
+      socket.on('close', () => resolve('closed'));
+      setTimeout(() => {
+        resolve('left open');
+        socket.destroy();
+      }, 2000);
+    });
+    expect(outcome).toBe('closed');
+  });
+
+  it("an app's response head reaches the client when the app sends it, not with the first byte of its body — an event stream reads as open before its first event, and its header bytes above ASCII are the ones the app sent", async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    // The head now, the first event four hundred milliseconds on.
+    await socketApp(t, (socket) => {
+      socket.write(
+        Buffer.from(
+          'HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nx-title: 报告\r\ntransfer-encoding: chunked\r\n\r\n',
+        ),
+      );
+      setTimeout(() => socket.end('6\r\ndata:1\r\n0\r\n\r\n'), 400);
+    });
+    const started = Date.now();
+    const seen = await new Promise<{ headMs: number; bytes: Buffer }>(
+      (resolve) => {
+        const chunks: Buffer[] = [];
+        let headMs = -1;
+        const socket = net.connect(t.port, '127.0.0.1', () =>
+          socket.write(
+            `GET /events HTTP/1.1\r\nHost: 8000-${sandboxId}.${DOMAIN}\r\nConnection: close\r\n\r\n`,
+          ),
+        );
+        socket.on('error', () => {});
+        socket.on('data', (chunk: Buffer) => {
+          chunks.push(chunk);
+          if (headMs < 0 && Buffer.concat(chunks).includes('\r\n\r\n')) {
+            headMs = Date.now() - started;
+          }
+        });
+        socket.on('close', () =>
+          resolve({ headMs, bytes: Buffer.concat(chunks) }),
+        );
+      },
+    );
+    expect(seen.headMs).toBeGreaterThanOrEqual(0);
+    expect(seen.headMs).toBeLessThan(300);
+    expect(seen.bytes.includes(Buffer.from('x-title: 报告\r\n'))).toBe(true);
+    expect(seen.bytes.toString('latin1')).toMatch(/data:1/);
+  });
+
+  it("what an app says of its own connection stays behind: the answer leaves on this server's connection, with this server's word on how long it is kept", async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    await socketApp(t, (socket) => {
+      socket.end(
+        'HTTP/1.1 200 OK\r\ncontent-length: 2\r\nConnection: keep-alive\r\nKeep-Alive: timeout=60\r\nx-app: kept\r\n\r\nok',
+      );
+    });
+    // A keep-alive request, as the gateway's pool sends one: the answer's
+    // head is all that is read, and the pool believes what it says.
+    const head = await new Promise<string>((resolve) => {
+      let text = '';
+      const socket = net.connect(t.port, '127.0.0.1', () =>
+        socket.write(
+          `GET / HTTP/1.1\r\nHost: 8000-${sandboxId}.${DOMAIN}\r\n\r\n`,
+        ),
+      );
+      socket.on('error', () => {});
+      socket.on('data', (chunk: Buffer) => {
+        text += chunk.toString('latin1');
+        if (text.endsWith('ok')) {
+          socket.destroy();
+          resolve(text.toLowerCase());
+        }
+      });
+    });
+    expect(head).toContain('x-app: kept');
+    expect(head).not.toContain('timeout=60');
+    // This server's own word on the connection, which it keeps.
+    expect(head).toMatch(/keep-alive: timeout=\d+/);
+  });
+
+  it('a handshake for a sandbox that is not there is refused and closed, a client that keeps sending and keeps its side open included', async () => {
+    const t = await listeningApp();
+    let text = '';
+    const closed = await new Promise<boolean>((resolve) => {
+      const socket = net.connect(
+        { port: t.port, host: '127.0.0.1', allowHalfOpen: true },
+        () => {
+          socket.write(
+            `GET /ws HTTP/1.1\r\nHost: 8000-00000000-0000-4000-8000-000000000000.${DOMAIN}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+          );
+          // Bytes nobody reads, in a write of their own.
+          setTimeout(() => socket.write(Buffer.alloc(200_000, 0x61)), 20);
+        },
+      );
+      // Whether the door's side is gone is told by a write that has
+      // nowhere left to go.
+      const more = setInterval(() => socket.write('more'), 100);
+      const done = (outcome: boolean) => {
+        clearInterval(more);
+        socket.destroy();
+        resolve(outcome);
+      };
+      socket.on('data', (chunk) => {
+        text += chunk.toString('latin1');
+      });
+      socket.on('error', () => done(true));
+      socket.on('close', () => done(true));
+      setTimeout(() => done(false), 2_000);
+    });
+    expect(text).toMatch(/^HTTP\/1\.1 502 Bad Gateway\r\n/);
+    expect(closed).toBe(true);
+  });
+
+  it('names an archived sandbox instead of failing: traffic does not start a restore', async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    t.db
+      .update(sandboxes)
+      .set({ state: 'archived' })
+      .where(eq(sandboxes.id, sandboxId))
+      .run();
+    const res = await rawGet(t.port, '/', `8000-${sandboxId}.${DOMAIN}`);
+    expect(res.status).toBe(502);
+    expect(JSON.parse(res.body).message).toContain('is archived');
+    expect(findById(t.db, sandboxId)?.state).toBe('archived');
   });
 
   it('survives a client reset while the upgrade is still waking the sandbox', async () => {
@@ -439,6 +697,236 @@ describe('sandbox port proxy', () => {
     expect(after.status).toBe(200);
   });
 
+  // Where Node lets a server say which offers of an upgrade it takes (22.21
+  // and 24.9 on); an older one cuts such a request as it always did.
+  it.skipIf(!('shouldUpgradeCallback' in http.createServer()))(
+    'a plain request that offers h2c — the JDK HttpClient, curl --http2 — is answered, not cut',
+    async () => {
+      const t = await listeningApp();
+      const answered = await new Promise<string>((resolve, reject) => {
+        let buffer = '';
+        const socket = net.connect(t.port, '127.0.0.1', () =>
+          socket.write(
+            'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABkAAQCAAAAAAIAAAAA\r\n\r\n',
+          ),
+        );
+        const done = () => {
+          socket.destroy();
+          resolve(buffer);
+        };
+        socket.on('data', (chunk) => {
+          buffer += chunk.toString('utf8');
+          if (/\r\n\r\n[\s\S]*\}/.test(buffer)) done();
+        });
+        socket.on('close', done);
+        socket.on('error', reject);
+        setTimeout(done, 3_000);
+      });
+      expect(answered).toMatch(/^HTTP\/1\.1 200 /);
+      expect(answered).toContain('"status":"ok"');
+    },
+  );
+
+  /** Two requests on one connection, the second written once the first is answered: all that came back, and whether the door closed the connection. */
+  function twoOnOneSocket(
+    port: number,
+    first: string,
+    second: string,
+  ): Promise<{ text: string; closed: boolean }> {
+    return new Promise((resolve) => {
+      let text = '';
+      let asked = false;
+      const socket = net.connect(port, '127.0.0.1', () => socket.write(first));
+      const done = (closed: boolean) => {
+        socket.destroy();
+        resolve({ text, closed });
+      };
+      socket.on('data', (chunk) => {
+        text += chunk.toString('latin1');
+        if (asked || !text.includes('\r\n\r\n')) return;
+        asked = true;
+        setTimeout(() => {
+          if (!socket.destroyed) socket.write(second);
+        }, 50);
+      });
+      socket.on('end', () => done(true));
+      socket.on('error', () => done(true));
+      setTimeout(() => done(false), 1_500);
+    });
+  }
+
+  it('a WebSocket handshake the app answers as a plain request is relayed as that answer, and both connections end with it: nothing sent after it reaches the app', async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    // An app that speaks no WebSocket: it answers whatever it is sent
+    // and, as any HTTP/1.1 server does, keeps the connection.
+    let heard = '';
+    let appClosed = false;
+    const plain =
+      'HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\nno websockets';
+    const dialed = await socketApp(t, (socket) => {
+      socket.write(plain);
+      socket.on('data', (chunk) => {
+        heard += chunk.toString('latin1');
+        socket.write(plain);
+      });
+      socket.on('close', () => {
+        appClosed = true;
+      });
+    });
+
+    const answered = await twoOnOneSocket(
+      t.port,
+      `GET /ws HTTP/1.1\r\nHost: 5173-${sandboxId}.${DOMAIN}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+      'GET /acquireSandbox HTTP/1.1\r\nHost: someone.else\r\nAuthorization: Bearer not-for-the-app\r\n\r\n',
+    );
+    // The app's answer, once, on a connection that says it is closing —
+    // and then is closed.
+    expect(answered.text).toMatch(/^HTTP\/1\.1 404 Not Found\r\n/);
+    expect(answered.text).toContain('Content-Type: text/plain\r\n');
+    expect(answered.text).toContain('Connection: close\r\n');
+    expect(answered.text.endsWith('\r\n\r\nno websockets')).toBe(true);
+    expect(answered.closed).toBe(true);
+    // The app was dialed once, heard the handshake and nothing after it,
+    // and its connection was not left open for it to wait on.
+    expect(dialed.count).toBe(1);
+    expect(heard).toBe('');
+    await vi.waitFor(() => expect(appClosed).toBe(true));
+  });
+
+  it.skipIf(!('shouldUpgradeCallback' in http.createServer()))(
+    'an offer of an upgrade that is not a WebSocket handshake reaches the app as the plain request it is — the offer taken off, the body whole — and the connection stays the door’s',
+    async () => {
+      const t = await listeningApp();
+      const sandboxId = await createSandbox(t.port);
+      const host = `8000-${sandboxId}.${DOMAIN}`;
+      // The app as a server would see it: what was offered, what was sent.
+      const seen: Array<{ upgrade: string | undefined; body: string }> = [];
+      const app = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', (chunk) => {
+          body += chunk;
+        });
+        req.on('end', () => {
+          seen.push({ upgrade: req.headers.upgrade, body });
+          res.end('from the app');
+        });
+      });
+      await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
+      cleanups.push(() => void app.close());
+      const address = app.address();
+      if (address === null || typeof address === 'string') {
+        throw new Error('no port');
+      }
+      t.executor.resolvePortTarget = async () => ({
+        host: '127.0.0.1',
+        port: address.port,
+      });
+
+      // What `curl --http2 -d` and the JDK's client send: a request, an
+      // offer of h2c with it.
+      const body = '{"n":1}';
+      const answered = await twoOnOneSocket(
+        t.port,
+        `POST /page HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABkAAQCAAAAAAIAAAAA\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+        'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+      );
+      const answers = answered.text.split(/(?=HTTP\/1\.1 \d{3} )/);
+      expect(answers).toHaveLength(2);
+      expect(answers[0]).toMatch(/^HTTP\/1\.1 200 /);
+      expect(answers[0]).toContain('from the app');
+      expect(seen).toEqual([{ upgrade: undefined, body }]);
+      // What followed on the connection was the door's to answer.
+      expect(answers[1]).toMatch(/^HTTP\/1\.1 200 /);
+      expect(answers[1]).toContain('"status":"ok"');
+
+      // A WebSocket handshake that declares a body is no handshake: taken
+      // as an upgrade, its head was replayed with the length it declared
+      // and the body never sent on, and an app that reads a body before
+      // it answers — this one — waited for it, the door's connections
+      // held with it. As a request the body travels and the app answers.
+      seen.length = 0;
+      const bodied = await twoOnOneSocket(
+        t.port,
+        `GET /page HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+        'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+      );
+      const bodiedAnswers = bodied.text.split(/(?=HTTP\/1\.1 \d{3} )/);
+      expect(bodiedAnswers).toHaveLength(2);
+      expect(bodiedAnswers[0]).toMatch(/^HTTP\/1\.1 200 /);
+      expect(bodiedAnswers[0]).toContain('from the app');
+      expect(seen).toEqual([{ upgrade: undefined, body }]);
+      expect(bodiedAnswers[1]).toContain('"status":"ok"');
+      // …and so is one whose body is chunked: the same body, its length
+      // said the other way.
+      seen.length = 0;
+      const chunked = await twoOnOneSocket(
+        t.port,
+        `GET /page HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nTransfer-Encoding: chunked\r\n\r\n${body.length.toString(16)}\r\n${body}\r\n0\r\n\r\n`,
+        'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+      );
+      const chunkedAnswers = chunked.text.split(/(?=HTTP\/1\.1 \d{3} )/);
+      expect(chunkedAnswers).toHaveLength(2);
+      expect(chunkedAnswers[0]).toMatch(/^HTTP\/1\.1 200 /);
+      expect(seen).toEqual([{ upgrade: undefined, body }]);
+      expect(chunkedAnswers[1]).toContain('"status":"ok"');
+
+      // The browser-direct file form takes no upgrade either: a handshake
+      // on it is a request at the signed door, which wants a signature.
+      const direct = await twoOnOneSocket(
+        t.port,
+        `GET /files?path=a.txt HTTP/1.1\r\nHost: 49983-${sandboxId}.${DOMAIN}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+        'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+      );
+      const directAnswers = direct.text.split(/(?=HTTP\/1\.1 \d{3} )/);
+      expect(directAnswers).toHaveLength(2);
+      expect(directAnswers[0]).toMatch(/^HTTP\/1\.1 401 /);
+      expect(directAnswers[1]).toContain('"status":"ok"');
+    },
+  );
+
+  it('a proxied connection keeps its sandbox warm exactly as long as it lasts — a WebSocket and a request alike', async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    // freeze:1 → a heartbeat every 500ms while a use lasts.
+    t.db
+      .update(sandboxes)
+      .set({ freezeAfterSeconds: 1 })
+      .where(eq(sandboxes.id, sandboxId))
+      .run();
+    const lastActiveAt = () => findById(t.db, sandboxId)?.lastActiveAt ?? '';
+    const pause = (ms: number) =>
+      new Promise((resolve) => setTimeout(resolve, ms));
+
+    // A WebSocket, open and silent: the clock moves while it is.
+    const socket = net.connect(t.port, '127.0.0.1', () =>
+      socket.write(
+        `GET /ws HTTP/1.1\r\nHost: 5173-${sandboxId}.${DOMAIN}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+      ),
+    );
+    socket.on('error', () => {});
+    await new Promise<void>((resolve) => socket.once('data', () => resolve()));
+    const opened = lastActiveAt();
+    await pause(700);
+    expect(Date.parse(lastActiveAt())).toBeGreaterThan(Date.parse(opened));
+    // Closed: one last touch, and then the idle countdown runs.
+    socket.destroy();
+    await pause(100);
+    const closed = lastActiveAt();
+    await pause(700);
+    expect(lastActiveAt()).toBe(closed);
+
+    // A request: over when it is answered, and nothing touches after.
+    expect(
+      (await rawGet(t.port, '/', `8000-${sandboxId}.${DOMAIN}`)).status,
+    ).toBe(200);
+    await pause(100);
+    const answered = lastActiveAt();
+    expect(Date.parse(answered)).toBeGreaterThan(Date.parse(closed));
+    await pause(700);
+    expect(lastActiveAt()).toBe(answered);
+  });
+
   it('passes WebSocket upgrades through, both directions', async () => {
     const t = await listeningApp();
     const sandboxId = await createSandbox(t.port);
@@ -448,8 +936,10 @@ describe('sandbox port proxy', () => {
           [
             'GET /ws HTTP/1.1',
             `Host: 5173-${sandboxId}.${DOMAIN}`,
-            'Connection: Upgrade',
-            'Upgrade: websocket',
+            // As browsers behind some proxies spell it: the offer is
+            // a token among others, in any case.
+            'Connection: keep-alive, Upgrade',
+            'Upgrade: WebSocket',
             '',
             '',
           ].join('\r\n'),
@@ -472,6 +962,55 @@ describe('sandbox port proxy', () => {
     });
     expect(echoed).toContain('101');
     expect(echoed).toContain('marco');
+  });
+
+  it('replays the upgrade handshake byte for byte: a raw UTF-8 cookie reaches the sandbox as it was sent', async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    let asked = Buffer.alloc(0);
+    const app = net.createServer((socket) => {
+      socket.on('error', () => {});
+      socket.on('data', (chunk: Buffer) => {
+        asked = Buffer.concat([asked, chunk]);
+        if (!asked.includes('\r\n\r\n')) return;
+        socket.end(
+          'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n',
+        );
+      });
+    });
+    await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
+    cleanups.push(() => void app.close());
+    const address = app.address();
+    if (address === null || typeof address === 'string') {
+      throw new Error('no port');
+    }
+    t.executor.resolvePortTarget = async () => ({
+      host: '127.0.0.1',
+      port: address.port,
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      const socket = net.connect(t.port, '127.0.0.1', () => {
+        socket.write(
+          Buffer.concat([
+            Buffer.from(
+              `GET /ws HTTP/1.1\r\nHost: 5173-${sandboxId}.${DOMAIN}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nCookie: name=`,
+            ),
+            Buffer.from('中'),
+            Buffer.from('\r\n\r\n'),
+          ]),
+        );
+      });
+      socket.on('data', () => {});
+      socket.on('close', () => resolve());
+      socket.on('error', reject);
+    });
+    // The cookie is the handshake's last header: its value runs to the
+    // blank line that ends the head.
+    const from = asked.indexOf('Cookie: ') + 'Cookie: '.length;
+    expect(asked.subarray(from, asked.indexOf('\r\n', from))).toEqual(
+      Buffer.from('name=中'),
+    );
   });
 
   it('the domain is live: set after boot it engages, cleared it disengages', async () => {

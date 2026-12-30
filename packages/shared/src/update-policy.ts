@@ -9,7 +9,10 @@ import { sandboxNameSchema, sandboxSchema } from './sandbox';
  * removes the disk — the one thing this platform promises to keep.
  *
  * Patch semantics over the STORED policy: omitted fields keep their current
- * values, `null` still means "never take that step". The merged result is
+ * values, `null` still means "never take that step" — with one field that
+ * follows another, as at acquire: a stop the patch names moves an archive
+ * threshold it does not name (never-stop is never-archive, and a stop
+ * pushed past the threshold takes it along). The merged result is
  * validated by `lifecyclePolicySchema` — the same single arbiter as acquire —
  * so an update can never leave a policy acquire would have refused.
  *

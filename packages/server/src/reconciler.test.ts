@@ -297,12 +297,40 @@ describe('startup reconcile', () => {
     expect(await executor.listDisks()).not.toContain(row.id);
   });
 
-  it('records a restoring zombie whose container runs as active', async () => {
+  it('reverts a restoring zombie to archived beside a shell too: a shell is no proof the disk is whole', async () => {
     const { db, executor, locks } = setup();
     const row = await seed(db, executor, 'alice');
-    // A crash between the restore's start() and its ledger write: the
-    // restore physically finished. Reality wins — removing the disk under
-    // a live container would be the ledger trashing reality.
+    // An earlier attempt's start failed after dockerd had created the
+    // container, and the daemon went down while the next attempt was
+    // still extracting: a shell that never ran, beside half a disk. Read
+    // as a finished restore, the row would turn stopped with half its
+    // files, and the scanner would then archive that half over the only
+    // whole copy.
+    executor.crashContainer(row.id, {
+      exitCode: 128,
+      oomKilled: false,
+      runtimeDied: false,
+    });
+    transition(db, row.id, 'frozen');
+    transition(db, row.id, 'stopped');
+    transition(db, row.id, 'archived');
+    transition(db, row.id, 'restoring');
+
+    const result = await reconcile(db, executor, locks);
+    expect(result).toEqual({ ...NONE, repairedStates: 1 });
+    expect(findByName(db, 'alice')?.state).toBe('archived');
+    expect(executor.stateOf(row.id)).toBeUndefined();
+    expect(await executor.listDisks()).not.toContain(row.id);
+  });
+
+  it('reverts a restoring zombie whose container runs to archived as well', async () => {
+    const { db, executor, locks } = setup();
+    const row = await seed(db, executor, 'alice');
+    // A crash between the restore's start() and its ledger write. The
+    // disk may well be whole, but nothing on this host says so, and the
+    // object is still in the bucket (it goes only after the ledger says
+    // active): the restore runs again. The shell goes with the disk —
+    // never the disk from under a live container.
     await executor.freeze(row.id);
     await executor.stop(row.id);
     transition(db, row.id, 'frozen');
@@ -313,9 +341,11 @@ describe('startup reconcile', () => {
 
     const result = await reconcile(db, executor, locks);
     expect(result).toEqual({ ...NONE, repairedStates: 1 });
-    expect(findByName(db, 'alice')?.state).toBe('active');
-    expect(executor.stateOf(row.id)).toBe('running');
-    expect(findByName(db, 'alice')?.archivePending).toBe(true);
+    expect(findByName(db, 'alice')?.state).toBe('archived');
+    expect(executor.stateOf(row.id)).toBeUndefined();
+    expect(await executor.listDisks()).not.toContain(row.id);
+    // The object is the only whole copy left; the revert must not touch it,
+    // even when a store is configured and reconciliation runs again.
     const removed: string[] = [];
     const store = new MemStore();
     store.delete = async (key) => {
@@ -325,7 +355,7 @@ describe('startup reconcile', () => {
       priorSuspects: new Set(),
       archiver: { hasLiveRestore: () => false, currentStore: () => store },
     });
-    expect(removed).toEqual([objectKey(row.id)]);
+    expect(removed).toEqual([]);
     expect(findByName(db, 'alice')?.archivePending).toBe(false);
   });
 

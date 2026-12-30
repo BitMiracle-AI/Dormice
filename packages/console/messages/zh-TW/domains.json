@@ -40,7 +40,7 @@
   "domains_copy_value_label": "複製",
   "domains_sandbox_card_title": "沙箱網域",
   "domains_sandbox_card_desc": "連接埠預覽的泛網域:設好後每個沙箱的連接埠都有自己的網址,凍結的沙箱來流量自動喚醒。可以設多個網域:別名只負責接入站流量,新網址恆用正規網域。住在帳本裡,改了立即生效,不用重新啟動。",
-  "domains_sandbox_not_set": "未設定 — 連接埠預覽與 E2B getHost() 不可用。",
+  "domains_sandbox_not_set": "未設定 — 連接埠預覽不可用;此時 E2B SDK 的 getHost() 會給出 e2b.app 下的位址,那不是這套部署。",
   "domains_sandbox_set": "設定沙箱網域",
   "domains_sandbox_clear": "全部清除",
   "domains_sandbox_dialog_title": "設定沙箱網域",

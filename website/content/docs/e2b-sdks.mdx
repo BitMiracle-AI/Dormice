@@ -9,7 +9,7 @@ frameworks already build on ([what is
 E2B?](/docs/core-concepts#what-is-e2b)). Dormice speaks the E2B
 protocol, so those SDKs work against it without modification.
 Migrating an application is configuration, not code: point the SDK at
-your daemon's two URL prefixes and prefix your API token with `e2b_`.
+Dormice's two URL prefixes and prefix your API token with `e2b_`.
 
 If you have never used E2B, you don't need this page — the [native
 API](/docs/quickstart) covers everything.
@@ -50,14 +50,14 @@ sandbox.commands.run("echo hello")
 ```
 
 **Note: keep the API token hexadecimal** (`openssl rand -hex 32`, which
-is what `install.sh` generates). The Python SDK validates its key
-against `e2b_[0-9a-f]+` on the client side, before any request leaves
-the machine — a token with other characters fails in the SDK, not on the
+is what `install.sh` generates). Both SDKs validate their key against
+`e2b_[0-9a-f]+` on the client side, before any request leaves the
+machine — a token with other characters fails in the SDK, not on the
 wire.
 
-[API keys](/docs/http-api#api-keys) minted through the daemon work here
+[API keys](/docs/http-api#api-keys) minted at the gateway work here
 too — `e2b_<key>` anywhere the token goes, and they are pure hex by
-construction, so the Python SDK's validation never bites. A disabled,
+construction, so the SDKs' validation never bites. A disabled,
 expired or revoked key is rejected on this surface the same instant it
 is on the native one — one credential truth, two dialects.
 
@@ -65,17 +65,26 @@ is on the native one — one credential truth, two dialects.
 
 A Dormice extension: pass `metadata: { name: '...' }` and
 `Sandbox.create` behaves like the native `acquireSandbox` — the same name
-always returns the same sandbox instead of a new one, whatever state it
-was in, files intact:
+returns the same sandbox instead of a new one, whatever state it was in,
+files intact:
 
 ```ts
 const sbx = await Sandbox.create({
   metadata: { name: 'my-project' },
+  lifecycle: { onTimeout: 'pause' },
   // ...the two URLs and apiKey as above
 });
 ```
 
-Without it, `create` makes a fresh sandbox every time — faithful E2B
+The name does not lift the timeout. A sandbox created through this
+surface has E2B's deadline — five minutes unless `timeoutMs` says
+otherwise, counted from the last create or connect — and at the deadline
+it is killed, disk and all: the next create under the name then returns
+a new, empty sandbox, and nothing says so. `onTimeout: 'pause'` is what
+keeps it: the deadline parks the sandbox, and the next create under its
+name revives it.
+
+Without a name, `create` makes a fresh sandbox every time — faithful E2B
 semantics.
 
 ## Timeouts work as E2B defines them

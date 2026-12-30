@@ -10,7 +10,7 @@ import {
   NotAFileError,
 } from '../../executor/executor';
 import { wakeSandbox } from '../../lifecycle';
-import type { E2bDeps } from '../deps';
+import { type E2bDeps, joinRestore } from '../deps';
 import { connectError, E2bError, envelope, FLAG_END_STREAM } from '../protocol';
 import { e2bView } from '../view';
 
@@ -23,10 +23,42 @@ import { e2bView } from '../view';
 export const MAX_EXEC_SECONDS = 24 * 60 * 60;
 
 /** The SDK asks for keepalives via this header; we honor it, capped. */
-export const MAX_KEEPALIVE_SECONDS = 30;
+const MAX_KEEPALIVE_SECONDS = 30;
 
-/** Effectively unbounded route body: the disk quota is the real gate. */
-export const UNLIMITED_BODY_BYTES = Number.MAX_SAFE_INTEGER;
+/**
+ * How a multipart upload is parsed, on both doors that take one (the envd
+ * face and the signed-URL door at the root): the upload shapes are
+ * identical, so the parser is.
+ */
+export const UPLOAD_PARSER_OPTIONS = {
+  limits: {
+    // The disk quota is the ceiling; a cap here would just be a second,
+    // dishonest one. parts/files stay bounded so a hostile form cannot
+    // spray unlimited entries.
+    fileSize: Number.MAX_SAFE_INTEGER,
+    files: 1000,
+    parts: 2000,
+    fieldSize: 1024 * 1024,
+  },
+  // busboy strips filenames to their basename by default (a browser-form
+  // safety net); here the filename IS the destination path — 'notes/x.txt'
+  // must keep its directory. Traversal is not a concern this opens:
+  // resolveSandboxPath clamps '..' at the container's own root anyway.
+  preservePath: true,
+  // A part named `file` is the upload, with a filename or without (real
+  // envd's rule), so it is always a byte stream. The parser's own rule
+  // takes a part without a filename for a form field: read whole as
+  // text, cut at the field limit, and — when the part says it is JSON —
+  // parsed, so what reached the route was no longer the bytes sent.
+  isPartAFile: (
+    fieldName: string | undefined,
+    contentType: string | undefined,
+    fileName: string | undefined,
+  ) =>
+    fieldName === 'file' ||
+    fileName !== undefined ||
+    contentType === 'application/octet-stream',
+};
 
 /** Executor file errors -> the Connect codes the SDK maps back to its own taxonomy. */
 export function toConnectError(error: unknown): unknown {
@@ -80,7 +112,7 @@ export function vetUsername(name: string | undefined): string | undefined {
 }
 
 /** The SDK's connect-timeout-ms header, absent meaning "effectively never". */
-export function wireDeadlineMs(request: FastifyRequest): number {
+function wireDeadlineMs(request: FastifyRequest): number {
   const headerMs = Number(request.headers['connect-timeout-ms']);
   return Number.isFinite(headerMs) && headerMs > 0
     ? headerMs
@@ -151,6 +183,78 @@ export function writeToClient(
 }
 
 /**
+ * Settles once the client of a response stream is gone — at once, when it
+ * has left already. A 'close' listened for after the fact is never heard
+ * (the event is not repeated), and a stream can be attached well after
+ * its request arrived: a wake, an exec's start. A client that gave up in
+ * that time then looked attached for as long as its process ran — a
+ * command with no deadline of its own held its sandbox awake, the
+ * heartbeat of a stream nobody was reading, until it ended (measured
+ * 2026-11-19: a caller gone 400 ms into a cold wake, the sandbox never
+ * idle for the twenty seconds its command slept).
+ */
+function clientGone(res: ServerResponse): Promise<'gone'> {
+  return new Promise((resolve) => {
+    if (res.destroyed) return resolve('gone');
+    res.once('close', () => resolve('gone'));
+  });
+}
+
+/**
+ * What an attached stream waits on besides its own ending (`ended`) — one
+ * wait for a process stream and for a watch: keepalive frames on the
+ * interval the SDK asked for (what keeps proxies from cutting a silent
+ * stream), the wire deadline, and the client hanging up. Answers which of
+ * them came first. A blown deadline is said on the wire here, the way real
+ * envd says it — the Connect error, not an end event, which the SDK turns
+ * into its TimeoutError; what the deadline ends besides the stream is the
+ * caller's (a process lives on, a watcher stops).
+ */
+export async function attendStream<T>(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  write: (buf: Buffer) => Promise<void>,
+  ended: Promise<T>,
+  keepaliveFrame: Buffer,
+  /** The noun of the deadline's message: "command timed out after …". */
+  what: 'command' | 'watch',
+): Promise<T | 'deadline' | 'gone'> {
+  const keepaliveSeconds = Math.min(
+    Number(request.headers['keepalive-ping-interval']) || MAX_KEEPALIVE_SECONDS,
+    MAX_KEEPALIVE_SECONDS,
+  );
+  const keepalive = setInterval(() => {
+    reply.raw.write(keepaliveFrame);
+  }, keepaliveSeconds * 1000);
+  const deadlineMs = wireDeadlineMs(request);
+  let deadlineTimer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<'deadline'>((resolve) => {
+    deadlineTimer = setTimeout(() => resolve('deadline'), deadlineMs);
+  });
+  try {
+    const outcome = await Promise.race([
+      ended,
+      deadline,
+      clientGone(reply.raw),
+    ]);
+    if (outcome === 'deadline') {
+      await write(
+        envelope(FLAG_END_STREAM, {
+          error: {
+            code: 'deadline_exceeded',
+            message: `${what} timed out after ${deadlineMs}ms`,
+          },
+        }),
+      );
+    }
+    return outcome;
+  } finally {
+    clearInterval(keepalive);
+    clearTimeout(deadlineTimer);
+  }
+}
+
+/**
  * The raw write every process and watch stream shares. A client gone — or
  * stalled, which writeToClient makes gone — resolves at once and the frame
  * is dropped: that is what a closed connection means. The process itself
@@ -212,36 +316,6 @@ export function createEnvdContext(deps: E2bDeps): EnvdContext {
   const { db, executor, locks, archiver } = deps;
 
   /**
-   * The archive detour, taken before any wake: E2B has no restoring
-   * concept, so this surface blocks until the sandbox is back — resuming
-   * an archived sandbox just takes longer. Joined OUTSIDE the key slot
-   * (the restore task's own finish needs it). No-op for anything that is
-   * not archived/restoring.
-   */
-  async function joinRestore(sandboxId: string): Promise<void> {
-    if (archiver?.enabled()) {
-      try {
-        await archiver.restoreJoin(sandboxId);
-      } catch (error) {
-        throw new E2bError(
-          502,
-          'unavailable',
-          `restoring the sandbox failed: ${error instanceof Error ? error.message : String(error)} — retry`,
-        );
-      }
-      return;
-    }
-    const row = findById(db, sandboxId);
-    if (row && (row.state === 'archived' || row.state === 'restoring')) {
-      throw new E2bError(
-        502,
-        'unavailable',
-        'sandbox is archived and no S3 archive store is configured',
-      );
-    }
-  }
-
-  /**
    * Only a logically-running sandbox serves envd traffic: paused and dead
    * answer 502, which the SDK triages into its "sandbox timed out / not
    * running" errors — exactly what talking to a paused or killed E2B
@@ -263,33 +337,27 @@ export function createEnvdContext(deps: E2bDeps): EnvdContext {
     return row;
   }
 
-  /**
-   * Wake under the key's slot, like every native verb: physical wake-ups
-   * take seconds and must not race the scanner or a destroy.
-   */
   function isRunnable(sandboxId: string): boolean {
     return findById(db, sandboxId)?.state === 'active';
   }
 
-  async function wakeForUse(sandboxId: string): Promise<SandboxRow> {
-    // The logical gate first: a paused-by-deadline sandbox answers 502
-    // whether it is frozen or archived — restoring it for a request that
-    // will be refused anyway would waste a whole restore.
-    const before = requireRunningRow(sandboxId);
-    await joinRestore(sandboxId);
-    return locks.run(before.name, async () => {
-      const fresh = requireRunningRow(sandboxId);
-      const awake = await wakeSandbox(db, executor, fresh, deps.watchers);
-      return touch(db, awake.id);
-    });
-  }
-
+  /**
+   * Wake under the key's slot, like every native verb: physical wake-ups
+   * take seconds and must not race the scanner or a destroy.
+   */
   async function inSlot<T>(
     sandboxId: string,
     work: (row: SandboxRow) => Promise<T>,
   ): Promise<T> {
+    // The logical gate first: a paused-by-deadline sandbox answers 502
+    // whether it is frozen or archived — restoring it for a request that
+    // will be refused anyway would waste a whole restore.
     const before = requireRunningRow(sandboxId);
-    await joinRestore(sandboxId);
+    await joinRestore(
+      archiver,
+      before,
+      (message) => new E2bError(502, 'unavailable', message),
+    );
     return locks.run(before.name, async () => {
       const fresh = requireRunningRow(sandboxId);
       const awake = await wakeSandbox(db, executor, fresh, deps.watchers);
@@ -301,6 +369,8 @@ export function createEnvdContext(deps: E2bDeps): EnvdContext {
       }
     });
   }
+
+  const wakeForUse = (sandboxId: string) => inSlot(sandboxId, async (r) => r);
 
   async function withoutWake<T>(
     sandboxId: string,

@@ -4,13 +4,18 @@ import { describe, expect, inject, it } from 'vitest';
 import { door, until as poll, settled, spoofHost } from './helpers';
 
 // The compatibility promise, verified with the promise's own artifact: the
-// OFFICIAL e2b package, pointed at the daemon by exactly two URLs (plus its
-// API key). Nothing in here imports Dormice code — if these tests pass, a
-// real E2B application migrates by changing configuration, not code.
+// OFFICIAL e2b package, pointed by exactly two URLs (plus its API key) at
+// the gateway — the door every production client knocks at, so every SDK
+// call here crosses the gateway's faces and then the node's. Nothing in
+// here imports Dormice code — if these tests pass, a real E2B application
+// migrates by changing configuration, not code. What still goes to the
+// node directly is what the official SDK does not send: the watcher trio's
+// raw Connect posts, the port proxy's requests under a spoofed Host, and
+// the native client that stages the watch-freeze test.
 const connection = () => ({
   apiKey: `e2b_${inject('dormiceToken')}`,
-  apiUrl: `${inject('dormiceEndpoint')}/e2b/api`,
-  sandboxUrl: `${inject('dormiceEndpoint')}/e2b/envd`,
+  apiUrl: `${door()}/e2b/api`,
+  sandboxUrl: `${door()}/e2b/envd`,
 });
 
 function sleep(seconds: number) {
@@ -35,7 +40,7 @@ const throughProxy = (
   via = inject('dormiceEndpoint'),
 ) => spoofHost(via, host, path);
 
-describe('official e2b SDK against the daemon', () => {
+describe('official e2b SDK through the gateway', () => {
   it('creates a sandbox and runs a command', async () => {
     await expect(
       Sandbox.create({
@@ -58,22 +63,17 @@ describe('official e2b SDK against the daemon', () => {
     // Minted at the gateway over the native face; the gateway's E2B face
     // accepts it as e2b_<key> — pure hex by construction, so even the
     // Python SDK's client-side e2b_[0-9a-f]+ validation would let it
-    // through. A node knows only the fleet token, so the keyed SDK is
-    // pointed at the door: the E2B control plane there places on node A
-    // and forwards by id.
+    // through. A node knows only the fleet token: a key is the door's to
+    // judge, and the E2B control plane there places on node A and
+    // forwards by id.
     const dormice = new Dormice({
       endpoint: door(),
       token: inject('dormiceToken'),
     });
     const { apiKey, token } = await dormice.createApiKey('e2b-face');
-    const atDoor = {
-      apiUrl: `${door()}/e2b/api`,
-      sandboxUrl: `${door()}/e2b/envd`,
-    };
     try {
       const sbx = await Sandbox.create({
         ...connection(),
-        ...atDoor,
         apiKey: `e2b_${token}`,
       });
       try {
@@ -87,7 +87,7 @@ describe('official e2b SDK against the daemon', () => {
     }
     // Revoked: the same key is refused at the control-plane door.
     await expect(
-      Sandbox.create({ ...connection(), ...atDoor, apiKey: `e2b_${token}` }),
+      Sandbox.create({ ...connection(), apiKey: `e2b_${token}` }),
     ).rejects.toThrow(/invalid API key/);
   });
 
@@ -242,11 +242,7 @@ describe('official e2b SDK against the daemon', () => {
   });
 
   it('signed URLs minted through the door work through the door: the form carries no sandbox id, and the door asks the node', async () => {
-    const sbx = await Sandbox.create({
-      ...connection(),
-      apiUrl: `${door()}/e2b/api`,
-      sandboxUrl: `${door()}/e2b/envd`,
-    });
+    const sbx = await Sandbox.create(connection());
     try {
       await sbx.files.write('signed/door.txt', 'through the door\n');
       const url = await sbx.downloadUrl('signed/door.txt');
@@ -287,6 +283,26 @@ describe('official e2b SDK against the daemon', () => {
         }).nextItems();
         expect(found.map((s) => s.sandboxId)).toContain(sbx.sandboxId);
       }
+    } finally {
+      await sbx.kill();
+    }
+  });
+
+  it('finds by a metadata value that needs escaping: an email, a path, a space', async () => {
+    // The SDK percent-encodes each key and value itself before the filter
+    // string is built and encoded; a server one layer short compares the
+    // escapes and finds nothing, without an error.
+    const metadata = {
+      owner: 'alice@example.com',
+      'path/key': 'a b/c:d 100% 中文+',
+    };
+    const sbx = await Sandbox.create({ ...connection(), metadata });
+    try {
+      const found = await Sandbox.list({
+        ...connection(),
+        query: { metadata },
+      }).nextItems();
+      expect(found.map((s) => s.sandboxId)).toEqual([sbx.sandboxId]);
     } finally {
       await sbx.kill();
     }
@@ -360,15 +376,21 @@ describe('official e2b SDK against the daemon', () => {
     }
   }, 20_000);
 
-  it('pause and connect: explicit pause parks, connect resumes, files intact', async () => {
+  it('pause and connect: explicit pause parks and outlives the deadline the sandbox was paused under, connect resumes, files intact', async () => {
     const sbx = await Sandbox.create(connection());
     try {
       await sbx.files.write('nap.txt', 'through the nap');
+      // Three seconds to live, set last: only the pause has to beat them.
+      await sbx.setTimeout(3_000);
       expect(await sbx.pause()).toBe(true);
       expect(await sbx.isRunning()).toBe(false);
       expect((await sbx.getInfo()).state).toBe('paused');
       // Pausing an already-paused sandbox reports false, not an error.
       expect(await sbx.pause()).toBe(false);
+      // Past the deadline it was paused under, plus a scanner sweep (the
+      // e2e daemon sweeps every second): left running, it would be gone.
+      await sleep(4.5);
+      expect((await sbx.getInfo()).state).toBe('paused');
 
       const revived = await Sandbox.connect(sbx.sandboxId, connection());
       expect((await revived.getInfo()).state).toBe('running');
@@ -376,7 +398,7 @@ describe('official e2b SDK against the daemon', () => {
     } finally {
       await Sandbox.kill(sbx.sandboxId, connection()).catch(() => {});
     }
-  });
+  }, 20_000);
 
   it('setTimeout extends the lease', async () => {
     const sbx = await Sandbox.create({ ...connection(), timeoutMs: 2_000 });
@@ -780,7 +802,9 @@ describe('official e2b SDK against the daemon', () => {
   it('refuses an unregistered template name with the 404 the SDK can read', async () => {
     await expect(
       Sandbox.create('never-registered', connection()),
-    ).rejects.toThrow(/404: template 'never-registered' not found/);
+    ).rejects.toThrow(
+      /404: template 'never-registered' is unavailable or being removed/,
+    );
   });
 });
 

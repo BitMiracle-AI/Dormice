@@ -76,7 +76,12 @@ export const sandboxes = sqliteTable('sandboxes', {
     .default(false),
   /** ISO 8601; the E2B timeout's absolute deadline. NULL = no deadline. */
   deadlineAt: text('deadline_at'),
-  /** What the scanner does when deadlineAt passes. Non-null iff deadlineAt is. */
+  /**
+   * What becomes of the sandbox when deadlineAt passes. Non-null on every
+   * sandbox the E2B surface created, with a deadline or without: a pause
+   * by its user takes the deadline off (ledger.ts setPausedByUser), and
+   * the next connect or timeout sets one.
+   */
   onDeadline: text('on_deadline', { enum: ['kill', 'pause'] }),
   /** A timeout pause keeps processes unless the client requested only the disk. */
   autoPauseMemory: integer('auto_pause_memory', { mode: 'boolean' })
@@ -126,14 +131,12 @@ export type TemplateRow = typeof templates.$inferSelect;
  * meaning (one sandbox's resources vs the machine's own), retention
  * (DORMICE_METRICS_RETENTION_HOURS vs a fixed 30 days) and deletion path
  * (destroy cascades here, never there). The fleet's state counts are the
- * gateway's table since the third cut (fleet_snapshots below is the
- * legacy).
+ * gateway's table since the third cut.
  *
  * Keyed by the sandbox's platform id, not its name: rebuild replaces the
  * shell but keeps the id, so history stays continuous across rebuilds;
  * destroy deletes by the same key. No autoincrement id of its own — rows
- * have no "Nth entry" meaning (unlike the activity ring, where id IS the
- * ring position).
+ * have no "Nth entry" meaning.
  */
 export const sandboxMetricsSamples = sqliteTable(
   'sandbox_metrics_samples',

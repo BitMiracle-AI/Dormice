@@ -19,6 +19,7 @@ import {
 import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import { formatBytes } from '@/lib/format';
+import { WAKING_READ } from '@/lib/queryClient';
 import { m } from '@/paraglide/messages';
 import {
   downloadFile,
@@ -27,7 +28,7 @@ import {
   signedDownloadUrl,
 } from '../../envd-client';
 import { useEnvdAuth, useFileMutations } from '../../hooks/useEnvd';
-import { previewKindOf } from '../../preview';
+import { editableTextOf, previewKindOf } from '../../preview';
 
 /**
  * 在线看得过来的才在线看:预览上限之上只给下载 — 编辑器不是给日志
@@ -45,15 +46,6 @@ const MEDIA_CAP_BYTES = 50 * 1024 * 1024;
 
 /** Microsoft 在线查看器的 iframe 端点,src= 后接 URL 编码的签名直链。 */
 const OFFICE_VIEWER = 'https://view.officeapps.live.com/op/embed.aspx?src=';
-
-/**
- * 文本判定:头 8 KiB 里出现 NUL 字节即视为二进制。与 git 同一招 —
- * 不猜编码不读魔数,便宜且几乎不会冤枉文本文件。
- */
-function looksBinary(bytes: Uint8Array): boolean {
-  const head = bytes.subarray(0, 8192);
-  return head.includes(0);
-}
 
 type PreviewData =
   | { kind: 'text'; text: string }
@@ -75,15 +67,24 @@ export function FilePreviewPane({
   sandbox,
   selected,
   onClear,
+  onDirtyChange,
 }: {
   sandbox: Sandbox;
   /** 正在预览的文件;null = 空态。 */
   selected: EnvdEntry | null;
   /** 错误态里「清除选择」的出口。 */
   onClear: () => void;
+  /** Told whenever the edit area starts or stops holding unsaved text — the page asks before taking the file away. */
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const auth = useEnvdAuth(sandbox.id);
-  const [draft, setDraft] = useState('');
+  // The edit in progress: whose it is, the text it started from — last
+  // read from the sandbox, or last written to it — and what it is now.
+  const [edit, setEdit] = useState<{
+    path: string;
+    base: string;
+    draft: string;
+  } | null>(null);
   const mutations = useFileMutations(auth.data);
 
   const previewKind = selected ? previewKindOf(selected.name) : 'other';
@@ -107,9 +108,8 @@ export function FilePreviewPane({
         // blob.type 来自服务端按扩展名的 MIME 表,浏览器认它渲染。
         return { kind: 'media', blob };
       }
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      if (looksBinary(bytes)) return { kind: 'binary' };
-      return { kind: 'text', text: new TextDecoder().decode(bytes) };
+      const text = editableTextOf(new Uint8Array(await blob.arrayBuffer()));
+      return text === null ? { kind: 'binary' } : { kind: 'text', text };
     },
     // Office 分支零本地抓取:浏览器渲染不了 docx,抓了也没用 — 它只铸 URL。
     enabled:
@@ -120,9 +120,14 @@ export function FilePreviewPane({
     // 文件内容随沙箱里的进程随时在变,每次选中都重读,不吃缓存。
     gcTime: 0,
     staleTime: 0,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
     retry: false,
+    // Every read is a new answer, also when it says what the last one
+    // said: the edit area is refilled when an answer arrives, and a
+    // refresh asked for after a save must refill it (the library would
+    // otherwise hand back the previous, equal answer and nothing would
+    // happen).
+    structuralSharing: false,
+    ...WAKING_READ,
   });
 
   // object URL 的创建与撤销成对住在同一个 effect:换文件(data 变)、
@@ -141,13 +146,25 @@ export function FilePreviewPane({
   }, [content.data]);
 
   // 读到文本后灌入编辑区;依赖 content.data 使换文件/刷新时必然重灌。
+  // A read is the only thing that refills it — opening a file, or the
+  // refresh button (off while there are unsaved edits). A save does not
+  // read back: it moves the baseline to what it wrote, so text typed
+  // while the save was on its way is still there, and still unsaved. The
+  // re-read a save used to end with replaced it.
+  const path = selected?.path;
   useEffect(() => {
-    if (content.data?.kind === 'text') {
-      setDraft(content.data.text);
-    }
-  }, [content.data]);
+    setEdit(
+      content.data?.kind === 'text' && path !== undefined
+        ? { path, base: content.data.text, draft: content.data.text }
+        : null,
+    );
+  }, [content.data, path]);
 
-  const dirty = content.data?.kind === 'text' && draft !== content.data.text;
+  const dirty = edit !== null && edit.draft !== edit.base;
+  useEffect(() => {
+    onDirtyChange(dirty);
+    return () => onDirtyChange(false);
+  }, [dirty, onDirtyChange]);
 
   // Office 的已铸直链按 path 记账:换文件后 path 对不上即自然归零,
   // 不用重置 effect;旧条目无害(直链本就 15 分钟自灭)。
@@ -196,19 +213,26 @@ export function FilePreviewPane({
       { onError: (error) => toast.error(error.message) },
     );
 
-  const save = () =>
+  const save = () => {
+    if (edit === null) return;
+    const written = edit.draft;
     mutations.upload.mutate(
-      { path: selected.path, file: new File([draft], selected.name) },
+      { path: edit.path, file: new File([written], selected.name) },
       {
         onSuccess: () => {
           toast.success(m.workbench_saved({ name: selected.name }));
-          // 窗格常驻(弹窗是关了了事),重读一次把保存结果立为新基线,
-          // dirty 自然归零。
-          void content.refetch();
+          // What was written is the new baseline; the same file's edit
+          // only — the pane may be on another file by now.
+          setEdit((now) =>
+            now !== null && now.path === edit.path
+              ? { ...now, base: written }
+              : now,
+          );
         },
         onError: (error) => toast.error(error.message),
       },
     );
+  };
 
   const downloadButton = (
     <Button
@@ -422,8 +446,12 @@ export function FilePreviewPane({
           {/* base-ui Textarea 默认 field-sizing-content 随内容长高,
               定高窗格必须钉死(RULES/前端.md 已知坑)。 */}
           <Textarea
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            value={edit?.draft ?? ''}
+            onChange={(event) =>
+              setEdit((now) =>
+                now === null ? now : { ...now, draft: event.target.value },
+              )
+            }
             spellCheck={false}
             className="h-full field-sizing-fixed resize-none overflow-y-auto font-mono text-xs leading-relaxed"
           />

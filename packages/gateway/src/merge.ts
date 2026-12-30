@@ -57,8 +57,8 @@ export interface Merged<T> {
 
 /** What every node is asked. */
 export interface EachAsk<T> {
-  /** The path under each node's endpoint (query string included for a GET) — or a function of the node: the E2B list sends each node its own offset. */
-  verb: string | ((node: NodeState) => string);
+  /** The path under each node's endpoint (query string included for a GET). */
+  verb: string;
   /** The POST body; none for a GET. */
   body?: unknown;
   /** The shape of one node's answer; a body that fails it is silence (ask.ts httpAsk). */
@@ -94,13 +94,10 @@ export async function askEach<T>(
   const results = await Promise.all(
     asked.map(async (node) => ({
       node,
-      asked: await ask(
-        node,
-        typeof each.verb === 'string' ? each.verb : each.verb(node),
-        each.body,
-        each.schema,
-        { timeoutMs: MERGE_TIMEOUT_MS, ...each.options },
-      ),
+      asked: await ask(node, each.verb, each.body, each.schema, {
+        timeoutMs: MERGE_TIMEOUT_MS,
+        ...each.options,
+      }),
     })),
   );
   const answers: Merged<T>['answers'] = [];

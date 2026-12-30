@@ -2,6 +2,7 @@ import type http from 'node:http';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { refuseUpgrade, relayUpgrade } from '@dormice/server/upgrade-relay';
 import { Agent } from 'undici';
 import { causeOf } from './ask';
 
@@ -215,8 +216,15 @@ export async function forwardStream(
   // has arrived, so it goes out now — a stream that opens and then waits
   // (a process stream before its first event) must look open to the
   // caller, not like a node that has not answered (found by review,
-  // 2026-09-14).
-  res.flushHeaders();
+  // 2026-09-14). By an empty write, not flushHeaders(): that one sends the
+  // head as UTF-8, and a header value is its bytes read as latin1, so
+  // every byte above ASCII went out as two — a sandbox app's
+  // `filename="报告.pdf"` reached the browser as mojibake, where the
+  // node's own hop had kept it (measured 2026-11-17, Node 22, 24 and 26).
+  // A write hands the head over as latin1: the bytes that came in. On an
+  // answer that carries no body (HEAD, 204, 304) it is a no-op, and the
+  // head leaves with the end that follows at once.
+  res.write(Buffer.alloc(0));
   try {
     // pipeline destroys both ends on failure: a client that went away
     // aborts the node's response, a node that died cuts the client.
@@ -319,10 +327,11 @@ export function replay(
 /**
  * The upgrade path (sandbox WebSockets through the proxy face, raw.ts):
  * the daemon's own replay (sandbox-proxy.ts handleUpgrade) — dial the
- * node, write the request line and rawHeaders verbatim (the Host among
- * them, which the node's proxy keys on), then pipe both ways. Plain TCP:
- * node endpoints are private-network http, and a TLS node endpoint is
- * refused here rather than half-supported.
+ * node, send the handshake as it came (the Host among its headers, which
+ * the node's proxy keys on), and join the two ends once the node has
+ * switched protocols; any other answer is relayed and the connection
+ * closed. Plain TCP: node endpoints are private-network http, and a TLS
+ * node endpoint is refused here rather than half-supported.
  */
 export function forwardUpgrade(
   req: http.IncomingMessage,
@@ -336,15 +345,16 @@ export function forwardUpgrade(
   if (url.protocol !== 'http:') {
     // An operator's configuration, refused without naming the address:
     // this face is unauthenticated (raw.ts).
-    socket.end(
-      `HTTP/1.1 502 Bad Gateway\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n${JSON.stringify({ message: "the sandbox's node is not a plain http endpoint — upgrades are not forwarded over TLS" })}`,
+    refuseUpgrade(
+      socket,
+      502,
+      "the sandbox's node is not a plain http endpoint — upgrades are not forwarded over TLS",
     );
     return;
   }
   // A URL keeps the brackets of an IPv6 literal in hostname; a dialer
   // wants them off.
   const host = url.hostname.replace(/^\[(.*)\]$/, '$1');
-  let replayed = false;
   // The HTTP faces' connect deadline (the dispatcher above), here by hand:
   // a node whose host is down without an RST black-holes the SYN, and a
   // bare net.connect would hold the client for the OS's own retry budget
@@ -354,32 +364,21 @@ export function forwardUpgrade(
   // timer is switched off the moment the connection is up.
   const upstream = net.connect(
     { port: Number(url.port || 80), host, timeout: connectTimeoutMs },
-    () => {
-      upstream.setTimeout(0);
-      replayed = true;
-      let raw = `${req.method} ${req.url} HTTP/1.1\r\n`;
-      for (let i = 0; i < req.rawHeaders.length; i += 2) {
-        raw += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;
-      }
-      upstream.write(`${raw}\r\n`);
-      if (head.length > 0) upstream.write(head);
-      socket.pipe(upstream);
-      upstream.pipe(socket);
-    },
+    () => upstream.setTimeout(0),
   );
   upstream.on('timeout', () => upstream.destroy(new Error('connect timeout')));
-  upstream.on('error', () => {
-    // An HTTP status is honest only before the handshake was replayed;
-    // after it the client is inside an upgraded stream (WebSocket frames),
-    // where a 502 line would be a corrupt frame, not an answer.
-    if (!replayed && !socket.writableEnded && socket.writable) {
-      socket.end(
-        `HTTP/1.1 502 Bad Gateway\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n${JSON.stringify({ message: "the sandbox's node did not answer the upgrade — retry" })}`,
-      );
-    } else {
-      socket.destroy();
-    }
-  });
-  socket.on('close', () => upstream.destroy());
-  upstream.on('close', () => socket.destroy());
+  // The node's own replay toward the sandbox, toward the node: the
+  // handshake as it came, and the two ends joined only on a 101 (the
+  // daemon's upgrade-relay.ts has what joining them unasked cost). A
+  // status of the gateway's own is honest only for a dial that failed:
+  // once the handshake has gone the answer is the node's, or the client
+  // is inside an upgraded stream, where a 502 line would be a corrupt
+  // frame.
+  relayUpgrade(req, socket, head, upstream, () =>
+    refuseUpgrade(
+      socket,
+      502,
+      "the sandbox's node did not answer the upgrade — retry",
+    ),
+  );
 }

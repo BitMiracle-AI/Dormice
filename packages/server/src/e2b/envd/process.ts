@@ -1,6 +1,5 @@
 import { Buffer } from 'node:buffer';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { touch } from '../../db/ledger';
 import type { SandboxRow } from '../../db/schema';
 import { startExecHeartbeat } from '../../exec-heartbeat';
 import type { ProcessRecord, ProcessSubscriber } from '../process-table';
@@ -12,15 +11,14 @@ import {
   readFirstMessage,
 } from '../protocol';
 import {
+  attendStream,
   type EnvdContext,
   MAX_EXEC_SECONDS,
-  MAX_KEEPALIVE_SECONDS,
   rawWriter,
   sandboxIdOf,
   streamError,
   usernameOf,
   vetUsername,
-  wireDeadlineMs,
 } from './shared';
 
 interface StartRequest {
@@ -38,10 +36,10 @@ interface StartRequest {
  * The wire face of one attached stream, shared by Start and Connect: data
  * frames with backpressure, and the end frames written by the process's
  * finalize. `done` settles once the ending — end event or in-stream error
- * — is fully on the wire. The write closure touches reply.raw lazily: it
- * is never called before the caller has hijacked (the executor emits
- * nothing before execStream resolves, and subscription follows the
- * hijack synchronously).
+ * — is fully on the wire. `write` must not reach reply.raw before the
+ * caller has hijacked and written its start frame: Connect subscribes
+ * only after both, and Start, whose subscriber is in place before the
+ * process begins, hands in a write that waits for them (its gate).
  */
 function streamSubscriber(write: (buf: Buffer) => Promise<void>): {
   subscriber: ProcessSubscriber;
@@ -134,56 +132,16 @@ export function registerProcessRoutes(
     detach: () => void;
   }): Promise<void> {
     const { request, reply, row, write, done, detach } = args;
-    const stopHeartbeat = startExecHeartbeat(
-      db,
-      row.id,
-      row.freezeAfterSeconds,
-    );
-    // Keepalive events on the interval the SDK asked for — what keeps
-    // proxies from cutting a silent long command.
-    const keepaliveSeconds = Math.min(
-      Number(request.headers['keepalive-ping-interval']) ||
-        MAX_KEEPALIVE_SECONDS,
-      MAX_KEEPALIVE_SECONDS,
-    );
-    const keepalive = setInterval(() => {
-      reply.raw.write(envelope(FLAG_MESSAGE, { event: { keepalive: {} } }));
-    }, keepaliveSeconds * 1000);
-    const deadlineMs = wireDeadlineMs(request);
-    let deadlineTimer: NodeJS.Timeout | undefined;
-    const deadline = new Promise<'deadline'>((resolve) => {
-      deadlineTimer = setTimeout(() => resolve('deadline'), deadlineMs);
-    });
-    const clientGone = new Promise<'gone'>((resolve) => {
-      reply.raw.once('close', () => resolve('gone'));
-    });
+    // Watching the command is the activity: the idle countdown starts
+    // when the stream detaches, not when it attached.
+    const stopHeartbeat = startExecHeartbeat(db, row);
     try {
-      const outcome = await Promise.race([done, deadline, clientGone]);
-      if (outcome === 'deadline') {
-        // Real envd answers a blown deadline with the Connect error, not an
-        // end event; the SDK turns it into its TimeoutError. The process
-        // stays alive — only this stream ends.
-        await write(
-          envelope(FLAG_END_STREAM, {
-            error: {
-              code: 'deadline_exceeded',
-              message: `command timed out after ${deadlineMs}ms`,
-            },
-          }),
-        );
-      }
+      // The deadline and the hang-up are the stream's, not the process's.
+      const keepalive = envelope(FLAG_MESSAGE, { event: { keepalive: {} } });
+      await attendStream(request, reply, write, done, keepalive, 'command');
     } finally {
-      clearInterval(keepalive);
-      clearTimeout(deadlineTimer);
       detach();
       stopHeartbeat();
-      try {
-        // Watching the command was the activity: the idle countdown starts
-        // when the stream detaches, not when it attached.
-        touch(db, row.id);
-      } catch {
-        // Released mid-stream; the stream's own ending tells the story.
-      }
       reply.raw.end();
     }
   }
@@ -263,7 +221,25 @@ export function registerProcessRoutes(
       ? JSON.parse(row.envs)
       : {};
     const write = rawWriter(reply);
-    const { subscriber, done } = streamSubscriber(write);
+    // The process's frames hold at this gate until the start frame is on
+    // the wire: the SDK requires the stream to open with it, and output
+    // can reach the daemon before the process's handle reaches this
+    // route — a terminal's prompt printed while the engine still answers
+    // the resize, a first frame read off the engine's socket in one go
+    // with the head of its answer. Written to reply.raw before the
+    // hijack, such a frame went out under a head Node made up (no
+    // content type, no start frame) and the writeHead below then threw,
+    // leaving a stream that never ended (measured 2026-11-17, against a
+    // stand-in dockerd whose resize took 80 ms). The watch stream's gate
+    // (watch.ts), for the same reason.
+    let openGate = () => {};
+    const opened = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+    const { subscriber, done } = streamSubscriber(async (frame) => {
+      await opened;
+      await write(frame);
+    });
     let record: ProcessRecord;
     try {
       record = await processes.start({
@@ -303,6 +279,7 @@ export function registerProcessRoutes(
     await write(
       envelope(FLAG_MESSAGE, { event: { start: { pid: record.pid } } }),
     );
+    openGate();
     await pumpProcessStream({
       request,
       reply,

@@ -56,7 +56,7 @@ const envSchema = z.object({
     .default(60),
   /**
    * How often the metrics sampler persists a reading per measurable sandbox
-   * plus one fleet state-count row — the resolution of every history curve.
+   * plus one host row — the resolution of every history curve.
    */
   DORMICE_METRICS_SAMPLE_INTERVAL_SECONDS: z.coerce
     .number()
@@ -65,7 +65,7 @@ const envSchema = z.object({
     .max(MAX_TIMER_SECONDS)
     .default(30),
   /**
-   * How long per-sandbox samples live (fleet rows are fixed at 30 days —
+   * How long per-sandbox samples live (host rows are fixed at 30 days —
    * HOST_SAMPLE_KEEP_DAYS). A knob because volume scales with the fleet:
    * at the 30s default, a worst-case 100 always-hot sandboxes over the
    * default 7 days is ~2M rows — fine for SQLite, but the operator of such

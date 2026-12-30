@@ -13,24 +13,34 @@ tool.
 
 **Never built a Docker image?** The three-line version: you write a
 `Dockerfile` — a recipe that starts from an existing image and adds
-your tools (`FROM ubuntu:24.04`, then `RUN apt-get install …`) — and
+your tools (`FROM dormice-base:<tag>`, the stock image your install
+built, then `RUN sudo apt-get install …`) — and
 `docker build -t name:v1 .` bakes it into an image tagged `name:v1`.
+Starting from the stock image is what makes the result a working
+template ([Image requirements](#image-requirements)).
 The `:v1` part is the tag: a version label you choose. Docker's own
 [getting-started guide](https://docs.docker.com/get-started/) covers
 the rest.
 
 ## Create a template
 
-Build an image (any way you like), push it to the fleet's image
-registry, and register its name:
+Build an image that meets the [image requirements](#image-requirements),
+push it to the fleet's image registry, and register its name — on the
+gateway machine or a node, the machines whose Docker trusts the
+registry's certificate:
 
 ```sh
 docker build -t my-agent-env:v1 .
+docker login <registry address> -u dormice         # the password is the API token
 docker tag my-agent-env:v1 <registry address>/my-agent-env:v1
-docker push <registry address>/my-agent-env:v1     # user dormice, password = the API token
+docker push <registry address>/my-agent-env:v1
 dor template add my-agent-env my-agent-env:v1
 dor template ls
 ```
+
+Every node learns a registration at its next check-in, up to fifteen
+seconds later; a sandbox created from the name before that is refused
+as an unknown template.
 
 The template names the **bare** image (`my-agent-env:v1`), never the
 registry-prefixed one: a node that lacks the image pulls it from the
@@ -104,8 +114,12 @@ dor template rm my-agent-env
 ```
 
 Removing a template that sandboxes still use is refused with a 409
-naming a sandbox. Removing an unknown name is a no-op, and removing a
-registration never removes the image itself.
+naming a sandbox. To free it without destroying them, move each one
+first: the `updateTemplate` verb
+(`{"name": "<sandbox>", "template": "<another template>"}`, or `null`
+for the base image) re-homes a sandbox, and its container swaps at its
+next wake from frozen or stopped. Removing an unknown name is a no-op,
+and removing a registration never removes the image itself.
 
 ## Image requirements
 
@@ -117,6 +131,24 @@ baked under `/home/user` is hidden at runtime. The stock image's
 [`Dockerfile`](https://github.com/BitMiracle-AI/Dormice/blob/main/images/Dockerfile)
 is the reference: layers ordered by change frequency, tools outside the
 home directory, non-root user at uid 1000.
+
+An image that does not start from the stock one must bring what every
+sandbox is run with:
+
+- **An account named `user`**, uid 1000, with `/home/user` as its home.
+  Commands and file operations run as `user` by name — the name, not
+  the uid (`ubuntu:24.04`'s uid 1000 is called `ubuntu`) — and an image
+  without it answers every command with Docker's "unable to find user".
+- **`bash`, GNU coreutils (`stat`, `timeout`, `dd`, `mv`) and GNU
+  findutils (`find`)**: the file and command verbs are small scripts run
+  inside the sandbox, and they use these tools' GNU flags — a BusyBox
+  base needs both packages added. `inotify-tools` for directory watches,
+  `sudo` if your code expects it.
+- **No `ENTRYPOINT`, or one that ends in `exec "$@"`.** The sandbox's
+  main process is `sleep infinity`, passed as the command; an entrypoint
+  that does not run it starts something else in its place — most exit at
+  once on the two unexpected arguments, and every wake then finds the
+  container dead.
 
 ## Good to know
 

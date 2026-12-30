@@ -1,6 +1,7 @@
 import multipart from '@fastify/multipart';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { findById } from '../../db/ledger';
+import { statusOf } from '../../http-error';
 import { allowCorsOrigin } from '../cors';
 import type { E2bDeps } from '../deps';
 import { E2bError, verifyEnvdToken } from '../protocol';
@@ -9,8 +10,25 @@ import { e2bView } from '../view';
 import { registerFileRoutes } from './files';
 import { registerFilesystemRoutes } from './filesystem';
 import { registerProcessRoutes } from './process';
-import { createEnvdContext, sandboxIdOf, UNLIMITED_BODY_BYTES } from './shared';
+import {
+  createEnvdContext,
+  sandboxIdOf,
+  UPLOAD_PARSER_OPTIONS,
+} from './shared';
 import { registerWatchRoutes } from './watch';
+
+declare module 'fastify' {
+  interface FastifyContextConfig {
+    /** An envd route that answers without the sandbox's access token. /health is the only one. */
+    open?: boolean;
+    /**
+     * An envd route a browser comes to with a signed URL: the URL's query
+     * may stand in for the access token, and the answers carry CORS. The
+     * /files routes (files.ts).
+     */
+    signedUrl?: boolean;
+  }
+}
 
 /**
  * The envd surface: what the official SDK reaches through its `sandboxUrl`
@@ -28,22 +46,7 @@ export const e2bEnvdRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
   deps,
 ) => {
   const { db } = deps;
-  await app.register(multipart, {
-    limits: {
-      // The disk quota is the ceiling; a route-level cap would just be a
-      // second, dishonest one. parts/files stay bounded so a hostile form
-      // cannot spray unlimited entries.
-      fileSize: UNLIMITED_BODY_BYTES,
-      files: 1000,
-      parts: 2000,
-      fieldSize: 1024 * 1024,
-    },
-    // busboy strips filenames to their basename by default (a browser-form
-    // safety net); here the filename IS the destination path — 'notes/x.txt'
-    // must keep its directory. Traversal is not a concern this opens:
-    // resolveSandboxPath clamps '..' at the container's own root anyway.
-    preservePath: true,
-  });
+  await app.register(multipart, UPLOAD_PARSER_OPTIONS);
 
   // Connect streaming requests arrive enveloped; keep the raw bytes.
   app.addContentTypeParser(
@@ -63,7 +66,7 @@ export const e2bEnvdRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
         .code(error.statusCode)
         .send({ code: error.code, message: error.message });
     }
-    const status = (error as { statusCode?: number }).statusCode ?? 500;
+    const status = statusOf(error);
     if (status >= 500) {
       request.log.error(error, 'e2b envd request failed');
     }
@@ -72,32 +75,50 @@ export const e2bEnvdRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
       message: (error as Error).message,
     });
   });
+  // A route this face does not serve is `unimplemented`, never
+  // `not_found`: on this face not_found is about a file or a process, and
+  // both official SDKs act on it — files.exists() answered false for a
+  // file that was there and commands.kill() false for a process that was
+  // running, when the route itself was the thing missing (measured with
+  // e2b 2.31, 2026-11-20). The control plane's 501, for the same reason
+  // (control.ts).
   app.setNotFoundHandler((request, reply) => {
-    reply.code(404).send({
-      code: 'not_found',
-      message: `route ${request.method} ${request.url} not found`,
+    reply.code(501).send({
+      code: 'unimplemented',
+      message: `${request.method} ${request.url} is not implemented by Dormice`,
     });
   });
 
-  /** Path-only /files match; the query never changes what a URL names. */
-  const isFilesRequest = (url: string) => {
-    const q = url.indexOf('?');
-    return (q === -1 ? url : url.slice(0, q)).endsWith('/files');
-  };
-
+  // The file face is the routes that say so (config.signedUrl), as /health
+  // says it is open: which route a request is, the router decides, once.
+  // A hook that read the URL's text for itself ended the path at the
+  // first '?', where the router ends it at the first '?' or '#' — so
+  // `POST /process.Process/Start#/files?…&signature=…` was a file request
+  // to the hook and a process start to the router, and a signed upload
+  // URL, minted to write one path, opened every POST route of its sandbox
+  // to whoever held it, wherever a '#' reaches this server unescaped
+  // (found by review, 2026-11-18).
+  //
   // CORS rides in FRONT of auth on the file face (hooks run in
   // registration order): a browser must be able to read the 401, or every
   // refusal collapses into an opaque "CORS error" (see cors.ts).
   app.addHook('onRequest', async (request, reply) => {
-    if (isFilesRequest(request.url)) allowCorsOrigin(reply);
+    if (request.routeOptions.config.signedUrl === true) allowCorsOrigin(reply);
   });
 
   // Auth: X-Access-Token must be the HMAC minted for exactly this sandbox.
-  // /health stays open like real envd's — it is how isRunning() probes.
-  // Preflights pass by necessity: browsers send them credential-less, so
-  // there is nothing to judge — the actual request is.
+  // /health stays open like real envd's — it is how isRunning() probes —
+  // and says so itself, on its own route (config.open below): the route
+  // the request matched is asked, never the URL.
+  // The URL carries the query, and a hook that let through whatever
+  // ended in "/health" let through `GET /files?path=…&x=/health` — any
+  // file of any sandbox, read as any user, by whoever knew its id, which
+  // every preview URL spells out (found by review, 2026-11-17; in since
+  // the surface's first day). Preflights pass by necessity: browsers send
+  // them credential-less, so there is nothing to judge — the actual
+  // request is.
   app.addHook('onRequest', async (request) => {
-    if (request.method === 'GET' && request.url.endsWith('/health')) return;
+    if (request.routeOptions.config.open === true) return;
     if (request.method === 'OPTIONS') return;
     const sandboxId = sandboxIdOf(request);
     const header = request.headers['x-access-token'];
@@ -108,7 +129,7 @@ export const e2bEnvdRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
       // exactly the header's sandbox (the pin — a signature minted for
       // another sandbox opens nothing here).
       const query = request.query as SignedFileQuery;
-      if (isFilesRequest(request.url) && query.signature) {
+      if (request.routeOptions.config.signedUrl === true && query.signature) {
         authenticateSignedQuery({
           db,
           signingSecret: deps.envdSigningSecret,
@@ -125,7 +146,7 @@ export const e2bEnvdRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
     }
   });
 
-  app.get('/health', async (request, reply) => {
+  app.get('/health', { config: { open: true } }, async (request, reply) => {
     // No auth, no wake — a probe must stay cheap and honest. 502 = not
     // running, the exact signal isRunning() keys on.
     const header = request.headers['e2b-sandbox-id'];

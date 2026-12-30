@@ -19,12 +19,12 @@ const migrationLines: { id: string; text: string; changed?: boolean }[] = [
   },
   {
     id: 'api-url',
-    text: "  apiUrl: 'http://127.0.0.1:3676/e2b/api',",
+    text: "  apiUrl: 'http://127.0.0.1:3677/e2b/api',",
     changed: true,
   },
   {
     id: 'sandbox-url',
-    text: "  sandboxUrl: 'http://127.0.0.1:3676/e2b/envd',",
+    text: "  sandboxUrl: 'http://127.0.0.1:3677/e2b/envd',",
     changed: true,
   },
   { id: 'close', text: '});' },

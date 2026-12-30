@@ -1,19 +1,13 @@
 import { mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Db } from '../db/db';
-import {
-  findById,
-  setArchivePending,
-  setPausedByUser,
-  touch,
-  transition,
-} from '../db/ledger';
+import { findById, setArchivePending, touch, transition } from '../db/ledger';
 import type { SandboxRow } from '../db/schema';
 import { resolveImage } from '../db/templates';
 import type { WatcherTable } from '../e2b/watcher-table';
 import type { Executor } from '../executor/executor';
 import type { KeyedQueue } from '../keyed-queue';
-import { clearArchiveCopy } from '../lifecycle';
+import { awaken, clearArchiveCopy } from '../lifecycle';
 import { shellSpecOf } from '../spec';
 import { type ArchiveStore, objectKey } from './store';
 
@@ -300,9 +294,10 @@ export class Archiver {
    * The restore task. Runs WITHOUT the key lock through the slow middle —
    * the restoring state is the guard (acquire polls answer progress,
    * destroy answers 409, the scanner and reconciler skip) — and takes the
-   * slot only for the finish. On failure the half-built disk is removed and
-   * the row reverts to archived: the S3 object is untouched, so the next
-   * acquire is a clean retry.
+   * slot only for the finish. On failure everything local goes — the
+   * half-built disk, and the shell of a start that failed — and the row
+   * reverts to archived: the S3 object is untouched, so the next acquire
+   * is a clean retry.
    */
   private async runRestore(
     row: SandboxRow,
@@ -344,15 +339,14 @@ export class Archiver {
           ...shellSpecOf(fresh),
         });
         await this.watchers?.reapDeferred(sandboxId);
-        // Awaken semantics, like every wake: an awake sandbox is by
-        // definition not paused — without this, an autoPause-archived row
-        // would restore into a logically-paused sandbox no one can reach.
-        if (fresh.pausedByUser) {
-          setPausedByUser(this.db, sandboxId, false);
-        }
+        // The ledger side of every wake: without its lifting of the pause
+        // mark, an autoPause-archived row would restore into a
+        // logically-paused sandbox no one can reach. The pending archive
+        // copy is marked in the same transaction: a crash after this point
+        // leaves a durable cleanup obligation the reconciler finishes.
         this.db.transaction(() => {
+          awaken(this.db, fresh);
           setArchivePending(this.db, sandboxId, true);
-          transition(this.db, sandboxId, 'active');
           touch(this.db, sandboxId);
         });
         this.log(`restored ${sandboxId} (${name}): disk back from S3, active`);
@@ -373,10 +367,15 @@ export class Archiver {
       await this.locks.run(name, async () => {
         const fresh = findById(this.db, sandboxId);
         if (fresh?.state !== 'restoring') return;
-        // An error after the shell started leaves a live local disk.
-        // Reconciliation can adopt it and track its old object.
-        if ((await this.executor.containerState(sandboxId)) !== null) return;
-        await this.executor.removeDisk(sandboxId);
+        // Archived means no local copy, and until the ledger says active
+        // everything local is this task's: the half-built disk, and the
+        // shell a start leaves when dockerd creates the container and then
+        // fails to start it. destroy, not removeDisk, as in archive() —
+        // a shell kept here is the one the next attempt would start, and
+        // what a daemon stopped during that attempt leaves beside half a
+        // disk. Best effort: nothing local is the usual case and destroy's
+        // one complaint, and what does stay is the reconciler's sweep.
+        await this.executor.destroy(sandboxId).catch(() => {});
         transition(this.db, sandboxId, 'archived');
       });
       throw err;

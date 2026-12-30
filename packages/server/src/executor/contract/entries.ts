@@ -126,7 +126,7 @@ export function entryTests(ctx: ContractContext) {
     );
 
     it(
-      'move renames a file and refuses a missing source',
+      'move renames a file, makes the directories it moves into, and refuses a missing source',
       async () => {
         const id = await ctx.fresh();
         await ctx.executor.writeFiles(id, [
@@ -150,6 +150,22 @@ export function entryTests(ctx: ContractContext) {
           (await ctx.executor.readFile(id, '/home/user/m2.txt')).toString(),
         ).toBe('payload');
 
+        // Into directories that do not exist yet: they are made.
+        const deep = await ctx.executor.move(
+          id,
+          '/home/user/m2.txt',
+          '/home/user/made/by/move/m3.txt',
+        );
+        expect(deep.path).toBe('/home/user/made/by/move/m3.txt');
+        expect(
+          (await ctx.executor.statEntry(id, '/home/user/made/by/move')).type,
+        ).toBe('dir');
+        await ctx.executor.move(
+          id,
+          '/home/user/made/by/move/m3.txt',
+          '/home/user/m2.txt',
+        );
+
         const missing = await ctx.executor
           .move(id, '/home/user/void.txt', '/home/user/x.txt')
           .catch((e) => e);
@@ -160,7 +176,7 @@ export function entryTests(ctx: ContractContext) {
     );
 
     it(
-      'remove takes a file, takes a tree, refuses what is not there',
+      'remove takes a file, takes a tree, and is quiet about what is not there',
       async () => {
         const id = await ctx.fresh();
         await ctx.executor.writeFiles(id, [
@@ -175,11 +191,9 @@ export function entryTests(ctx: ContractContext) {
           .catch((e) => e);
         expect(statR).toBeInstanceOf(FileNotFoundError);
 
-        const again = await ctx.executor
-          .remove(id, '/home/user/r')
-          .catch((e) => e);
-        expect(again).toBeInstanceOf(FileNotFoundError);
-        expect(again.message).toBe('no such file: /home/user/r');
+        // Removed already is removed: no error (real envd's os.RemoveAll).
+        await ctx.executor.remove(id, '/home/user/r');
+        await ctx.executor.remove(id, '/home/user/never/was');
       },
       timeoutMs,
     );

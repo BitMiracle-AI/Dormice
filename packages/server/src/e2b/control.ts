@@ -1,4 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import {
+  compareListed,
+  decodeListCursor,
+  encodeListCursor,
+} from '@dormice/shared';
 import type { FastifyError } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -20,6 +25,7 @@ import {
 } from '../db/settings';
 import { findTemplate, resolveImage } from '../db/templates';
 import { resolveBucketSeconds, resolveWindow } from '../history';
+import { statusOf } from '../http-error';
 import {
   destroySandbox,
   freezeSandbox,
@@ -29,7 +35,7 @@ import {
 } from '../lifecycle';
 import { resolvePolicy } from '../policy';
 import { resolveSpec } from '../spec';
-import type { E2bDeps } from './deps';
+import { type E2bDeps, joinRestore } from './deps';
 import {
   apiError,
   E2bError,
@@ -42,8 +48,9 @@ import { e2bView } from './view';
 /**
  * The E2B control plane: what the official SDK calls api.e2b.app for.
  * Mounted under /e2b/api; the SDK reaches it through its `apiUrl` option.
- * Faithful by default — timeouts kill, kill destroys; Dormice's immortality
- * is opt-in via metadata.name (idempotent create) or autoPause.
+ * Faithful by default — timeouts kill, kill destroys. What Dormice adds is
+ * opt-in: metadata.name makes create idempotent (it lifts no deadline),
+ * autoPause parks a sandbox at its deadline where it would be killed.
  */
 
 /** The Dormice extension key: metadata.name makes create idempotent. */
@@ -60,7 +67,9 @@ const timeoutSchema = z
 
 // .loose(): the v2 SDK sends fields we deliberately ignore (secure,
 // autoResume, network, ...) — tolerating them is what "two URLs and it
-// works" requires; acting on them is tracked feature by feature.
+// works" requires; acting on them is tracked feature by feature. Except
+// where ignoring one would leave the caller without what was asked for
+// (unservedOption, below).
 const createBodySchema = z
   .object({
     templateID: z.string().optional(),
@@ -76,16 +85,45 @@ const createBodySchema = z
   })
   .loose();
 
+/**
+ * What a create asked for that this layer cannot give, by the SDK option's
+ * name — or null. Tolerating an option we do not act on is right while the
+ * caller loses nothing by it; these three are the ones that take something
+ * away when ignored, without a word: a sandbox asked to have no internet
+ * access, or to reach only some hosts, had all of it; a preview URL asked
+ * to be closed to the public was open (found by review, 2026-11-17).
+ * Refused instead, by name; volumeMounts has its own 501 in the create
+ * route (a feature this executor does not have, not a bad request).
+ * The SDK's defaults — allow_internet_access true, no network block — ask
+ * for nothing and pass.
+ */
+function unservedOption(body: Record<string, unknown>): string | null {
+  if (body.allow_internet_access === false) return 'allowInternetAccess: false';
+  const network = (body.network ?? {}) as Record<string, unknown>;
+  for (const rule of ['allowOut', 'denyOut'] as const) {
+    const hosts = network[rule];
+    if (Array.isArray(hosts) && hosts.length > 0) return `network.${rule}`;
+  }
+  if (network.allowPublicTraffic === false) {
+    return 'network.allowPublicTraffic: false';
+  }
+  return null;
+}
+
 const timeoutBodySchema = z.object({ timeout: timeoutSchema }).loose();
 
+// A body is optional on both, and "none" comes in two shapes: no body at
+// all (the /v2 connect's contract) and a JSON null (what e2b 2.28's
+// static pause sends).
 const connectBodySchema = z
   .object({ timeout: timeoutSchema.optional() })
-  .loose();
+  .loose()
+  .nullish();
 
 const pauseBodySchema = z
   .object({ memory: z.boolean().optional() })
   .loose()
-  .optional();
+  .nullish();
 
 const listQuerySchema = z.object({
   metadata: z.string().optional(),
@@ -110,32 +148,7 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
     isCredential,
   },
 ) => {
-  /**
-   * The archive detour, taken before any slot work: E2B has no restoring
-   * concept, so this surface blocks until the sandbox is back — resuming
-   * an archived sandbox just takes longer. No-op for anything that is not
-   * archived/restoring; joined OUTSIDE the key slot (the restore task's
-   * own finish needs it).
-   */
-  async function joinRestore(row: SandboxRow | undefined): Promise<void> {
-    if (!row || (row.state !== 'archived' && row.state !== 'restoring')) {
-      return;
-    }
-    if (!archiver?.enabled()) {
-      throw apiError(
-        502,
-        `sandbox "${row.id}" is archived but no S3 archive store is configured — configure one in the console settings`,
-      );
-    }
-    try {
-      await archiver.restoreJoin(row.id);
-    } catch (error) {
-      throw apiError(
-        502,
-        `restoring sandbox "${row.id}" failed: ${error instanceof Error ? error.message : String(error)} — retry`,
-      );
-    }
-  }
+  const restoreFailed = (message: string) => apiError(502, message);
   app.addHook('onRequest', async (request, reply) => {
     const presented = request.headers['x-api-key'];
     const key = Array.isArray(presented) ? presented[0] : presented;
@@ -153,17 +166,23 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
         .code(error.statusCode)
         .send({ code: error.code, message: error.message });
     }
-    const status = error.statusCode ?? 500;
+    const status = statusOf(error);
     if (status >= 500) {
       request.log.error(error, 'e2b control request failed');
     }
     // openapi shape: the body's code mirrors the numeric status.
     return reply.code(status).send({ code: status, message: error.message });
   });
+  // A call this control plane does not serve is 501, never 404: on this
+  // face 404 has one meaning, and the SDK reads it — `updateNetwork()` and
+  // `createSnapshot()` on a running sandbox threw SandboxNotFoundError
+  // (measured with e2b 2.31, 2026-11-19), which a caller answers by
+  // making a new sandbox and leaving the live one. Every route that is
+  // served answers its own 404 for a sandbox that is not there.
   app.setNotFoundHandler((request, reply) => {
-    reply.code(404).send({
-      code: 404,
-      message: `route ${request.method} ${request.url} not found`,
+    reply.code(501).send({
+      code: 501,
+      message: `${request.method} ${request.url} is not implemented by Dormice`,
     });
   });
 
@@ -288,146 +307,170 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
     return wakeSandbox(db, executor, row, watchers);
   }
 
-  app.post(
-    '/sandboxes',
-    { schema: { body: createBodySchema } },
-    async (request, reply) => {
-      const body = request.body;
-      // Refuse before a new disk or an idempotent wake can be mistaken for a mount.
-      if (body.volumeMounts?.length) {
-        throw apiError(
-          501,
-          'volumeMounts requires persistent volumes, which this executor does not support',
-        );
-      }
-      const timeoutSeconds = body.timeout ?? DEFAULT_TIMEOUT_SECONDS;
-      const requestedKey = body.metadata?.name;
-      if (
-        requestedKey !== undefined &&
-        !SANDBOX_NAME_PATTERN.test(requestedKey)
-      ) {
-        throw apiError(
-          400,
-          `invalid metadata.name "${requestedKey}": expected 1-64 chars of [a-zA-Z0-9._-]`,
-        );
-      }
-      const name = requestedKey ?? `e2b-${randomUUID()}`;
-
-      // The name-reuse path may find an archived sandbox; the join
-      // brings it back before the slot work below wakes it as usual.
-      if (requestedKey !== undefined) {
-        await joinRestore(findByName(db, requestedKey));
-      }
-
-      // templateID resolution: a registered name wins; 'base', the base
-      // image's own name (we have always echoed it as templateID, so it must
-      // round-trip) and absence mean the base image; anything else is 404 —
-      // the SDK default is the literal string 'base', so `Sandbox.create()`
-      // with no template lands on the base image by name, not by fallback.
-      let template: string | null = null;
-      if (body.templateID !== undefined) {
-        if (findTemplate(db, body.templateID)) {
-          template = body.templateID;
-        } else if (
-          body.templateID !== 'base' &&
-          body.templateID !== executor.baseImage()
+  // Two spellings of one route: e2b ≤ 2.50 creates on /sandboxes, and
+  // from 2.51 on /v2/sandboxes — the same body less the SDK's own
+  // defaults, which this handler has always supplied (the timeout, kill
+  // at the deadline). Unserved, the package "straight from npm" failed
+  // at its first call (measured with e2b 2.64.0, 2026-11-20).
+  for (const url of ['/sandboxes', '/v2/sandboxes'])
+    app.post(
+      url,
+      { schema: { body: createBodySchema } },
+      async (request, reply) => {
+        const body = request.body;
+        // Refuse before a new disk or an idempotent wake can be mistaken
+        // for a mount: a volume the caller asked for is a feature this
+        // executor does not have, not a bad request.
+        if (body.volumeMounts?.length) {
+          throw apiError(
+            501,
+            'volumeMounts requires persistent volumes, which this executor does not support',
+          );
+        }
+        const unserved = unservedOption(body);
+        if (unserved !== null) {
+          throw apiError(
+            400,
+            `${unserved} is not implemented by Dormice — the sandbox would be created without it, so it is not created; see "Not implemented" in the E2B differences page`,
+          );
+        }
+        const timeoutSeconds = body.timeout ?? DEFAULT_TIMEOUT_SECONDS;
+        const requestedKey = body.metadata?.name;
+        if (
+          requestedKey !== undefined &&
+          !SANDBOX_NAME_PATTERN.test(requestedKey)
         ) {
-          throw apiError(404, `template '${body.templateID}' not found`);
+          throw apiError(
+            400,
+            `invalid metadata.name "${requestedKey}": expected 1-64 chars of [a-zA-Z0-9._-]`,
+          );
         }
-      }
+        const name = requestedKey ?? `e2b-${randomUUID()}`;
 
-      const row = await locks.run(name, async () => {
-        const existing = findByName(db, name);
-        if (existing && e2bView(existing, new Date()) !== 'dead') {
-          // The Dormice extension: same key, same sandbox — an acquire in
-          // E2B clothes. Stored metadata/envs stay (same principle as the
-          // native policy's "override applies at creation only"); the
-          // deadline is extended like a connect.
-          const awake = await resume(existing);
-          extendDeadline(awake, timeoutSeconds);
-          return touch(db, awake.id);
+        // The name-reuse path may find an archived sandbox; the join
+        // brings it back before the slot work below wakes it as usual.
+        if (requestedKey !== undefined) {
+          await joinRestore(
+            archiver,
+            findByName(db, requestedKey),
+            restoreFailed,
+          );
         }
-        if (existing) {
-          // Protocol-dead but not yet reaped: E2B semantics say it is gone,
-          // so finish the job and build fresh under the same key.
-          await destroySandbox(
+
+        // templateID resolution: a registered name wins; 'base', the base
+        // image's own name (we have always echoed it as templateID, so it must
+        // round-trip) and absence mean the base image; anything else is 404 —
+        // the SDK default is the literal string 'base', so `Sandbox.create()`
+        // with no template lands on the base image by name, not by fallback.
+        let template: string | null = null;
+        if (body.templateID !== undefined) {
+          if (findTemplate(db, body.templateID)) {
+            template = body.templateID;
+          } else if (
+            body.templateID !== 'base' &&
+            body.templateID !== executor.baseImage()
+          ) {
+            throw apiError(404, `template '${body.templateID}' not found`);
+          }
+        }
+
+        const row = await locks.run(name, async () => {
+          const existing = findByName(db, name);
+          if (existing && e2bView(existing, new Date()) !== 'dead') {
+            // The Dormice extension: same key, same sandbox — an acquire in
+            // E2B clothes. Stored metadata/envs stay (same principle as the
+            // native policy's "override applies at creation only"); the
+            // deadline is extended like a connect.
+            const awake = await resume(existing);
+            extendDeadline(awake, timeoutSeconds);
+            return touch(db, awake.id);
+          }
+          if (existing) {
+            // Protocol-dead but not yet reaped: E2B semantics say it is gone,
+            // so finish the job and build fresh under the same key.
+            await destroySandbox(
+              db,
+              executor,
+              existing.id,
+              archiver?.currentStore() ?? null,
+              watchers,
+            );
+            request.log.info(
+              { sandbox: name, id: existing.id },
+              'protocol-dead sandbox reaped by E2B create',
+            );
+          }
+
+          return provisionSandbox(
             db,
             executor,
-            existing.id,
-            archiver?.currentStore() ?? null,
-            watchers,
-          );
-          request.log.info(
-            { sandbox: name, id: existing.id },
-            'protocol-dead sandbox reaped by E2B create',
-          );
-        }
-
-        return provisionSandbox(
-          db,
-          executor,
-          template,
-          { image: resolveImage(db, template) },
-          (id) =>
-            createSandbox(db, {
-              id,
-              name,
-              nodeId: config.DORMICE_NODE_ID,
-              policy: resolvePolicy(
-                undefined,
-                readRuntimeSettings(db).defaultPolicy,
-                archiveEnabled(db),
-              ),
-              template,
-              metadata:
-                body.metadata && Object.keys(body.metadata).length > 0
-                  ? JSON.stringify(body.metadata)
-                  : null,
-              e2b: {
-                envs:
-                  body.envVars && Object.keys(body.envVars).length > 0
-                    ? JSON.stringify(body.envVars)
+            template,
+            { image: resolveImage(db, template) },
+            (id) =>
+              createSandbox(db, {
+                id,
+                name,
+                nodeId: config.DORMICE_NODE_ID,
+                policy: resolvePolicy(
+                  undefined,
+                  readRuntimeSettings(db).defaultPolicy,
+                  archiveEnabled(db),
+                ),
+                template,
+                metadata:
+                  body.metadata && Object.keys(body.metadata).length > 0
+                    ? JSON.stringify(body.metadata)
                     : null,
-                deadlineAt: new Date(
-                  Date.now() + timeoutSeconds * 1000,
-                ).toISOString(),
-                // Faithful default: E2B kills at the deadline unless the caller
-                // opted into pause (lifecycle.onTimeout='pause' on the wire).
-                onDeadline: body.autoPause ? 'pause' : 'kill',
-                autoPauseMemory: body.autoPauseMemory,
-              },
-            }),
-        );
-      });
-      return reply.code(201).send(sessionView(row));
-    },
-  );
+                e2b: {
+                  envs:
+                    body.envVars && Object.keys(body.envVars).length > 0
+                      ? JSON.stringify(body.envVars)
+                      : null,
+                  deadlineAt: new Date(
+                    Date.now() + timeoutSeconds * 1000,
+                  ).toISOString(),
+                  // Faithful default: E2B kills at the deadline unless the caller
+                  // opted into pause (lifecycle.onTimeout='pause' on the wire).
+                  onDeadline: body.autoPause ? 'pause' : 'kill',
+                  autoPauseMemory: body.autoPauseMemory,
+                },
+              }),
+          );
+        });
+        return reply.code(201).send(sessionView(row));
+      },
+    );
 
-  app.post(
-    '/sandboxes/:id/connect',
-    { schema: { body: connectBodySchema } },
-    async (request, reply) => {
-      const { id } = request.params as { id: string };
-      const before = findLive(id);
-      // An archived sandbox resumes through the archiver first — connect
-      // then finds it active and the wake below is a no-op. Blocking is the
-      // faithful behavior: E2B's connect returns a live sandbox, period.
-      await joinRestore(before.row);
-      const row = await locks.run(before.row.name, async () => {
-        const fresh = findById(db, id);
-        if (!fresh || e2bView(fresh, new Date()) === 'dead') {
-          throw notFound(id);
-        }
-        const awake = await resume(fresh);
-        extendDeadline(awake, request.body.timeout ?? DEFAULT_TIMEOUT_SECONDS);
-        return touch(db, awake.id);
-      });
-      // 200 = it was already running, 201 = this connect resumed it.
-      return reply
-        .code(before.state === 'running' ? 200 : 201)
-        .send(sessionView(row));
-    },
-  );
+  // connect moved with create (above).
+  for (const url of ['/sandboxes/:id/connect', '/v2/sandboxes/:id/connect'])
+    app.post(
+      url,
+      { schema: { body: connectBodySchema } },
+      async (request, reply) => {
+        const { id } = request.params as { id: string };
+        const before = findLive(id);
+        // An archived sandbox resumes through the archiver first — connect
+        // then finds it active and the wake below is a no-op. Blocking is the
+        // faithful behavior: E2B's connect returns a live sandbox, period.
+        await joinRestore(archiver, before.row, restoreFailed);
+        const row = await locks.run(before.row.name, async () => {
+          const fresh = findById(db, id);
+          if (!fresh || e2bView(fresh, new Date()) === 'dead') {
+            throw notFound(id);
+          }
+          const awake = await resume(fresh);
+          extendDeadline(
+            awake,
+            request.body?.timeout ?? DEFAULT_TIMEOUT_SECONDS,
+          );
+          return touch(db, awake.id);
+        });
+        // 200 = it was already running, 201 = this connect resumed it.
+        return reply
+          .code(before.state === 'running' ? 200 : 201)
+          .send(sessionView(row));
+      },
+    );
 
   app.get('/sandboxes/:id', async (request) => {
     const { id } = request.params as { id: string };
@@ -576,6 +619,15 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const { row } = findLive(id);
+      // A sandbox its user paused has no clock to set — the pause took
+      // it off (ledger.ts setPausedByUser) — and the connect that
+      // resumes it gives it one.
+      if (row.pausedByUser) {
+        throw apiError(
+          409,
+          'sandbox is paused — connect resumes it, and sets its timeout',
+        );
+      }
       // setTimeout overwrites in both directions, measured from now — but
       // only for E2B-created sandboxes; native ones stay immortal.
       if (row.onDeadline !== null) {
@@ -602,7 +654,9 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
       }
       // The restore finishes under the same key. Wait outside it so the
       // completion cannot undo a pause we have already acknowledged.
-      if (before.row.state === 'restoring') await joinRestore(before.row);
+      if (before.row.state === 'restoring') {
+        await joinRestore(archiver, before.row, restoreFailed);
+      }
       await locks.run(before.row.name, async () => {
         const { row: fresh, state } = findLive(id);
         if (state === 'paused')
@@ -633,20 +687,26 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
       const wanted = new Set(
         (state ? state.split(',') : ['running', 'paused']).map((s) => s.trim()),
       );
-      const filters = [...new URLSearchParams(metadata ?? '')];
-      // The JavaScript SDK applies encodeURIComponent to each name and value
-      // before building its inner query. Direct callers may mean a literal
-      // "%2F", so only unwrap that extra layer for the SDK.
-      if (request.headers['user-agent']?.startsWith('e2b-js-sdk/')) {
+      // The filter arrives as a query string inside a query parameter —
+      // and each key and value in it percent-encoded once more: both
+      // official SDKs encode the pairs themselves before building the
+      // string (the JavaScript one's encodeURIComponent, then
+      // URLSearchParams; the Python one's quote, then urlencode), and the
+      // real control plane takes that layer off as well. Without it a
+      // value was compared with its own escapes still on, and a filter
+      // on anything but letters and digits — an email, a path, a space —
+      // found nothing, silently. A part that is no valid encoding is
+      // taken as written.
+      const plain = (part: string) => {
         try {
-          for (const pair of filters) {
-            pair[0] = decodeURIComponent(pair[0]);
-            pair[1] = decodeURIComponent(pair[1]);
-          }
+          return decodeURIComponent(part);
         } catch {
-          throw apiError(400, 'invalid percent encoding in SDK metadata');
+          return part;
         }
-      }
+      };
+      const filters = [...new URLSearchParams(metadata ?? '')].map(
+        ([key, value]) => [plain(key), plain(value)] as const,
+      );
 
       const now = new Date();
       const all = listSandboxes(db)
@@ -661,15 +721,35 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
             return filters.every(([key, value]) => meta[key] === value);
           },
         )
-        // Newest first, like the E2B dashboard; stable under pagination.
-        .sort((a, b) => (a.row.createdAt < b.row.createdAt ? 1 : -1));
+        .map((item) => ({
+          ...item,
+          sandboxID: item.row.id,
+          startedAt: item.row.createdAt,
+        }))
+        .sort(compareListed);
 
-      const offset = Number(nextToken ?? '0') || 0;
-      const page = all.slice(offset, offset + limit);
-      if (offset + limit < all.length) {
+      // The page after the sandbox the cursor names (shared e2b-list.ts
+      // has why it is a sandbox and not an offset).
+      const after =
+        nextToken === undefined || nextToken === ''
+          ? null
+          : decodeListCursor(nextToken);
+      if (nextToken !== undefined && nextToken !== '' && after === null) {
+        throw apiError(
+          400,
+          'invalid nextToken — pass back the x-next-token of the previous page unchanged',
+        );
+      }
+      const from =
+        after === null
+          ? 0
+          : all.findIndex((item) => compareListed(item, after) > 0);
+      const page = from === -1 ? [] : all.slice(from, from + limit);
+      const last = page.at(-1);
+      if (from !== -1 && from + limit < all.length && last !== undefined) {
         // The v2 pagination protocol: the cursor lives in this header; its
         // absence is what means "no next page".
-        reply.header('x-next-token', String(offset + limit));
+        reply.header('x-next-token', encodeListCursor(last));
       }
       const settings = readRuntimeSettings(db);
       return page.map((item) => infoView(item.row, item.state, settings));

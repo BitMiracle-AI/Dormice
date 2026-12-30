@@ -929,10 +929,15 @@ EOF
       printf '%s\n' "$leftovers" | sed 's/^/      /'
     fi
   fi
-  # A package unit in /lib or /usr/lib is just as real as one in /etc.
-  # Writing a new /etc unit would shadow it on the next restart.
+  # A unit only where systemd knows none, and for the caddy that is here.
+  # A host with a packaged Caddy has its unit under /lib and its binary in
+  # /usr/bin: a unit written to /etc regardless shadowed the package's and
+  # named a binary this script never installed — nothing showed until the
+  # next restart of caddy, which then failed 203/EXEC in a loop and took
+  # the operator's own sites with it. `systemctl cat` knows units in /lib
+  # and /usr/lib too; a bare -e test would not.
   caddy_unit=/etc/systemd/system/caddy.service
-  if [ ! -e "$caddy_unit" ] && [ "$(systemctl show -p LoadState --value caddy.service)" = not-found ]; then
+  if ! systemctl cat caddy.service >/dev/null 2>&1; then
     cat >"$caddy_unit" <<EOF
 [Unit]
 Description=Caddy reverse proxy for Dormice
@@ -1341,7 +1346,11 @@ EOF
 note "the fleet's registry: ${FLEET_REGISTRY}; base image: ${FLEET_BASE_IMAGE}"
 if [ "$FLEET_REGISTRY" != - ]; then
   cert_dir="/etc/docker/certs.d/$FLEET_REGISTRY"
-  if [ -f "$cert_dir/ca.crt" ]; then
+  # -s, not -f: a fetch that failed (the registry's port not open yet) has
+  # already created the file, empty, by its redirection — and an empty file
+  # taken for a pinned certificate failed every later run at the check
+  # below, blaming a registry that was answering.
+  if [ -s "$cert_dir/ca.crt" ]; then
     note "[skip] the registry's certificate is pinned at $cert_dir/ca.crt"
   else
     install -d "$cert_dir"

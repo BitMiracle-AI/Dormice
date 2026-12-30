@@ -141,7 +141,11 @@ export async function forwardCreate(
         'the node itself failed the create; nothing cached, the placement is uncounted',
       );
     }
-  } else {
+  } else if (placed) {
+    // A wake has no placement to speak of, and its 502 is the node's own
+    // more often than a hop's: the E2B create answers one for a restore
+    // that failed, and this line then sent the operator looking for a
+    // proxy during an archive-store outage (260 of them in one soak).
     request.log.warn(
       { node: target.id, name, status: answer.status },
       'a hop in front of the node answered the create; nothing cached, the placement stays counted until the next reading',

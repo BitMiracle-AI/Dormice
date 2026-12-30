@@ -38,6 +38,9 @@ export function useSandbox(name: string) {
   return {
     ...query,
     sandbox: query.data?.sandboxes.find((s) => s.name === name),
+    // The nodes this list lacks: a sandbox it does not show may only be
+    // out of sight, and the page says which.
+    silent: query.data?.silent ?? [],
   };
 }
 

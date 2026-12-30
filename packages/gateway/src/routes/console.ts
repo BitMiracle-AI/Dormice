@@ -54,8 +54,8 @@ const messageResponse = z.object({ message: z.string() });
 export const consoleRoutes: FastifyPluginAsyncZod<
   ConsoleRoutesOptions
 > = async (app, { config, db, consoleDistDir }) => {
-  // Per-app, not module-global: each daemon (and each test app) gets its
-  // own counters. Shared by login and setup — both are credential guesses.
+  // Per-app, not module-global: each gateway (and each test app) gets its
+  // own counters. The login's alone: setup says why it is not behind them.
   const throttle = new LoginThrottle();
 
   const setSessionCookie = (reply: FastifyReply, sessionSecret: string) => {
@@ -93,27 +93,29 @@ export const consoleRoutes: FastifyPluginAsyncZod<
         response: {
           200: z.object({ loggedIn: z.literal(true) }),
           401: messageResponse,
-          429: messageResponse,
         },
       },
     },
     async (request, reply) => {
-      const wait = throttle.retryAfterSeconds(request.ip);
-      if (wait > 0) {
-        return reply.code(429).send({
-          message: `too many failed attempts — retry in ${wait}s`,
-        });
-      }
       // Deliberately the fleet token only, never a minted API key: this verb
       // resets the human account, and a leaked machine credential must not
       // escalate into a console takeover. The token's root of trust is
       // filesystem access to the gateway's env file — exactly what a
       // recovery path should require.
+      //
+      // Not behind the login backoff, on purpose. The backoff is for a
+      // password, which a person chose; the token is as long as the one
+      // every Bearer verb compares without counting. And behind the one
+      // reverse proxy the backoff's key is the same address for everybody
+      // (login-throttle.ts), so whoever guesses passwords shuts the door
+      // on the operator's right one too: sixteen wrong guesses in nine
+      // minutes, then one every five, and the right password was refused
+      // 108 times of 108 in the hour that followed — and so was this
+      // verb, the way back in for an operator locked out (measured
+      // 2026-11-20). It stays open: the holder of the token gets in.
       if (!tokensEqual(request.body.token, config.DORMICE_API_TOKEN)) {
-        throttle.recordFailure(request.ip);
         return reply.code(401).send({ message: 'invalid API token' });
       }
-      throttle.clear(request.ip);
       const account = setConsoleAccount(db, {
         username: request.body.username,
         passwordHash: await hashPassword(request.body.password),
@@ -159,6 +161,13 @@ export const consoleRoutes: FastifyPluginAsyncZod<
           message: 'no account exists yet — complete setup with the API token',
         });
       }
+      // Counted before it is judged, and uncounted by the success below:
+      // the judging waits on scrypt, and a guess counted only after its
+      // wait let every guess that arrived meanwhile past the check above —
+      // a burst of two hundred was two hundred passwords tried, where the
+      // backoff allows six (found by review, 2026-11-17). The check and
+      // the count are one synchronous step now; nothing arrives between.
+      throttle.recordFailure(request.ip);
       // Evaluate both factors unconditionally so a wrong username costs the
       // same time as a wrong password.
       const usernameOk = tokensEqual(request.body.username, account.username);
@@ -167,7 +176,6 @@ export const consoleRoutes: FastifyPluginAsyncZod<
         account.passwordHash,
       );
       if (!usernameOk || !passwordOk) {
-        throttle.recordFailure(request.ip);
         return reply
           .code(401)
           .send({ message: 'invalid username or password' });

@@ -226,27 +226,6 @@ export function execStreamTests(ctx: ContractContext) {
     );
 
     it(
-      'execStream emits nothing before it resolves',
-      async () => {
-        const id = await ctx.fresh();
-        let resolved = false;
-        let leaked = false;
-        const handle = await ctx.executor.execStream(id, {
-          command: 'echo eager',
-          timeoutSeconds: 30,
-          onStdout: () => {
-            if (!resolved) leaked = true;
-          },
-          onStderr: () => {},
-        });
-        resolved = true;
-        await handle.wait();
-        expect(leaked).toBe(false);
-      },
-      timeoutMs,
-    );
-
-    it(
       'a running command survives freeze/unfreeze and completes afterwards',
       async () => {
         const id = await ctx.fresh();

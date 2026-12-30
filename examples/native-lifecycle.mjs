@@ -45,6 +45,6 @@ console.log(`read back: ${new TextDecoder().decode(file.content).trimEnd()}`);
 const again = await client.acquireSandbox(key);
 console.log(`same sandbox on re-acquire: ${again.sandbox.id === sandbox.id}`);
 
-// destroySandbox removes the container and its disk.
+// destroySandbox() destroys container and disk — the only verb that loses data.
 await client.destroySandbox(key);
 console.log('destroyed');

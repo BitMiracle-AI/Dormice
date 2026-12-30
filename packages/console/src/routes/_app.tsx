@@ -16,7 +16,13 @@ import { hasSessionMarker } from '@/lib/session';
 export const Route = createFileRoute('/_app')({
   beforeLoad: ({ location }) => {
     if (!hasSessionMarker()) {
-      throw redirect({ to: '/login', search: { redirect: location.href } });
+      // The address as the browser has it: the router's own href leaves
+      // the /console prefix out, and the sign-in that follows is a
+      // full-page jump — to a path the gateway does not serve.
+      throw redirect({
+        to: '/login',
+        search: { redirect: `/console${location.href}` },
+      });
     }
   },
   component: AppShell,

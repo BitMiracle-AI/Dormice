@@ -26,8 +26,9 @@ import { resolveSpec, shellSpecOf } from './spec';
  *
  * Order is always reality first, ledger second: the ledger records facts, it
  * does not declare intentions. If the daemon crashes between the two, the
- * ledger is merely stale; spotting and repairing that drift is a future
- * reconciler's job, not something every caller hedges against.
+ * ledger is merely stale; spotting and repairing that drift is the
+ * reconciler's job (reconciler.ts), not something every caller hedges
+ * against.
  */
 
 /**
@@ -141,8 +142,8 @@ export async function destroySandbox(
     await store.delete(objectKey(sandboxId));
     watchers?.disposeSandbox(sandboxId);
     deleteSandbox(db, sandboxId);
-    // With the disk gone its metrics history has no owner; fleet snapshots
-    // belong to no sandbox and stay.
+    // With the disk gone its metrics history has no owner; the host's
+    // samples belong to no sandbox and stay.
     deleteSandboxMetricsSamples(db, sandboxId);
     return;
   }
@@ -345,11 +346,12 @@ export async function wakeSandbox(
 }
 
 /**
- * The ledger side of a wake. An awake sandbox is by definition not paused,
- * so any explicit E2B pause mark is cleared along with the transition —
+ * The ledger side of a wake — this module's, and the restore's that ends
+ * in one (archiver.ts). An awake sandbox is by definition not paused, so
+ * any explicit E2B pause mark is cleared along with the transition —
  * ledger honesty, not an E2B-surface concern leaking in.
  */
-function awaken(db: Db, row: SandboxRow): SandboxRow {
+export function awaken(db: Db, row: SandboxRow): SandboxRow {
   if (row.pausedByUser) {
     setPausedByUser(db, row.id, false);
   }

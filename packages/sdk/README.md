@@ -40,7 +40,7 @@ await client.writeFiles('my-agent', [
 const file = await client.readFile('my-agent', 'notes.txt');
 console.log(new TextDecoder().decode(file.content));
 
-await client.destroySandbox('my-agent'); // removes the sandbox and its disk
+await client.destroySandbox('my-agent'); // removes the sandbox and its disk; idempotent
 ```
 
 Idle sandboxes freeze (RAM squeezed out, ~50 ms wake), then stop (disk only);
@@ -52,16 +52,11 @@ lifecycle policy is set at creation: `freezeAfterSeconds`, `stopAfterSeconds`
 
 | Method | What it does |
 | --- | --- |
-| `acquireSandbox(userKey, { policy?, template? })` | Create or wake the sandbox behind a key (idempotent); both options apply only when this call creates it |
+| `acquireSandbox(name, { policy?, template? })` | Create or wake the sandbox behind a name (idempotent); both options apply only when this call creates it |
 | `listSandboxes()` | `{ sandboxes, silent? }` — every sandbox with its current lifecycle state; at the gateway, every node's, `silent` naming a node it could not include |
-| `execCommand(userKey, command, opts?)` | Run a shell command; buffered stdout/stderr and the real exit code |
-| `writeFiles(userKey, files)` | Write files onto the sandbox disk (relative paths land under `/home/user`) |
-| `readFile(userKey, path)` | Read a file back as bytes |
-| `rebuildSandbox(userKey)` | Swap the container, keep `/home/user` — next use starts on the current image of its template (or the base image) |
-| `destroySandbox(userKey)` | Destroy the sandbox (idempotent) |
 | `registerTemplate(name, image)` | Name a Docker image on the host as a template (an upsert — re-register to upgrade) |
 | `listTemplates()` | Every registered template |
-| `updateTemplate(userKey, template)` | Change the template for the next cold wake, or pass `null` to return to the base image. The sandbox disk stays intact. |
+| `updateTemplate(name, template)` | Change the template for the next cold wake, or pass `null` to return to the base image. The sandbox disk stays intact. |
 | `removeTemplate(name)` | Remove a template's registration; refused (409) while sandboxes use it |
 | `getHostMetrics({ nodeId? })` | One machine's snapshot: CPU, memory, swap, data disk, sandbox disks, ledger totals — at the gateway, `nodeId` names the machine |
 | `getFleetMetrics()` | The fleet's sums from the nodes' check-ins: nodes total / reachable / reported, the sandbox census, the disks' bill |

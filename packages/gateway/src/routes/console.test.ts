@@ -221,8 +221,36 @@ describe('login throttle over the wire', () => {
     const blocked = await login(app);
     expect(blocked.statusCode).toBe(429);
     expect(blocked.json().message).toContain('retry in');
-    // Setup shares the same counters: guessing tokens is the same game.
-    expect((await setup(app)).statusCode).toBe(429);
+    // Setup is not behind the backoff: whoever holds the fleet token gets
+    // in while passwords are being guessed at, and a wrong token is told
+    // so, uncounted, as on every other verb.
+    const wrongToken = await app.inject({
+      method: 'POST',
+      url: '/console/auth/setup',
+      payload: {
+        token: 'not the token',
+        username: 'x',
+        password: 'long enough',
+      },
+    });
+    expect(wrongToken.statusCode).toBe(401);
+    expect((await setup(app)).statusCode).toBe(200);
+  });
+
+  it('a burst of guesses is judged as far as the backoff allows, however many arrive at once', async () => {
+    const app = testApp();
+    await setup(app);
+    // Two hundred at once, the right password among them: every one of
+    // them is in before the first has been judged.
+    const burst = await Promise.all(
+      Array.from({ length: 200 }, (_, i) =>
+        login(app, i === 150 ? {} : { password: `guess number ${i}` }),
+      ),
+    );
+    const judged = burst.filter((res) => res.statusCode !== 429);
+    // Five free failures, and the one that starts the backoff.
+    expect(judged).toHaveLength(6);
+    expect(burst.some((res) => res.statusCode === 200)).toBe(false);
   });
 
   it('a success clears the slate', async () => {
@@ -387,6 +415,25 @@ describe('static console at /console', () => {
     });
     expect(res.statusCode).toBe(200);
     expect(res.body).toContain('dormice console');
+  });
+
+  it("answers a range past an asset's end, and a precondition the asset fails, with the file sender's own refusals", async () => {
+    // @fastify/static refuses these itself, with errors that carry the
+    // status to answer with: the client's, not failures of the gateway.
+    const app = testApp(fixtureDist());
+    const asset = '/console/assets/app-abc123.js';
+    const beyond = await app.inject({
+      method: 'GET',
+      url: asset,
+      headers: { range: 'bytes=999999-' },
+    });
+    expect(beyond.statusCode).toBe(416);
+    const unmet = await app.inject({
+      method: 'GET',
+      url: asset,
+      headers: { 'if-match': '"another"' },
+    });
+    expect(unmet.statusCode).toBe(412);
   });
 
   it('answers an honest 404 when the console is not built', async () => {

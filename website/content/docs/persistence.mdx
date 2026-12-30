@@ -54,7 +54,7 @@ SDK (`rebuildSandbox`), the CLI, or the console's Rebuild button:
 dor sandbox rebuild my-agent
 ```
 
-The next wake builds a fresh container from the daemon's *current* base
+The next wake builds a fresh container from the fleet's *current* base
 image (or the sandbox's template's current image), with `/home/user`
 carried over untouched.
 
@@ -66,9 +66,10 @@ use.
 ## Restores upgrade too
 
 When an [archived](/docs/archiving) sandbox is restored, Dormice builds
-a **new** disk at the current `DORMICE_SANDBOX_DISK_GB` setting, unpacks
-into it, and boots from the current image. Grow the disk setting while a
-sandbox sits in the bucket and it comes back bigger — for free.
+a **new** disk — at the fleet's current default disk size, or at the
+sandbox's own when it was given one — unpacks into it, and boots from
+the current image. Grow the default while a sandbox that follows it sits
+in the bucket and it comes back bigger — for free.
 
 ## How the disk quota works
 

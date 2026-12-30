@@ -100,7 +100,11 @@ grep ^DORMICE_API_TOKEN /etc/dormice/env
 
 Both processes listen on `127.0.0.1` only — the gateway on `3677`, the
 daemon on `3676` — so reaching them from another machine is a choice you
-make explicitly, one of two ways.
+make explicitly, one of two ways. (One listener is not on loopback: the
+image registry answers on the machine's own network address, port
+`5000`, over TLS and behind the API token, for the nodes that join. On
+a machine whose address is public, close that port in the cloud
+firewall until a node needs it.)
 
 **Option 1: SSH tunnel** (private, zero setup). SSH — the tool you
 already use to log in to the server — can also carry other traffic
@@ -190,7 +194,9 @@ affect using Dormice.
   refuses to start when its database and the machine's reality don't
   match.
 
-Without a prepared Linux host, the daemon still runs anywhere Node 22+
-runs using a fake executor — a stand-in that simulates sandboxes in
-memory instead of starting real containers. Useful for developing
-against the API on a laptop, not for real sandboxes.
+Without a prepared Linux host, the gateway and the daemon still run
+anywhere Node 22+ runs, the daemon using a fake executor — a stand-in
+that simulates sandboxes in memory instead of starting real containers.
+Useful for developing against the API on a laptop
+([CONTRIBUTING](https://github.com/BitMiracle-AI/Dormice/blob/main/CONTRIBUTING.md#development-setup)
+has the two commands), not for real sandboxes.

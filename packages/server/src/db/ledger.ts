@@ -4,7 +4,7 @@ import {
   SANDBOX_STATES,
   type SandboxState,
 } from '@dormice/shared';
-import { count, eq } from 'drizzle-orm';
+import { count, eq, inArray, notInArray } from 'drizzle-orm';
 import type { Db } from './db';
 import { type SandboxRow, sandboxes } from './schema';
 
@@ -120,6 +120,40 @@ export function listSandboxes(db: Db): SandboxRow[] {
   return db.select().from(sandboxes).all();
 }
 
+/** What a bare signature is matched by: whose it could be, and whether that sandbox is dead by its deadline. */
+export type SignerCandidate = Pick<
+  SandboxRow,
+  'id' | 'deadlineAt' | 'onDeadline' | 'pausedByUser'
+>;
+
+/**
+ * The sandboxes a bare signed URL could speak for (e2b/signing.ts), in the
+ * two rounds it asks them in: the ones whose shell is up — active or
+ * frozen — and all the others. Four columns, never whole rows: the
+ * question is asked of every row, on every such request, and a row's
+ * metadata and envs are most of what loading it costs.
+ */
+export function listSignerCandidates(
+  db: Db,
+  shell: 'up' | 'down',
+): SignerCandidate[] {
+  const up: SandboxState[] = ['active', 'frozen'];
+  return db
+    .select({
+      id: sandboxes.id,
+      deadlineAt: sandboxes.deadlineAt,
+      onDeadline: sandboxes.onDeadline,
+      pausedByUser: sandboxes.pausedByUser,
+    })
+    .from(sandboxes)
+    .where(
+      shell === 'up'
+        ? inArray(sandboxes.state, up)
+        : notInArray(sandboxes.state, up),
+    )
+    .all();
+}
+
 /**
  * The state census, straight from SQL — one GROUP BY, never every row
  * loaded and counted in JavaScript: the check-in asks it every fifteen
@@ -172,7 +206,7 @@ export function overwriteState(db: Db, id: string, state: SandboxState): void {
  * bypasses the transition table: a death is observed, never ordered, and
  * whatever the ledger believed (active, frozen) is simply overwritten. The
  * pure ledger write; lifecycle's recordShellDeath is the arbiter that
- * reads the exit, calls this and records the activity.
+ * reads the exit and calls this.
  */
 export function writeShellDeath(
   db: Db,
@@ -191,8 +225,10 @@ export function writeShellDeath(
 }
 
 /**
- * Sets or clears the E2B deadline. Both travel together: a deadline without
- * an action (or the reverse) would be a row the scanner cannot interpret.
+ * Sets or clears the E2B deadline. Both travel together here: a deadline
+ * without an action would be a row the scanner cannot interpret. (An
+ * action without a deadline is a sandbox whose pause took its clock off
+ * — setPausedByUser below.)
  */
 export function setDeadline(
   db: Db,
@@ -308,10 +344,22 @@ export function setDiskGb(db: Db, id: string, diskGb: number): SandboxRow {
   return row;
 }
 
-/** Marks an explicit E2B pause; wakes clear it (an awake sandbox is not paused). */
+/**
+ * Puts the user's pause on a sandbox, or takes it off — and the deadline
+ * off the row either way. A paused sandbox has no clock: the deadline is
+ * the running sandbox's, and the one a sandbox was paused under is not
+ * the resumed one's, which gets its own from the connect that resumes
+ * it. Left on the row, the old deadline was there for whatever took the
+ * pause off without setting a new one in the same step — a restore from
+ * the archive, a wake by the native face: the sandbox came back already
+ * past its deadline, the connect that had asked for it answered 404,
+ * and the next scan destroyed it. What the sandbox does at a deadline
+ * (onDeadline) stays: it is also the mark of a sandbox the E2B surface
+ * made.
+ */
 export function setPausedByUser(db: Db, id: string, paused: boolean): void {
   db.update(sandboxes)
-    .set({ pausedByUser: paused })
+    .set({ pausedByUser: paused, deadlineAt: null })
     .where(eq(sandboxes.id, id))
     .run();
 }

@@ -11,7 +11,7 @@
 
 Cloud sandbox platforms charge for every second a sandbox exists, so their sandboxes are disposable. Dormice inverts that: you run it on a machine you already pay for, and sandboxes are **permanent** — they just get cheaper to keep the longer they sit idle.
 
-- **`acquireSandbox(userKey)` is the entire mental model.** Idempotent: the same key always comes back to the same sandbox, whatever state it was in. No sandbox → create; frozen → wake; stopped → start; archived → restore.
+- **`acquireSandbox(name)` is the entire mental model.** Idempotent: the same name always comes back to the same sandbox, whatever state it was in. No sandbox → create; frozen → wake; stopped → start; archived → restore.
 - **Idle is free.** Sandboxes cool down on their own — `active → frozen → stopped → archived` — one rung at a time, and any acquire brings them back. Measured on real hardware: freezing takes an idle sandbox holding 1 GiB down to ~5 MiB of resident memory, and waking it takes ~50 ms.
 - **Deploys like a single binary.** One daemon, one SQLite ledger, one port. No Kubernetes, no external database.
 - **[E2B compatible](#e2b-compatibility)**: the official `e2b` SDK works against Dormice by changing two URLs.
@@ -27,9 +27,10 @@ curl -fsSL https://raw.githubusercontent.com/BitMiracle-AI/Dormice/main/deploy/i
 Behind a slow connection to the usual sources, add `-s -- --mirror cn`.
 The installer is idempotent — re-running it upgrades the code and repairs
 drift, and never rotates your API token. It ends by running `dor doctor`,
-a battery of read-only checks — three of them boot a real gVisor
-container — that decides whether the install actually succeeded.
-For a manual check, [load the service environment first](website/content/docs/doctor.mdx).
+a battery of read-only checks — some of them boot a real gVisor
+container — that decides whether the install actually succeeded;
+`dor doctor` can be re-run on its own at any time. For a manual
+check, [load the service environment first](website/content/docs/doctor.mdx).
 
 A second machine joins the same fleet with one more command
 (`--role node --gateway http://<first machine>:80`, the token in the
@@ -90,7 +91,7 @@ documentation site is AI-readable too — its build emits `/llms.txt`,
 
 ## E2B compatibility
 
-The daemon speaks the E2B protocol on two prefixes (`/e2b/api`,
+Dormice speaks the E2B protocol on two prefixes (`/e2b/api`,
 `/e2b/envd`). The **official `e2b` package** — unmodified, straight from
 npm — runs against Dormice with two URLs and an API-key prefix; migrating
 an application is configuration, not code:
@@ -112,15 +113,15 @@ official package*, and has passed against a real Docker + gVisor daemon:
 | --- | --- |
 | `Sandbox.create` / `connect` / `kill` / `list` | `list` filters by state and metadata, and paginates |
 | Timeouts | `timeoutMs` and `setTimeout()` are real absolute deadlines; `lifecycle: { onTimeout: 'pause' }` parks the sandbox instead of killing it |
-| `pause()` / resume | explicit pause; `connect` revives it, files intact |
+| `pause()` / resume | explicit pause — a paused sandbox is not ended by its timeout; `connect` revives it, files intact |
 | `commands.run` | live streaming (`onStdout` / `onStderr`), background + `connect` / `disconnect`, `sendStdin`, `kill`, `list`, per-command `envs`, `user: 'root'`; a non-zero exit raises the SDK's own `CommandExitError` |
 | `pty.*` | `create` / `sendInput` / `resize` / `kill` — a real interactive bash |
 | `files` read / write | text or bytes, streamed, no artificial size cap — the disk quota is the cap |
 | `uploadUrl()` / `downloadUrl()` | signed URLs: expiry enforced, a tampered signature is a 401 |
 | `files.list` / `exists` / `makeDir` / `rename` / `remove` | typed errors match the SDK's expectations |
 | `files.watchDir` | streamed events, and the polling watcher API the Python sync SDK uses |
-| `getHost(port)` | port proxy with wake-on-traffic (set `DORMICE_SANDBOX_DOMAIN`) |
-| `getMetrics()` | retained samples in the requested time window, without waking the sandbox |
+| `getHost(port)` | port proxy with wake-on-traffic (configure a sandbox domain in the console) |
+| `getMetrics()` | the sampled history of the window asked for (the last hour by default), oldest first; observing never wakes a frozen sandbox |
 
 Deliberate deltas from the hosted product:
 
@@ -134,7 +135,9 @@ Deliberate deltas from the hosted product:
   surface get real deadlines, as E2B semantics demand; deadlines are never
   imposed on natively created sandboxes.
 - **`metadata.name`** turns `Sandbox.create` into Dormice's idempotent
-  acquire: the same key returns the same sandbox instead of a new one.
+  acquire: the same name returns the same sandbox instead of a new one.
+  The name lifts no deadline — create with
+  `lifecycle: { onTimeout: 'pause' }` to keep the sandbox past it.
 - **Not implemented**, answered with an honest `unimplemented` on the
   wire: `Process/StreamInput` (the JS SDK never calls it) and xattr-based
   file metadata. The daemon reports envd `0.6.1`, so the SDK itself gates
@@ -143,13 +146,14 @@ Deliberate deltas from the hosted product:
 ## Web console
 
 The gateway — the fleet's front door, installed beside the daemon — serves
-a small web console at `http://127.0.0.1:3677/console`: sign in with the
-API token once and it becomes an httpOnly session cookie; the token itself
-is never stored anywhere the page can read. The console
+a small web console at `http://127.0.0.1:3677/console`: set up its account
+with the API token once, then sign in with a username and password — an
+httpOnly session cookie; the token itself is never stored anywhere the
+page can read. The console
 shows every sandbox with its live lifecycle state (the same
 `/listSandboxes` the SDK sees), opens a per-sandbox detail view, creates
 sandboxes (the same idempotent `acquire`, with the lifecycle knobs),
-releases them, and has a Connect page with copy-paste snippets for every
+destroys them, and has a Connect page with copy-paste snippets for every
 client (E2B SDK, native SDK, CLI) pointed at your own endpoint.
 
 Both processes listen on 127.0.0.1 only (the gateway on 3677, the daemon
@@ -178,27 +182,21 @@ explicitly, one of two ways:
 
 ## Cold archive (S3, optional)
 
-Configure a store in the console's settings page — or seed the four
-`DORMICE_S3_*` variables in the gateway's env (`/etc/dormice/gateway.env`)
-— and idle sandboxes take the last step down: a week after stopping (tunable per sandbox via
-`archiveAfterSeconds`), the disk is packed with `tar` + `zstd`, shipped to
-any S3-compatible bucket (AWS, Cloudflare R2, MinIO, Alibaba OSS in
-S3-compat mode), and freed locally. The next `acquireSandbox` answers
-`{ status: 'restoring', progress }` immediately and flips to `ready` once
-the disk is back — slow wake-ups are honest, never a silent hang.
+Configure a store in the console's settings page, then switch on the
+default policy's archive threshold there (configuring the store alone
+leaves it at "never"; the threshold applies to sandboxes created from then
+on, and `updatePolicy` sets it on existing ones). Idle sandboxes then take
+the last step down: that long after their last activity (tunable per
+sandbox via `archiveAfterSeconds`), the disk is packed with `tar` + `zstd`,
+shipped to any S3-compatible bucket (AWS, Cloudflare R2, MinIO, Alibaba
+OSS in S3-compat mode), and freed locally. The next `acquireSandbox`
+answers `{ status: 'restoring', progress }` immediately and flips to
+`ready` once the disk is back — slow wake-ups are honest, never a silent
+hang. See [Archiving](website/content/docs/archiving.mdx).
 
-```sh
-DORMICE_S3_ENDPOINT=https://s3.example.com   # full URL; MinIO speaks http
-DORMICE_S3_BUCKET=dormice-archive
-DORMICE_S3_ACCESS_KEY_ID=...
-DORMICE_S3_SECRET_ACCESS_KEY=...
-# DORMICE_S3_REGION=us-east-1
-# DORMICE_S3_FORCE_PATH_STYLE=true           # MinIO needs this
-```
-
-Unset, the feature is honestly absent: sandboxes park at `stopped`
-forever, and a policy asking to archive is refused rather than silently
-stored. The bucket must exist; the host needs `zstd` (`install.sh`
+With no store configured, the feature is honestly absent: sandboxes park
+at `stopped` forever, and a policy asking to archive is refused rather
+than silently stored. The bucket must exist; the host needs `zstd` (`install.sh`
 installs it, `dor doctor` checks it).
 
 ## Host prerequisites (docker executor)

@@ -3,10 +3,11 @@ import multipart from '@fastify/multipart';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { readRuntimeSettings } from '../db/settings';
+import { statusOf } from '../http-error';
 import { allowCorsOrigin, sendPreflight } from './cors';
 import type { E2bDeps } from './deps';
 import { serveFileDownload, serveFileUpload } from './envd/files';
-import { createEnvdContext, UNLIMITED_BODY_BYTES } from './envd/shared';
+import { createEnvdContext, UPLOAD_PARSER_OPTIONS } from './envd/shared';
 import { E2bError } from './protocol';
 import {
   authenticateSignedQuery,
@@ -41,15 +42,7 @@ export const signedFileRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
   deps,
 ) => {
   // Same parser set as the envd surface: the upload shapes are identical.
-  await app.register(multipart, {
-    limits: {
-      fileSize: UNLIMITED_BODY_BYTES,
-      files: 1000,
-      parts: 2000,
-      fieldSize: 1024 * 1024,
-    },
-    preservePath: true,
-  });
+  await app.register(multipart, UPLOAD_PARSER_OPTIONS);
   app.addContentTypeParser(
     'application/octet-stream',
     (_request, payload, done) => done(null, payload),
@@ -64,7 +57,7 @@ export const signedFileRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
         .code(error.statusCode)
         .send({ code: error.code, message: error.message });
     }
-    const status = (error as { statusCode?: number }).statusCode ?? 500;
+    const status = statusOf(error);
     if (status >= 500) {
       request.log.error(error, 'signed file request failed');
     }
@@ -122,7 +115,7 @@ export const signedFileRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
     return serveFileDownload(ctx, sandboxId, request, reply);
   });
 
-  app.post('/files', { bodyLimit: UNLIMITED_BODY_BYTES }, (request, reply) => {
+  app.post('/files', (request, reply) => {
     const sandboxId = authenticate(request, 'write');
     return serveFileUpload(ctx, sandboxId, request, reply);
   });

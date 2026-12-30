@@ -40,11 +40,14 @@ nodes on stderr and exits 1 if the result is incomplete.
 | `dor sandbox acquire <key>` | Create or reopen a sandbox and report its ID and readiness |
 | `dor sandbox meta <key> [key=value ...]` | Show or replace all labels. Use `--clear` to remove them all. |
 | `dor sandbox ls` | List every sandbox and its lifecycle state |
-| `dor sandbox exec <key> <cmd> [-t seconds]` | Run a command inside a sandbox (wakes it first); its exit code passes through |
-| `dor sandbox push <key> <local> [remote]` | Copy a local file into the sandbox |
-| `dor sandbox pull <key> <remote> [local]` | Copy a file out; no local path = raw bytes to stdout |
-| `dor sandbox rebuild <key>` | Swap the container, keep `/home/user` — next use starts on the daemon's current base image |
-| `dor sandbox destroy <key>` | Destroy the sandbox (idempotent) |
+| `dor sandbox exec <name> <cmd> [-t seconds]` | Run a command inside a sandbox (wakes it first); its exit code passes through |
+| `dor sandbox push <name> <local> [remote]` | Copy a local file into the sandbox |
+| `dor sandbox pull <name> <remote> [local]` | Copy a file out; no local path = raw bytes to stdout |
+| `dor sandbox rebuild <name>` | Swap the container, keep `/home/user` — next use starts on its template's current image (or the base image) |
+| `dor sandbox meta <name> [key=value ...]` | Show the sandbox's labels, or replace them all (`--clear` removes them) |
+| `dor sandbox destroy <name>` | Destroy the sandbox (idempotent) |
+| `dor template add <name> <image>` / `ls` / `rm <name>` | Name Docker images as sandbox templates (fleet token only) |
+| `dor apikey create <name> [--expires YYYY-MM-DD]` / `ls` / `disable` / `enable` / `revoke <name>` | Revocable API keys (fleet token only) |
 
 [Load the service environment](../../website/content/docs/doctor.mdx) before running `dor doctor`.
 `doctor` inspects the local host, never writes, and prints the fix for

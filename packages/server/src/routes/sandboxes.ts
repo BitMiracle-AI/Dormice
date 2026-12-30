@@ -83,7 +83,7 @@ import {
   rebuildSandbox,
   wakeSandbox,
 } from '../lifecycle';
-import { ArchiveDisabledError, resolvePolicy } from '../policy';
+import { ArchiveDisabledError, archiveBehind, resolvePolicy } from '../policy';
 import { resolveSpec } from '../spec';
 
 export interface SandboxRoutesOptions {
@@ -566,11 +566,7 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       // the executor's honest error — accepted, not defended against.
       const row = await locks.run(name, () => wakeForUse(name));
 
-      const stopHeartbeat = startExecHeartbeat(
-        db,
-        row.id,
-        row.freezeAfterSeconds,
-      );
+      const stopHeartbeat = startExecHeartbeat(db, row);
       try {
         return await executor.exec(row.id, {
           command,
@@ -580,13 +576,6 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
         });
       } finally {
         stopHeartbeat();
-        try {
-          // The command itself was the activity: the idle countdown starts
-          // when it ends, not when it started.
-          touch(db, row.id);
-        } catch {
-          // Released mid-exec; the exec's own result or error tells the story.
-        }
       }
     },
   );
@@ -801,17 +790,25 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
           }
           // Legal in every state: policy is a ledger attribute, not a container
           // one — even an archived sandbox's thresholds matter after restore.
+          // A stop the patch names moves an archive threshold it does not
+          // name, as at birth (policy.ts archiveBehind).
+          const stopAfterSeconds =
+            patch.stopAfterSeconds !== undefined
+              ? patch.stopAfterSeconds
+              : existing.stopAfterSeconds;
           const merged = lifecyclePolicySchema.safeParse({
             freezeAfterSeconds:
               patch.freezeAfterSeconds ?? existing.freezeAfterSeconds,
-            stopAfterSeconds:
-              patch.stopAfterSeconds !== undefined
-                ? patch.stopAfterSeconds
-                : existing.stopAfterSeconds,
+            stopAfterSeconds,
             archiveAfterSeconds:
               patch.archiveAfterSeconds !== undefined
                 ? patch.archiveAfterSeconds
-                : existing.archiveAfterSeconds,
+                : patch.stopAfterSeconds !== undefined
+                  ? archiveBehind(
+                      existing.archiveAfterSeconds,
+                      stopAfterSeconds,
+                    )
+                  : existing.archiveAfterSeconds,
           });
           if (!merged.success) {
             return {

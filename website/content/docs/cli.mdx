@@ -76,14 +76,14 @@ wherever. Both obey the [16 MiB single-file limit](/docs/files).
 ## dor sandbox meta
 
 ```sh
-dor sandbox meta my-agent
-dor sandbox meta my-agent app=crawler env=prod
-dor sandbox meta my-agent --clear
+dor sandbox meta <name>                       # show the labels
+dor sandbox meta <name> app=crawler env=prod  # replace them all
+dor sandbox meta <name> --clear
 ```
 
-With just the name, the command shows the labels. Supplying labels replaces
-the full set. Use `--clear` on its own to remove all labels. Reading or
-updating labels leaves the sandbox's idle clock unchanged.
+Shows or replaces the sandbox's
+[labels](/docs/http-api#the-sandbox-object). Replacement is total — the
+pairs given become the whole set — and nothing is woken.
 
 ## dor sandbox rebuild
 
@@ -114,7 +114,8 @@ dor template ls
 dor template rm <name>
 ```
 
-A template is a name for a Docker image already on the daemon's host.
+A template is a name for a Docker image — one the nodes already have,
+or can pull from the fleet's registry.
 `add` on an existing name re-points it at the new image — the
 [upgrade front door](/docs/templates). `rm` is refused (with the
 sandboxes named) while any sandbox still uses the template, and never
@@ -135,9 +136,9 @@ API keys are revocable peers of `DORMICE_API_TOKEN` — same power, but
 killable without touching the server ([details](/docs/http-api#api-keys)).
 `create` prints the 64-hex token exactly once; the gateway keeps only its
 hash. The minted key goes wherever the token goes, including this CLI's
-own `DORMICE_API_TOKEN` variable — with one exception: the `apikey`
-commands themselves require the env token (keys cannot manage keys; a
-key gets the gateway's honest 403). `disable` is the reversible half of
+own `DORMICE_API_TOKEN` variable — with two exceptions: the `apikey` and
+`template` commands require the fleet token (a key cannot manage keys
+or configure the fleet; it gets the gateway's honest 403). `disable` is the reversible half of
 `revoke`: the key stops working until re-enabled but keeps its name and
 history. `revoke` takes effect on the key's next request; revoking a
 name that has no active key says so honestly — check the spelling before

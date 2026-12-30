@@ -6,7 +6,7 @@ import {
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import type { TemplateClaims } from '../db/templates';
-import { relay } from '../errors';
+import { forwarded, RETRY_FINDS_IT, relay } from '../errors';
 import type { Finder } from '../find';
 import type { Fleet, NodeState } from '../fleet';
 import { forwardStream, replay } from '../forward';
@@ -102,7 +102,7 @@ export const nativeRoutes: FastifyPluginAsyncZod<NativeRoutesOptions> = async (
         return reply.code(chosen.status).send({ message: chosen.refusal });
       }
       const { node } = chosen;
-      return forwarded(request, reply, ' — retry', async () => {
+      return forwarded('native', request, reply, ' — retry', async () => {
         await forwardStream(request.raw, reply.raw, {
           target: { endpoint: node.endpoint, token },
           credential: 'bearer',
@@ -207,29 +207,6 @@ export const nativeRoutes: FastifyPluginAsyncZod<NativeRoutesOptions> = async (
     );
   }
 
-  /**
-   * From the hijack on, the raw response is the gateway's to finish: the
-   * node's answer is replayed, or the gateway's own 502/500 rendered, in
-   * the native dialect (errors.ts relay). `tail` is what the caller may
-   * do after a node that did not answer.
-   */
-  const forwarded = (
-    request: FastifyRequest,
-    reply: FastifyReply,
-    tail: string,
-    step: () => Promise<void>,
-  ) => {
-    reply.hijack();
-    return relay(reply.raw, 'native', request.log, step, (error) => ({
-      status: 502,
-      message: `${error.message}${tail}`,
-    }));
-  };
-
-  /** A create that did not answer: the sandbox may exist; the retry asks the fleet and lands on the node that built it. */
-  const RETRY_FINDS_IT =
-    ' — retry: if the sandbox was built, the node answers for it';
-
   async function acquire(
     request: FastifyRequest,
     reply: FastifyReply,
@@ -265,7 +242,7 @@ export const nativeRoutes: FastifyPluginAsyncZod<NativeRoutesOptions> = async (
       target = placement.node;
     }
     const chosen = target;
-    return forwarded(request, reply, RETRY_FINDS_IT, async () => {
+    return forwarded('native', request, reply, RETRY_FINDS_IT, async () => {
       const answer = await forwardCreate(finder.cache, request, reply.raw, {
         target: chosen,
         token,
@@ -291,7 +268,7 @@ export const nativeRoutes: FastifyPluginAsyncZod<NativeRoutesOptions> = async (
     if (judged.kind === 'none')
       return reply.code(200).send({ destroyed: false });
     const { node, id } = judged;
-    return forwarded(request, reply, ' — retry', async () => {
+    return forwarded('native', request, reply, ' — retry', async () => {
       const answer = await forwardDestroy(finder.cache, request, reply.raw, {
         target: node,
         token,
@@ -325,7 +302,7 @@ export const nativeRoutes: FastifyPluginAsyncZod<NativeRoutesOptions> = async (
         .send({ message: `no sandbox named "${name}" — acquire it first` });
     }
     const { node, id } = judged;
-    return forwarded(request, reply, ' — retry', async () => {
+    return forwarded('native', request, reply, ' — retry', async () => {
       const status = await forwardStream(request.raw, reply.raw, {
         target: { endpoint: node.endpoint, token },
         credential: 'bearer',

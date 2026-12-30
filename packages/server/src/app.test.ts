@@ -237,6 +237,16 @@ describe('POST /acquireSandbox', () => {
   });
 });
 
+describe('the server', () => {
+  it('sets no limit on how long a request may take to arrive: an upload is not cut at five minutes', async () => {
+    // Fastify writes its own default — none — only onto a server it made;
+    // the daemon's is made by a factory, where Node's 300 seconds stood
+    // and cut every upload still arriving then (app.ts serverFactory).
+    const { app } = testApp();
+    expect(app.server.requestTimeout).toBe(0);
+  });
+});
+
 describe('error shape', () => {
   it('answers validation failures with the protocol {message} body on every route', async () => {
     // destroySandbox declares no error schema; without the global error
@@ -702,6 +712,28 @@ describe('POST /execCommand', () => {
     ).toBe(1);
   });
 
+  it('a command that has ended keeps nothing warm: its heartbeat ends with it, and the idle countdown starts there', async () => {
+    // What startExecHeartbeat returns ends the use (exec-heartbeat.ts).
+    // Not called, the timer went on touching the row for as long as the
+    // daemon ran, and a sandbox that had run one command never froze.
+    const { app } = testApp();
+    await acquire(app, { name: 'alice', policy: { freezeAfterSeconds: 1 } });
+    const lastActiveAt = async () =>
+      (await rpc(app, '/listSandboxes')).json().sandboxes[0].lastActiveAt;
+    const acquiredAt = await lastActiveAt();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const res = await rpc(app, '/execCommand', {
+      name: 'alice',
+      command: 'echo done',
+    });
+    expect(res.statusCode).toBe(200);
+    const endedAt = await lastActiveAt();
+    expect(Date.parse(endedAt)).toBeGreaterThan(Date.parse(acquiredAt));
+    // freeze:1 → a heartbeat every 500ms while the use lasts. It is over.
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(await lastActiveAt()).toBe(endedAt);
+  });
+
   it('a release mid-exec settles both requests and leaves the daemon alive', async () => {
     // Declared un-defended: the release wins, the exec answers honestly.
     // What this pins is the daemon's survival — the heartbeat touching a
@@ -1103,6 +1135,53 @@ describe('POST /updatePolicy', () => {
     // Ledger-only: the sandbox slept through its own promotion.
     expect(res.json().sandbox.state).toBe('frozen');
     expect(executor.stateOf(created.sandbox.id)).toBe('paused');
+  });
+
+  it('on a fleet that archives, a stop the patch names moves the stored archive threshold it does not name — as at birth', async () => {
+    const { app } = testApp(new FakeExecutor(), { s3: TEST_S3 });
+    const born = (await acquire(app, { name: 'alice' })).json();
+    expect(born.sandbox.policy.archiveAfterSeconds).toBe(
+      ARCHIVE_DEFAULT_SECONDS,
+    );
+
+    // The documented one-field promotion to a resident agent: never stop —
+    // so never archive, the only thing never-stop can mean.
+    const promoted = await rpc(app, '/updatePolicy', {
+      name: 'alice',
+      policy: { stopAfterSeconds: null },
+    });
+    expect(promoted.statusCode).toBe(200);
+    expect(promoted.json().sandbox.policy).toMatchObject({
+      stopAfterSeconds: null,
+      archiveAfterSeconds: null,
+    });
+
+    // A stop pushed past the stored threshold takes it along.
+    await acquire(app, { name: 'bob' });
+    const later = ARCHIVE_DEFAULT_SECONDS + 3600;
+    const pushed = await rpc(app, '/updatePolicy', {
+      name: 'bob',
+      policy: { stopAfterSeconds: later },
+    });
+    expect(pushed.statusCode).toBe(200);
+    expect(pushed.json().sandbox.policy).toMatchObject({
+      stopAfterSeconds: later,
+      archiveAfterSeconds: later,
+    });
+
+    // A threshold the patch does name is taken at its word — and refused
+    // when the two it names contradict each other.
+    const contradictory = await rpc(app, '/updatePolicy', {
+      name: 'bob',
+      policy: { stopAfterSeconds: null, archiveAfterSeconds: 3600 },
+    });
+    expect(contradictory.statusCode).toBe(400);
+    // A patch that names no stop leaves the archive threshold alone.
+    const freezeOnly = await rpc(app, '/updatePolicy', {
+      name: 'bob',
+      policy: { freezeAfterSeconds: 120 },
+    });
+    expect(freezeOnly.json().sandbox.policy.archiveAfterSeconds).toBe(later);
   });
 
   it('rejects a patch whose merged result breaks the ordering rule', async () => {
@@ -2272,6 +2351,71 @@ describe('the request log', () => {
       }),
     ]);
     expect(lines.join('\n')).not.toContain('secret-sig');
+  });
+});
+
+describe("an error's status", () => {
+  it('is passed on only when the error was made to be answered with: what dockerd refused leaves as 500 on the native face and on the E2B one, and reaches the log as a failure', async () => {
+    const db = openDb(':memory:');
+    migrateDb(db, MIGRATIONS);
+    const config = loadConfig({
+      DORMICE_DB_PATH: ':memory:',
+      DORMICE_NODE_ID: 'node-test',
+      DORMICE_API_TOKEN: TOKEN,
+    });
+    configureNode(db, {});
+    const lines: string[] = [];
+    const executor = new FakeExecutor();
+    const app = buildApp({
+      config,
+      db,
+      executor,
+      locks: new KeyedQueue(),
+      logger: pino(
+        { level: 'info' },
+        { write: (line: string) => lines.push(line) },
+      ),
+    });
+    // What dockerode throws when the engine refuses a verb: an Error with
+    // Docker's own HTTP status on it.
+    const refuse = (statusCode: number, message: string) => {
+      executor.create = async () => {
+        throw Object.assign(new Error(message), { statusCode });
+      };
+    };
+
+    refuse(403, '(HTTP code 403) unexpected - endpoint already exists');
+    const native = await rpc(app, '/acquireSandbox', { name: 'refused' });
+    expect(native.statusCode).toBe(500);
+    expect(native.json().message).toContain('endpoint already exists');
+
+    refuse(404, '(HTTP code 404) no such container - No such container');
+    const e2b = await app.inject({
+      method: 'POST',
+      url: '/e2b/api/sandboxes',
+      headers: { 'x-api-key': `e2b_${TOKEN}` },
+      payload: { templateID: 'base', timeout: 60 },
+    });
+    expect(e2b.statusCode).toBe(500);
+    // `code: 404` is what the official SDK reads as "no such sandbox".
+    expect(e2b.json().code).toBe(500);
+
+    expect(
+      lines
+        .map((l) => JSON.parse(l) as Record<string, unknown>)
+        .filter((l) => l.msg === 'request ended in an error status'),
+    ).toEqual([
+      expect.objectContaining({
+        level: 40,
+        path: '/acquireSandbox',
+        statusCode: 500,
+      }),
+      expect.objectContaining({
+        level: 40,
+        path: '/e2b/api/sandboxes',
+        statusCode: 500,
+      }),
+    ]);
   });
 });
 

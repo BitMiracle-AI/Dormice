@@ -437,11 +437,19 @@ describe.skipIf(skip)('the gateway in front of two daemons', () => {
   });
 
   it('the active gate (2 per node here) refuses with a 503 naming every node, and reopens when a sandbox is destroyed', async () => {
+    // What each node holds, asked of the node: a reading at the gateway
+    // may still count a sandbox the test before this one destroyed, and
+    // a baseline taken from it is one the fleet never returns to.
     const baseline = new Map(
-      (await listNodes()).map((n) => [
-        n.id,
-        n.reading?.sandboxes.byState.active ?? 0,
-      ]),
+      await Promise.all(
+        nodes().map(
+          async (n) =>
+            [
+              n.id,
+              (await direct(n.id).getHostMetrics()).sandboxes.byState.active,
+            ] as const,
+        ),
+      ),
     );
     const names: string[] = [];
     try {
@@ -490,17 +498,21 @@ describe.skipIf(skip)('the gateway in front of two daemons', () => {
   });
 
   it('getFleetMetrics sums both nodes from their check-ins without asking them; getFleetStateHistory grows a point per sampler tick with a peak', async () => {
-    const metrics = await viaGateway().getFleetMetrics();
+    // The sum is of the nodes' last check-ins, a beat behind the nodes
+    // themselves: waited for, not read once.
+    const metrics = await until(async () => {
+      const summed = await viaGateway().getFleetMetrics();
+      const own = await Promise.all(
+        nodes().map((n) => direct(n.id).getHostMetrics()),
+      );
+      return summed.sandboxes.total ===
+        own.reduce((sum, m) => sum + m.sandboxes.total, 0) &&
+        summed.sandboxDisks.count ===
+          own.reduce((sum, m) => sum + m.sandboxDisks.count, 0)
+        ? summed
+        : undefined;
+    });
     expect(metrics.nodes).toEqual({ total: 2, reachable: 2, reported: 2 });
-    const own = await Promise.all(
-      nodes().map((n) => direct(n.id).getHostMetrics()),
-    );
-    expect(metrics.sandboxes.total).toBe(
-      own.reduce((sum, m) => sum + m.sandboxes.total, 0),
-    );
-    expect(metrics.sandboxDisks.count).toBe(
-      own.reduce((sum, m) => sum + m.sandboxDisks.count, 0),
-    );
     // The gateway samples every second in the exam: a couple of ticks
     // bring points and a peak.
     // Over the last ten seconds, not the default day: what is asserted of
@@ -617,8 +629,7 @@ describe.skipIf(skip)('the gateway in front of two daemons', () => {
       );
       expect(result.stdout).toBe('first\nsecond\n');
       // Streaming through two hops: a real gap between the frames, as in
-      // e2b.test.ts against the daemon alone — a buffering hop would
-      // deliver both at once.
+      // e2b.test.ts — a buffering hop would deliver both at once.
       const at = chunks.map((c) => c.at);
       expect(at.length).toBeGreaterThanOrEqual(2);
       expect((at.at(-1) ?? 0) - (at[0] ?? 0)).toBeGreaterThanOrEqual(500);

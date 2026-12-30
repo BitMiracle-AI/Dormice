@@ -83,10 +83,10 @@ export class ProcessTable {
 
   /**
    * Registers, subscribes and starts in one step, in that order: the
-   * initial subscriber is in place before the exec begins, and the executor
-   * guarantees no output before execStream resolves — together, the first
-   * chunk cannot be lost. A start failure leaves no table entry behind and
-   * rethrows as-is.
+   * initial subscriber is in place before the exec begins, so the first
+   * chunk cannot be lost — and may reach the subscriber before start()
+   * has returned (executor.ts, onStdout). A start failure leaves no table
+   * entry behind and rethrows as-is.
    *
    * The process's ending is hooked here: wait() settling — exit code or
    * error, including the container dying under it — broadcasts onEnd to

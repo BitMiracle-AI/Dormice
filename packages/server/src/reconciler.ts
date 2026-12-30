@@ -135,11 +135,18 @@ const LEDGER_STATE: Record<ContainerState, SandboxState> = {
  * confirmation), swept by resuming it: a leftover container is destroyed,
  * a leftover disk removed. Restoring rows with a live restore task are the
  * task's own business and skipped; without one they are crash zombies (the
- * tracker is daemon memory) repaired reality-first — a container means the
- * restore physically finished before the crash, so the ledger records it;
- * no container means a half-restore, whose disk is removed and whose row
- * reverts to archived (the S3 object is intact — the next acquire retries
- * cleanly). The startup run happens before listen, so no request ever
+ * tracker is daemon memory), and they claim S3 as archived rows do: the
+ * restore's own move to active is the only confirmation that the local
+ * disk is whole, and the object is deleted only after it. So whatever is
+ * local goes — a container destroyed, a disk without one removed — and
+ * the row reverts to archived; the next acquire restores again. A
+ * container proves nothing about the disk beside it: a start that fails
+ * after dockerd created the container leaves one, and a daemon stopped
+ * while a later attempt is still extracting leaves it beside half a disk.
+ * Recorded as stopped, that half was archived over the only whole copy
+ * (Beijing production, 2026-11-24). The crash this used to guard, between
+ * the restore's start() and its ledger write, costs that sandbox one more
+ * restore. The startup run happens before listen, so no request ever
  * observes an unrepaired zombie.
  *
  * One sandbox's failure must not cost the rest their repairs (the
@@ -231,14 +238,11 @@ export async function reconcile(
       }
       await repairUnderLock(row, async (current) => {
         if (current !== null) {
-          db.transaction(() => {
-            setArchivePending(db, row.id, true);
-            overwriteState(db, row.id, LEDGER_STATE[current]);
-          });
+          await executor.destroy(row.id);
         } else {
           await executor.removeDisk(row.id);
-          overwriteState(db, row.id, 'archived');
         }
+        overwriteState(db, row.id, 'archived');
         result.repairedStates += 1;
       });
       continue;

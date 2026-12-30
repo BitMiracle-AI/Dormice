@@ -44,4 +44,6 @@ try {
 // Dormice extension worth knowing: Sandbox.create({ metadata: { name } })
 // makes create idempotent — the same key returns the same sandbox instead of
 // a new one, which is how an E2B application picks up permanent sandboxes
-// without leaving the e2b package.
+// without leaving the e2b package. Pass lifecycle: { onTimeout: 'pause' }
+// with it: a name does not lift E2B's timeout, and a sandbox killed at its
+// deadline leaves its name to start over empty.

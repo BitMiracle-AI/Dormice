@@ -20,8 +20,7 @@ const lifecyclePolicyFields = z.object({
   stopAfterSeconds: z.number().int().positive().nullable(),
   /**
    * Idle seconds until stopped → archived. `null` means never archive —
-   * the only valid value until the S3 archiver lands, and after that,
-   * whenever the daemon has no S3 configured.
+   * the only valid value while the fleet has no archive store configured.
    */
   archiveAfterSeconds: z.number().int().positive().nullable(),
 });
@@ -63,10 +62,11 @@ export type LifecyclePolicyOverride = z.infer<
 
 /**
  * Zero-config experience: freeze fast, stop after a long weekend. Archiving
- * defaults to never — there is no archiver yet, and a default the daemon
- * cannot honor would be a standing lie in every response. When the S3
- * archiver lands, the default is adjudicated there, by whether S3 is
- * actually configured.
+ * defaults to never — a fleet has no archive store until one is
+ * configured, and a default it cannot honor would be a standing lie in
+ * every response. The default in force is the fleet's setting
+ * (settings.ts defaultPolicy), which an operator switches on once a
+ * store exists.
  */
 export const DEFAULT_LIFECYCLE_POLICY: LifecyclePolicy = {
   freezeAfterSeconds: 10 * 60,

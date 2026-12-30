@@ -1,14 +1,4 @@
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  gte,
-  inArray,
-  isNotNull,
-  lt,
-  lte,
-} from 'drizzle-orm';
+import { and, asc, desc, eq, gte, isNotNull, lt, lte } from 'drizzle-orm';
 import type { SandboxMetrics } from '../executor/executor';
 import { bucketIndex } from '../history';
 import type { HostSample } from '../host-metrics';
@@ -17,16 +7,15 @@ import {
   type HostMetricsSampleRow,
   hostMetricsSamples,
   type SandboxMetricsSampleRow,
-  sandboxes,
   sandboxMetricsSamples,
 } from './schema';
 
 /**
  * How long host samples live. Not a knob: the dashboard's widest range
  * (30 days) defines the need, and at one small row per tick the table
- * stays a few megabytes — nobody sizes an explanation window
- * (ACTIVITY_KEEP's reasoning). Per-sandbox samples DO get a knob
- * (DORMICE_METRICS_RETENTION_HOURS): their volume scales with fleet size.
+ * stays a few megabytes — nobody sizes an explanation window. Per-sandbox
+ * samples DO get a knob (DORMICE_METRICS_RETENTION_HOURS): their volume
+ * scales with fleet size.
  * (The fleet's state history lives at the gateway since the third cut,
  * under the same 30 days.)
  */
@@ -40,6 +29,9 @@ export interface MetricsTickInput {
   retentionHours: number;
 }
 
+/** How many sample rows one insert statement carries (see insertMetricsTick). */
+const SAMPLE_ROWS_PER_INSERT = 1000;
+
 /**
  * Writes one sampler tick — the host sample, per-sandbox samples, and
  * both retention prunes — in a single synchronous transaction: a tick's
@@ -48,9 +40,13 @@ export interface MetricsTickInput {
  * cannot span an await, so "collect first, write once" is not a choice
  * but a law.
  *
- * Samples are re-filtered against the ledger inside the transaction: a
- * sandbox destroyed while its reading was in flight must not leave orphan
- * history rows behind.
+ * The samples go in a thousand rows a statement: SQLite binds at most
+ * 32,766 values in one, and a row is eleven — a tick of 2,979 sandboxes
+ * in one statement was refused whole, the host's sample rolled back with
+ * it and neither prune run, on every tick from then on (found by review,
+ * 2026-11-18, before any node had that many running). A sandbox destroyed
+ * while its reading was in flight leaves that one row behind it: nobody
+ * can ask for it — ids are never reused — and the prune takes it.
  */
 export function insertMetricsTick(db: Db, input: MetricsTickInput): void {
   const sampleCutoff = new Date(
@@ -65,26 +61,15 @@ export function insertMetricsTick(db: Db, input: MetricsTickInput): void {
       .values({ at: input.at, ...input.host })
       .run();
 
-    if (input.samples.length > 0) {
-      const liveIds = new Set(
-        tx
-          .select({ sandboxId: sandboxes.id })
-          .from(sandboxes)
-          .where(
-            inArray(
-              sandboxes.id,
-              input.samples.map((s) => s.sandboxId),
-            ),
-          )
-          .all()
-          .map((r) => r.sandboxId),
-      );
-      const rows = input.samples
-        .filter((s) => liveIds.has(s.sandboxId))
-        .map((s) => ({ sandboxId: s.sandboxId, at: input.at, ...s.metrics }));
-      if (rows.length > 0) {
-        tx.insert(sandboxMetricsSamples).values(rows).run();
-      }
+    const rows = input.samples.map((s) => ({
+      sandboxId: s.sandboxId,
+      at: input.at,
+      ...s.metrics,
+    }));
+    for (let i = 0; i < rows.length; i += SAMPLE_ROWS_PER_INSERT) {
+      tx.insert(sandboxMetricsSamples)
+        .values(rows.slice(i, i + SAMPLE_ROWS_PER_INSERT))
+        .run();
     }
 
     tx.delete(sandboxMetricsSamples)

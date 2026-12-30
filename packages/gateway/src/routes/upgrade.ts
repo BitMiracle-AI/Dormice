@@ -1,3 +1,4 @@
+import { httpError } from '@dormice/server/http-error';
 import type { Updater } from '@dormice/server/updater';
 import {
   applyUpgradeRequestSchema,
@@ -9,7 +10,6 @@ import {
 } from '@dormice/shared';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import type { Fleet } from '../fleet';
-import { httpError } from '../http-error';
 import type { Rolling } from '../rolling';
 
 export interface UpgradeRoutesOptions {

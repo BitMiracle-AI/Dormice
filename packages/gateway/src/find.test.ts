@@ -176,6 +176,27 @@ describe('Finder', () => {
     expect(queries.length).toBe(4);
   });
 
+  it("a silent node is logged with what was asked, and a signed URL's query is never what was asked: the signature is a credential", async () => {
+    const fleet = fleetOf('a');
+    const { ask } = scripted({ a: { kind: 'silent', why: 'timeout' } });
+    const logged: unknown[] = [];
+    const finder = new Finder(fleet, new NameCache(), ask, {
+      warn: (fields) => logged.push(fields),
+    });
+    await finder.byName('alice');
+    await finder.bySignature({
+      operation: 'read',
+      query: 'path=out.txt&signature=v1_abc',
+    });
+    expect(logged).toEqual([
+      { query: { name: 'alice' }, silent: [{ nodeId: 'a', why: 'timeout' }] },
+      {
+        query: { signed: { operation: 'read' } },
+        silent: [{ nodeId: 'a', why: 'timeout' }],
+      },
+    ]);
+  });
+
   it('a node that reported no configuration copy is not dialled: empty, it is a no; holding sandboxes, it is silence saying so — after a restart too, from its row; a row that never checked in is asked', async () => {
     const db = openDb(':memory:');
     migrateDb(db, MIGRATIONS);

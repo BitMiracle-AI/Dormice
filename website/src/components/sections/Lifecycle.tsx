@@ -24,7 +24,7 @@ const stages = [
   },
   {
     state: 'archived',
-    when: 'after 7 days',
+    when: 'once you switch it on',
     body: 'The disk is compressed and shipped to your S3-compatible bucket; nothing remains on the host.',
     cost: 'S3 only · restores on acquire',
   },
@@ -69,7 +69,8 @@ export function Lifecycle() {
 
         <p className="mt-4 text-xs text-muted-foreground">
           Default thresholds shown — each one is a per-sandbox knob, and{' '}
-          <code>null</code> means never.{' '}
+          <code>null</code> means never. Archiving is off until a store is
+          configured and its threshold set.{' '}
           <Link
             href="/docs/lifecycle"
             className="underline underline-offset-4 transition-colors hover:text-foreground"

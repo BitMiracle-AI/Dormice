@@ -90,6 +90,12 @@ an interactive terminal, use the [E2B surface](/docs/e2b-sdks) —
 `commands.run` streams, backgrounds, and reconnects, and `pty.*` is a
 real interactive bash.
 
+A process left behind by `execCommand` itself — `server &` at the end of
+the command — keeps the command's output pipe, and nobody reads that
+pipe once the call has returned: send its output somewhere of its own
+(`nohup server > server.log 2>&1 &`), or it stops at the first write the
+pipe no longer takes.
+
 ## How timeouts are enforced
 
 The timeout runs *inside* the container (`timeout --signal=KILL` around

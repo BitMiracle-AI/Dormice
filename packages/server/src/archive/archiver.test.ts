@@ -14,7 +14,7 @@ import {
 } from '../db/ledger';
 import type { SandboxRow } from '../db/schema';
 import { WatcherTable } from '../e2b/watcher-table';
-import type { Executor } from '../executor/executor';
+import type { Executor, ShellOptions } from '../executor/executor';
 import { FakeExecutor } from '../executor/fake';
 import { KeyedQueue } from '../keyed-queue';
 import { destroySandbox } from '../lifecycle';
@@ -248,6 +248,51 @@ describe('Archiver.beginRestore', () => {
     expect(await executor.listDisks()).not.toContain(row.id);
     expect(archiver.hasLiveRestore(row.id)).toBe(false);
     expect(readdirSync(tmpDir)).toEqual([]);
+  });
+
+  it('a start that fails after its shell was built leaves nothing local, and the retry is clean', async () => {
+    // dockerd creates the container and then fails to start it (its
+    // networking, a stale containerd task): the verb throws and the shell
+    // stays. Archived means no local copy, shell included — a shell kept
+    // is the one the next attempt starts instead of building its own.
+    const { db, store, tmpDir } = setup();
+    let failing = true;
+    const executor = new (class extends FakeExecutor {
+      override async start(
+        sandboxId: string,
+        opts?: ShellOptions,
+      ): Promise<void> {
+        await super.start(sandboxId, opts);
+        if (failing) throw new Error('failed to set up container networking');
+      }
+    })();
+    const archiver = new Archiver({
+      db,
+      executor,
+      locks: new KeyedQueue(),
+      store,
+      tmpDir,
+    });
+    const row = await seedStopped(db, executor, 'alice');
+    await archiver.archive(row);
+
+    await expect(archiver.restoreJoin(row.id)).rejects.toThrow(
+      'failed to set up container networking',
+    );
+
+    expect(findByName(db, 'alice')?.state).toBe('archived');
+    expect(executor.stateOf(row.id)).toBeUndefined();
+    expect(await executor.listDisks()).not.toContain(row.id);
+    expect(store.has(objectKey(row.id))).toBe(true);
+    expect(readdirSync(tmpDir)).toEqual([]);
+
+    failing = false;
+    await archiver.restoreJoin(row.id);
+
+    expect(findByName(db, 'alice')?.state).toBe('active');
+    expect((await executor.readFile(row.id, 'kept.txt')).toString()).toBe(
+      'data of alice',
+    );
   });
 
   it('calling beginRestore twice joins the same task', async () => {

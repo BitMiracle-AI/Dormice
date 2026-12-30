@@ -15,7 +15,11 @@ export interface FleetNodeHandle {
 
 declare module 'vitest' {
   export interface ProvidedContext {
-    /** Node A, the daemon every sandbox suite talks to directly. */
+    /**
+     * Node A. Suites that speak the native API to a node reach it here;
+     * the official e2b package's suite goes through its gateway
+     * (dormiceGatewayEndpoint).
+     */
     dormiceEndpoint: string;
     /** The one token of the exam: node A's, its gateway's. */
     dormiceToken: string;
@@ -249,7 +253,7 @@ export default async function setup(project: TestProject) {
 
   // Node A and its gateway — the single-machine install, a fleet of one:
   // the gateway first (a daemon takes its configuration from its gateway
-  // before it listens), then the daemon every existing suite talks to.
+  // before it listens), then the daemon.
   const token = randomBytes(32).toString('hex');
   const gatewayA = await bootGateway({
     port: base + 4,

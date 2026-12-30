@@ -1,4 +1,5 @@
 import type http from 'node:http';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import { UnreachableError } from './forward';
 
 /** What relay needs of a logger — pino's and Fastify's request logger both fit. */
@@ -116,4 +117,28 @@ export async function relay(
       cors,
     });
   }
+}
+
+/** A create that did not answer: the sandbox may exist; the retry asks the fleet and lands on the node that built it. */
+export const RETRY_FINDS_IT =
+  ' — retry: if the sandbox was built, the node answers for it';
+
+/**
+ * A Fastify route's forwarding step: from the hijack on, the raw response
+ * is the gateway's to finish — the node's answer replayed, or the
+ * gateway's own 502/500 rendered in the face's dialect (relay, above).
+ * `tail` is what the caller may do after a node that did not answer.
+ */
+export function forwarded(
+  dialect: Dialect,
+  request: FastifyRequest,
+  reply: FastifyReply,
+  tail: string,
+  step: () => Promise<void>,
+): Promise<void> {
+  reply.hijack();
+  return relay(reply.raw, dialect, request.log, step, (error) => ({
+    status: 502,
+    message: `${error.message}${tail}`,
+  }));
 }

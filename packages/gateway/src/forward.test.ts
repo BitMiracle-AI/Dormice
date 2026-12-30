@@ -12,7 +12,7 @@ import {
 } from './forward';
 
 const TOKEN = 'node-token-node-token-node-token-node';
-const servers: http.Server[] = [];
+const servers: net.Server[] = [];
 // Every accepted socket, upgraded ones included: http.Server#close waits
 // for sockets it no longer tracks after an upgrade (the daemon's
 // shutdown.ts has the reference), so teardown cuts them by hand.
@@ -35,6 +35,38 @@ async function listen(server: http.Server): Promise<string> {
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+/** A node that is a bare TCP server: the tests of bytes in transit write and read the wire themselves. */
+async function listenRaw(server: net.Server): Promise<string> {
+  servers.push(server);
+  server.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+/** Sends raw bytes and resolves with everything that came back once the peer closed. */
+function rawExchange(port: number, bytes: Buffer): Promise<Buffer> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    const socket = net.connect(port, '127.0.0.1', () => socket.write(bytes));
+    sockets.add(socket);
+    socket.on('data', (chunk: Buffer) => chunks.push(chunk));
+    socket.on('error', () => {});
+    socket.on('close', () => resolve(Buffer.concat(chunks)));
+  });
+}
+
+/** One header's value as the bytes on the wire, from a raw request or response. */
+function headerBytes(message: Buffer, name: string): Buffer {
+  const head = message.subarray(0, message.indexOf('\r\n\r\n'));
+  const at = head.toString('latin1').toLowerCase().indexOf(`\r\n${name}: `);
+  const from = at + name.length + 4;
+  const to = head.indexOf('\r\n', from);
+  return head.subarray(from, to === -1 ? head.length : to);
 }
 
 /** A gateway-shaped front: every request is forwarded to `endpoint` with the given options. */
@@ -106,6 +138,44 @@ describe('forwardStream', () => {
     expect(nodeEnded).toBe(false);
     expect(await res.body.text()).toBe('late');
     expect(nodeEnded).toBe(true);
+  });
+
+  it('header bytes above ASCII cross unchanged, both ways: a raw UTF-8 cookie in, a raw UTF-8 filename out', async () => {
+    // A node that speaks raw bytes: it records the request and answers a
+    // chunked 200 whose content-disposition is UTF-8 on the wire — what a
+    // sandbox app serving `filename="报告.pdf"` sends.
+    let asked = Buffer.alloc(0);
+    const node = net.createServer((socket) => {
+      socket.on('error', () => {});
+      socket.on('data', (chunk: Buffer) => {
+        asked = Buffer.concat([asked, chunk]);
+        if (!asked.includes('\r\n\r\n')) return;
+        socket.write(
+          Buffer.concat([
+            Buffer.from(
+              'HTTP/1.1 200 OK\r\ncontent-disposition: attachment; filename="',
+            ),
+            Buffer.from('报告.pdf'),
+            Buffer.from(
+              '"\r\ntransfer-encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n\r\n',
+            ),
+          ]),
+        );
+      });
+    });
+    const router = await front(await listenRaw(node), { credential: 'none' });
+    const answer = await rawExchange(
+      Number(new URL(router).port),
+      Buffer.concat([
+        Buffer.from('GET /p HTTP/1.1\r\nHost: x\r\nCookie: name='),
+        Buffer.from('中'),
+        Buffer.from('\r\nConnection: close\r\n\r\n'),
+      ]),
+    );
+    expect(headerBytes(asked, 'cookie')).toEqual(Buffer.from('name=中'));
+    expect(headerBytes(answer, 'content-disposition')).toEqual(
+      Buffer.from('attachment; filename="报告.pdf"'),
+    );
   });
 
   it("resolves with the node's status once the answer is relayed — the named verbs read a 404 off it", async () => {
@@ -735,6 +805,36 @@ describe('forwardUpgrade', () => {
     expect(received.join('')).toContain('HTTP/1.1 502 Bad Gateway');
     expect(received.join('')).toContain('did not answer the upgrade');
     expect(Date.now() - started).toBeLessThan(4000);
+  });
+
+  it('replays the handshake byte for byte: a raw UTF-8 cookie reaches the node as it was sent', async () => {
+    let asked = Buffer.alloc(0);
+    const node = net.createServer((socket) => {
+      socket.on('error', () => {});
+      socket.on('data', (chunk: Buffer) => {
+        asked = Buffer.concat([asked, chunk]);
+        if (!asked.includes('\r\n\r\n')) return;
+        socket.end(
+          'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n',
+        );
+      });
+    });
+    const endpoint = await listenRaw(node);
+    const router = http.createServer();
+    router.on('upgrade', (req, socket, head) =>
+      forwardUpgrade(req, socket, head, { endpoint, token: TOKEN }),
+    );
+    await rawExchange(
+      Number(new URL(await listen(router)).port),
+      Buffer.concat([
+        Buffer.from(
+          'GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nCookie: name=',
+        ),
+        Buffer.from('中'),
+        Buffer.from('\r\n\r\n'),
+      ]),
+    );
+    expect(headerBytes(asked, 'cookie')).toEqual(Buffer.from('name=中'));
   });
 
   it('replays the upgrade handshake to the node and pipes both ways', async () => {

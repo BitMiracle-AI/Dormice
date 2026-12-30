@@ -2,6 +2,7 @@ import type { Archiver } from './archive/archiver';
 import type { Db } from './db/db';
 import { findById, listSandboxes } from './db/ledger';
 import type { SandboxRow } from './db/schema';
+import { e2bView } from './e2b/view';
 import type { WatcherTable } from './e2b/watcher-table';
 import { hasExecHeartbeat } from './exec-heartbeat';
 import type { Executor } from './executor/executor';
@@ -22,9 +23,14 @@ export interface ScanResult {
 /**
  * The E2B deadline rule. Unlike the idle rules it is an absolute clock —
  * E2B kills a sandbox at its deadline even mid-command; activity does not
- * extend it, only create/connect/setTimeout do. `kill` applies from any
- * state (destroy handles them all). A normal pause needs a freeze, while
- * a filesystem-only pause must also stop an already-frozen shell.
+ * extend it, only create/connect/setTimeout do. What the deadline has made
+ * of a sandbox is e2bView's to say, and the physical move follows it: a
+ * sandbox the wire calls dead is destroyed, from any state (destroy
+ * handles them all); one it calls paused is frozen while it is still
+ * active — colder states already satisfy it, and a filesystem-only pause
+ * must also stop an already-frozen shell. A sandbox its user paused is
+ * never dead by a deadline (view.ts has what reading the deadline here a
+ * second time, the other way round, cost).
  */
 function dueDeadline(
   row: SandboxRow,
@@ -37,15 +43,13 @@ function dueDeadline(
     // logical view already reports the expired deadline as dead.
     return null;
   }
-  if (row.deadlineAt === null || Date.parse(row.deadlineAt) > now.getTime()) {
-    return null;
+  const view = e2bView(row, now);
+  if (view === 'dead') return 'kill';
+  if (view !== 'paused') return null;
+  if (!row.pausedByUser && !row.autoPauseMemory) {
+    // A filesystem-only pause lets the memory go too: stop, not freeze.
+    return row.state === 'active' || row.state === 'frozen' ? 'stop' : null;
   }
-  if (row.onDeadline !== 'pause') return 'kill';
-  if (
-    !row.autoPauseMemory &&
-    (row.state === 'active' || row.state === 'frozen')
-  )
-    return 'stop';
   return row.state === 'active' ? 'pause' : null;
 }
 

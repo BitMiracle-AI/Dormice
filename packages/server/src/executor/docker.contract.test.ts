@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import {
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  readlink,
+  rm,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import Docker from 'dockerode';
@@ -254,6 +261,66 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
   });
 
   /**
+   * Docker-only: importDisk's source is a file on the host and its sink is
+   * tar — two real streams, where the fake's archive is one JSON read.
+   * What is pinned is the source's two bad ends (docker.ts importDisk): an
+   * archive that cannot be read fails the verb and not the process, and
+   * an archive tar refuses is closed, not held open.
+   */
+  describe('DockerExecutor: a failed import lets go of its archive', () => {
+    it('an archive that cannot be read fails the import, one tar refuses is closed, and neither leaves a disk', async () => {
+      const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-contract-'));
+      const executor = new DockerExecutor({
+        baseImage: () => image,
+        registry: { address: () => null, username: 'dormice', password: 'x' },
+        dataDir,
+        resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+        pidsLimit: () => 256,
+        reclaimTimeoutSeconds: 45,
+      });
+      try {
+        // A directory opens and then fails its first read: a read error
+        // with no failing disk to stage it on.
+        const unreadable = randomUUID();
+        await expect(executor.importDisk(unreadable, dataDir)).rejects.toThrow(
+          /EISDIR/,
+        );
+        expect(await executor.listDisks()).not.toContain(unreadable);
+
+        // 64 MiB that is no archive: zstd refuses it at its first bytes,
+        // with nearly all of the file still to be read.
+        const refused = path.join(dataDir, 'not-an-archive');
+        const file = await open(refused, 'w');
+        await file.truncate(64 * 1024 ** 2);
+        await file.close();
+        const id = randomUUID();
+        await expect(executor.importDisk(id, refused)).rejects.toThrow(
+          /exit code \d+: tar /,
+        );
+        expect(await executor.listDisks()).not.toContain(id);
+        // No descriptor of this process is on the archive. The archiver
+        // deletes it next, and a file deleted while open keeps its blocks
+        // on the data disk for as long as the daemon runs.
+        const held = async () => {
+          const links = await Promise.all(
+            (await readdir('/proc/self/fd')).map((fd) =>
+              readlink(`/proc/self/fd/${fd}`).catch(() => ''),
+            ),
+          );
+          return links.filter((link) => link === refused).length;
+        };
+        const deadline = Date.now() + 5_000;
+        while ((await held()) > 0 && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        expect(await held()).toBe(0);
+      } finally {
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    }, 120_000);
+  });
+
+  /**
    * Docker-only: moby #53614 is dockerd's own physics — its handling of an
    * exec's exit waits, under the exec's lock, for the exec's output to be
    * read, and one container's exits are handled one at a time — and the
@@ -311,6 +378,166 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
         await expect(handle.wait()).resolves.toEqual({ exitCode: 137 });
       } finally {
         resume();
+        await executor.destroy(id);
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    }, 120_000);
+  });
+
+  /**
+   * Docker-only: a hole is the filesystem's physics — a file larger than
+   * the blocks it holds — and the fake's archive is JSON, with no blocks
+   * to count. What is pinned is tar's side of it (docker.ts exportDisk):
+   * an archive that turned holes into zeros would fill the fresh disk and
+   * fail the import.
+   */
+  describe("DockerExecutor: an archive keeps a file's holes", () => {
+    it('a sparse file larger than its disk comes back from export and import, still sparse, beside the data', async () => {
+      const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-contract-'));
+      const executor = new DockerExecutor({
+        baseImage: () => image,
+        registry: { address: () => null, username: 'dormice', password: 'x' },
+        dataDir,
+        resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+        pidsLimit: () => 256,
+        reclaimTimeoutSeconds: 45,
+      });
+      const id = randomUUID();
+      try {
+        await executor.create(id);
+        // Three gibibytes of nothing on a one-gibibyte disk, and a file
+        // that is all data.
+        const made = await executor.exec(id, {
+          command:
+            'truncate -s 3G /home/user/vm.img && echo kept > /home/user/kept.txt',
+          timeoutSeconds: 60,
+        });
+        expect(made.exitCode).toBe(0);
+        const before = await executor.metrics(id);
+        await executor.freeze(id);
+        await executor.stop(id);
+        const archive = path.join(dataDir, 'disk.archive');
+        await executor.exportDisk(id, archive);
+        // The archive is now the only copy — the archiver's world.
+        await executor.destroy(id);
+        await executor.importDisk(id, archive);
+        await executor.start(id);
+        const back = await executor.exec(id, {
+          command: 'stat -c %s /home/user/vm.img; cat /home/user/kept.txt',
+          timeoutSeconds: 60,
+        });
+        // Its size, and the data beside it.
+        expect(back.stdout).toBe(`${3 * 1024 ** 3}\nkept\n`);
+        // And the disk holds what it held. Read off the host's filesystem,
+        // because a guest cannot tell: gVisor answers stat with blocks
+        // counted from the file's size, so `du` inside the sandbox reports
+        // every hole as data (measured 2026-11-18, a 1 GiB hole: 0 blocks
+        // on the host and under runc, 2,097,152 under runsc).
+        const after = await executor.metrics(id);
+        expect(
+          Math.abs(after.diskUsedBytes - before.diskUsedBytes),
+        ).toBeLessThan(16 * 1024 ** 2);
+      } finally {
+        try {
+          await executor.destroy(id);
+        } catch {
+          // Never created, or the import's own failure already tore it down.
+        }
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    }, 120_000);
+  });
+
+  /**
+   * Docker-only: the fake's file tree has no links — a path there is the
+   * node itself. What is pinned is the scripts' side (docker-scripts.ts
+   * STAT_SCRIPT, LIST_DIR_SCRIPT): the path asked about is followed, as
+   * every script that opens it follows it.
+   */
+  describe('DockerExecutor: a path that is a link is what it points at', () => {
+    it('a linked file stats and streams as a file, a linked directory lists its entries, a link inside a listing is typed by what it points at, a link to nothing is no such file', async () => {
+      const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-contract-'));
+      const executor = new DockerExecutor({
+        baseImage: () => image,
+        registry: { address: () => null, username: 'dormice', password: 'x' },
+        dataDir,
+        resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+        pidsLimit: () => 256,
+        reclaimTimeoutSeconds: 45,
+      });
+      const id = randomUUID();
+      try {
+        await executor.create(id);
+        const made = await executor.exec(id, {
+          command: [
+            'cd /home/user',
+            'mkdir real && echo inner > real/inner.txt',
+            'ln -s real linked-dir',
+            'ln -s real/inner.txt linked-file',
+            'ln -s nowhere dangling',
+          ].join(' && '),
+          timeoutSeconds: 60,
+        });
+        expect(made.exitCode).toBe(0);
+
+        expect(await executor.statEntry(id, 'linked-file')).toMatchObject({
+          type: 'file',
+          sizeBytes: 6,
+        });
+        expect(await executor.statEntry(id, 'linked-dir')).toMatchObject({
+          type: 'dir',
+        });
+        const chunks: Buffer[] = [];
+        await executor.readFileStream(id, 'linked-file', (chunk) => {
+          chunks.push(chunk);
+        });
+        expect(Buffer.concat(chunks).toString()).toBe('inner\n');
+        // The entries of the directory the link points at, under the path
+        // that was asked for.
+        expect(
+          (await executor.listDir(id, 'linked-dir', 1)).map((e) => e.path),
+        ).toEqual(['/home/user/linked-dir/inner.txt']);
+        // A link met inside a listed directory is typed by what it
+        // points at — an entry of no type is dropped by both official
+        // SDKs — and the walk does not go through it.
+        const home = await executor.listDir(id, '/home/user', 2);
+        const typeOf = (name: string) =>
+          home.find((e) => e.path === `/home/user/${name}`)?.type;
+        expect(typeOf('linked-file')).toBe('file');
+        expect(typeOf('linked-dir')).toBe('dir');
+        expect(typeOf('dangling')).toBe('other');
+        // …and a link says that it is one, and where it leads: a caller
+        // walking the tree cannot otherwise tell it from a directory.
+        const targetOf = (name: string) =>
+          home.find((e) => e.path === `/home/user/${name}`)?.symlinkTarget;
+        expect(targetOf('linked-dir')).toBe('/home/user/real');
+        expect(targetOf('linked-file')).toBe('/home/user/real/inner.txt');
+        expect(targetOf('dangling')).toEqual(expect.any(String));
+        expect(targetOf('real')).toBeUndefined();
+        const paths = home.map((e) => e.path);
+        expect(paths).toContain('/home/user/real/inner.txt');
+        expect(paths).not.toContain('/home/user/linked-dir/inner.txt');
+        // The buffered read's size gate measures the file, not the link
+        // to it: refused by its size, at once, never pumped to be dropped.
+        const sized = await executor.exec(id, {
+          command:
+            'cd /home/user && truncate -s 17M over-limit && ln -s over-limit linked-over-limit',
+          timeoutSeconds: 60,
+        });
+        expect(sized.exitCode).toBe(0);
+        await expect(
+          executor.readFile(id, 'linked-over-limit'),
+        ).rejects.toThrow(
+          `file too large: /home/user/linked-over-limit is ${17 * 1024 ** 2} bytes`,
+        );
+        // On the stock image /bin is a link to usr/bin.
+        expect((await executor.listDir(id, '/bin', 1)).length).toBeGreaterThan(
+          10,
+        );
+        await expect(executor.statEntry(id, 'dangling')).rejects.toThrow(
+          /no such file/i,
+        );
+      } finally {
         await executor.destroy(id);
         await rm(dataDir, { recursive: true, force: true });
       }
