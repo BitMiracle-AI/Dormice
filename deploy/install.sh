@@ -300,6 +300,11 @@ on_exit() {
   local code=$?
   [ "$code" -eq 0 ] && return 0
   local msg="${DIE_MSG:-failed during: $PHASE}"
+  # die() writes the failed line itself — it can fire before this trap is
+  # set (the flag checks above). A failure that never went through die()
+  # (a command's non-zero exit under set -e, doctor's verdict) lands here
+  # and writes it now.
+  [ -n "$DIE_MSG" ] || audit "install.sh failed: $msg"
   if [ -n "$PULLED" ] && [ -z "$BUILT" ] && [ -n "$OLD_SHA" ]; then
     log "build failed — rolling back to $OLD_SHA"
     # The rollback rebuild may itself hit the same cause (it does reuse the
