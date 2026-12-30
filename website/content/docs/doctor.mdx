@@ -169,6 +169,11 @@ know why; the Linux terms in it are covered in
   on the start directory, and a wrong start directory opens an *empty
   database next to real sandboxes* — the exact mismatch the daemon's
   startup guard exists to refuse.
+- **read-only mounts** — skipped when `DORMICE_MOUNTS_FILE` does not
+  exist (the default install creates none). Present, every entry's
+  source must resolve through its symlinks to a readable directory: the
+  daemon binds each entry `:ro` at every sandbox birth and refuses the
+  birth, naming the entry, while one does not resolve.
 - **free disk space** — *warn* under 10 GiB for the data directory:
   past full, even the daemon's database cannot write.
 

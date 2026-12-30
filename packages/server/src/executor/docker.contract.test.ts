@@ -1,11 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import {
+  mkdir,
   mkdtemp,
   open,
   readdir,
   readFile,
   readlink,
+  realpath,
   rm,
+  symlink,
+  writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -540,6 +544,155 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
       } finally {
         await executor.destroy(id);
         await rm(dataDir, { recursive: true, force: true });
+      }
+    }, 120_000);
+  });
+
+  /**
+   * Docker-only: the operator's read-only bundle mounts (executor/mounts.ts,
+   * DORMICE_MOUNTS_FILE). The fake has no filesystem physics to prove the
+   * `:ro` — the kernel's answer on a real runtime is the truth worth
+   * pinning, and under gVisor the container's root is a real uid-0 request
+   * against the mount. Also pinned: the symlink is resolved at the birth,
+   * so a swapped `current` link reaches only shells born after the swap.
+   */
+  describe('DockerExecutor: operator read-only mounts', () => {
+    const withMounts = (
+      dataDir: string,
+      mountsFile: string | undefined,
+    ): DockerExecutor =>
+      new DockerExecutor({
+        baseImage: () => image,
+        registry: { address: () => null, username: 'dormice', password: 'x' },
+        dataDir,
+        resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+        pidsLimit: () => 256,
+        reclaimTimeoutSeconds: 45,
+        mountsFile,
+      });
+
+    it('a configured directory reads inside, refuses the sandbox root write, and a swapped current link only reaches shells born after it', async () => {
+      const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-contract-'));
+      const bundles = await mkdtemp(path.join(tmpdir(), 'dormice-bundles-'));
+      const mountsFile = path.join(bundles, 'mounts.json');
+      await mkdir(path.join(bundles, 'v1'));
+      await mkdir(path.join(bundles, 'v2'));
+      await writeFile(path.join(bundles, 'v1', 'VERSION'), 'v1\n');
+      await writeFile(path.join(bundles, 'v2', 'VERSION'), 'v2\n');
+      await symlink('v1', path.join(bundles, 'current'));
+      await writeFile(
+        mountsFile,
+        JSON.stringify([
+          {
+            source: path.join(bundles, 'current'),
+            target: '/opt/blocks/math',
+          },
+        ]),
+      );
+      const executor = withMounts(dataDir, mountsFile);
+      const first = randomUUID();
+      const second = randomUUID();
+      try {
+        await executor.create(first);
+        // The bind names the resolved target of `current`, not the link:
+        // resolution happened at this birth.
+        const inspected = await new Docker()
+          .getContainer(containerName(first))
+          .inspect();
+        expect(inspected.HostConfig.Binds).toContain(
+          `${await realpath(path.join(bundles, 'v1'))}:/opt/blocks/math:ro`,
+        );
+
+        const read = await executor.exec(first, {
+          command: 'cat /opt/blocks/math/VERSION',
+          timeoutSeconds: 60,
+        });
+        expect(read.exitCode).toBe(0);
+        expect(read.stdout).toBe('v1\n');
+
+        // Container root included: the read-only is the kernel's, not a
+        // permission bit's.
+        const write = await executor.exec(first, {
+          command: 'id -u && echo changed > /opt/blocks/math/VERSION',
+          timeoutSeconds: 60,
+          user: 'root',
+        });
+        expect(write.stdout.trim().split('\n')[0]).toBe('0');
+        expect(write.exitCode).not.toBe(0);
+        const still = await executor.exec(first, {
+          command: 'cat /opt/blocks/math/VERSION',
+          timeoutSeconds: 60,
+        });
+        expect(still.stdout).toBe('v1\n');
+
+        // The swap: the next birth resolves `current` afresh, the shell
+        // born before it keeps what it was born with.
+        await rm(path.join(bundles, 'current'));
+        await symlink('v2', path.join(bundles, 'current'));
+        await executor.create(second);
+        const later = await executor.exec(second, {
+          command: 'cat /opt/blocks/math/VERSION',
+          timeoutSeconds: 60,
+        });
+        expect(later.stdout).toBe('v2\n');
+        const older = await executor.exec(first, {
+          command: 'cat /opt/blocks/math/VERSION',
+          timeoutSeconds: 60,
+        });
+        expect(older.stdout).toBe('v1\n');
+      } finally {
+        await executor.destroy(first).catch(() => {});
+        await executor.destroy(second).catch(() => {});
+        await rm(dataDir, { recursive: true, force: true });
+        await rm(bundles, { recursive: true, force: true });
+      }
+    }, 120_000);
+
+    it('without a mounts file the directory simply does not exist', async () => {
+      const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-contract-'));
+      const executor = withMounts(dataDir, undefined);
+      const id = randomUUID();
+      try {
+        await executor.create(id);
+        const probe = await executor.exec(id, {
+          command:
+            'test -d /opt/blocks/math && echo PRESENT || echo ABSENT; mount | grep -c /opt/blocks || true',
+          timeoutSeconds: 60,
+        });
+        expect(probe.stdout.trim().split('\n')[0]).toBe('ABSENT');
+        expect(probe.stdout).toContain('0');
+      } finally {
+        await executor.destroy(id).catch(() => {});
+        await rm(dataDir, { recursive: true, force: true });
+      }
+    }, 120_000);
+
+    it('an entry whose source does not resolve fails the birth, naming it', async () => {
+      const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-contract-'));
+      const bundles = await mkdtemp(path.join(tmpdir(), 'dormice-bundles-'));
+      const mountsFile = path.join(bundles, 'mounts.json');
+      const gone = path.join(bundles, 'gone', 'current');
+      await writeFile(
+        mountsFile,
+        JSON.stringify([{ source: gone, target: '/opt/blocks/math' }]),
+      );
+      const executor = withMounts(dataDir, mountsFile);
+      const id = randomUUID();
+      try {
+        // One birth, both facts: the mounts loader's refusal names the
+        // entry, and create()'s catch tears the provisioned disk back
+        // down — the failed birth leaves nothing behind.
+        const error = await executor
+          .create(id)
+          .then(() => undefined)
+          .catch((thrown: unknown) => thrown as Error);
+        expect(error).toBeInstanceOf(Error);
+        expect(error?.message).toMatch(/entry 1/);
+        expect(error?.message).toContain(gone);
+      } finally {
+        await executor.destroy(id).catch(() => {});
+        await rm(dataDir, { recursive: true, force: true });
+        await rm(bundles, { recursive: true, force: true });
       }
     }, 120_000);
   });

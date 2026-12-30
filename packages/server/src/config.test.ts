@@ -29,6 +29,7 @@ describe('loadConfig executor knobs', () => {
     });
     expect(config.DORMICE_EXECUTOR).toBe('docker');
     expect(config.DORMICE_DATA_DIR).toBe('/var/lib/dormice');
+    expect(config.DORMICE_MOUNTS_FILE).toBe('/etc/dormice/mounts.json');
   });
 
   it('rejects a relative DB path in docker mode', () => {

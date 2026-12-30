@@ -101,6 +101,7 @@ import {
   type WatchDirHandle,
   type WatchDirOptions,
 } from './executor';
+import { readOnlyMounts } from './mounts';
 import { WatchProcessLifecycle } from './watch-lifecycle';
 
 /**
@@ -155,6 +156,15 @@ export interface DockerExecutorOptions {
   pidsLimit: () => number;
   /** How long one memory.reclaim write may take before its subprocess is killed. */
   reclaimTimeoutSeconds: number;
+  /**
+   * The operator's read-only mount file (DORMICE_MOUNTS_FILE; mounts.ts
+   * has the rules and why). Read at each birth — a new entry or a swapped
+   * bundle link reaches the next shell without a daemon restart, and the
+   * shells already born keep the binds they were born with. Undefined:
+   * none configured, and a shell's binds are exactly what they always
+   * were.
+   */
+  mountsFile?: string;
   log?: (msg: string) => void;
 }
 
@@ -2296,6 +2306,15 @@ export class DockerExecutor implements Executor {
     opts?: ShellOptions,
   ): Promise<Docker.Container> {
     const image = opts?.image ?? this.opts.baseImage();
+    // The operator's read-only mounts, resolved at each birth (mounts.ts
+    // has the rules): a broken mounts file fails the birth by name, and
+    // each source's symlinks are followed now — a bundle `current` link
+    // swapped from v1 to v2 reaches the shells born after the swap only.
+    // They ride HostConfig.Binds as `:ro`: the kernel's read-only, which
+    // even container root cannot undo.
+    const mounts = this.opts.mountsFile
+      ? await readOnlyMounts(this.opts.mountsFile)
+      : [];
     // The image first, so a host that lacks it pulls it here rather than
     // failing the birth: one image inspect per birth (a millisecond on the
     // local socket) buys a node that needs no image staged by hand. Slow
@@ -2333,7 +2352,10 @@ export class DockerExecutor implements Executor {
       Annotations: {
         [OVERLAY_ANNOTATION]: `root:self,size=${ROOTFS_LIMIT_GB}g`,
       },
-      Binds: [`${this.mountDir(sandboxId)}:/home/user`],
+      Binds: [
+        `${this.mountDir(sandboxId)}:/home/user`,
+        ...mounts.map((mount) => `${mount.source}:${mount.target}:ro`),
+      ],
       // Life and death belong to the daemon's state machine; Docker
       // must not resurrect anything on its own.
       RestartPolicy: { Name: 'no' },

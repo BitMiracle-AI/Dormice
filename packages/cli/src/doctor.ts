@@ -114,6 +114,12 @@ const FIREWALL_UNIT = '/etc/systemd/system/dormice-metadata-firewall.service';
 const METADATA_IP = '100.100.100.200';
 const METADATA_RANGE = '169.254.0.0/16';
 const SYSCTL_FILE = '/etc/sysctl.d/99-dormice.conf';
+// Mirrors the daemon's default (packages/server/src/config.ts
+// DORMICE_MOUNTS_FILE) and the resolution in executor/mounts.ts by hand —
+// the published CLI cannot import the private server package. The daemon
+// re-reads the file at every sandbox birth and binds each entry `:ro`; a
+// missing file means no mounts are configured.
+const MOUNTS_FILE_DEFAULT = '/etc/dormice/mounts.json';
 // Floor, mirrored from install.sh's sysctl block: each running sandbox's
 // shim needs one inotify instance to watch its cgroup for OOM events, and
 // that watch is how Docker's State.OOMKilled gets set at all. The distro
@@ -815,6 +821,81 @@ const CHECKS: DoctorCheck[] = [
             `${relative.join(', ')} — a relative path depends on the start directory, and a wrong start directory opens an empty ledger next to real sandboxes`,
             'export DORMICE_DB_PATH=/var/lib/dormice/dormice.db (or another absolute path)',
           );
+    },
+  },
+  {
+    id: 'read-only-mounts',
+    title: 'read-only mounts (DORMICE_MOUNTS_FILE)',
+    run: async (ctx) => {
+      // The daemon re-reads this file at every sandbox birth, resolves
+      // each source through its symlinks and binds it `:ro` (mounts.ts
+      // in the server package has the rules). The check repeats the
+      // resolution here, by hand — the published CLI cannot import the
+      // private server package — because a broken entry fails every
+      // birth on this node, and the operator should learn that before
+      // the first acquire pays for it.
+      const file = ctx.env.DORMICE_MOUNTS_FILE ?? MOUNTS_FILE_DEFAULT;
+      const text = await ctx.readTextFile(file);
+      if (text === undefined) {
+        return skip(
+          `${file} does not exist — no read-only mounts configured, and sandboxes boot exactly as they always have`,
+        );
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch (error) {
+        return fail(
+          `${file} is not valid JSON: ${(error as Error).message}`,
+          'fix the file — the daemon refuses every sandbox birth while it cannot read it',
+        );
+      }
+      if (!Array.isArray(parsed)) {
+        return fail(
+          `${file} must be a JSON array of {"source": "<host path>", "target": "<container path>"}`,
+          'fix the file — the daemon refuses every sandbox birth while it cannot read it',
+        );
+      }
+      const problems: string[] = [];
+      const targets: string[] = [];
+      for (const [index, raw] of parsed.entries()) {
+        const where = `${file} entry ${index + 1}`;
+        const source = (raw as { source?: unknown } | null)?.source;
+        const target = (raw as { target?: unknown } | null)?.target;
+        if (typeof source !== 'string' || source === '') {
+          problems.push(`${where}: needs a non-empty string "source"`);
+          continue;
+        }
+        if (typeof target === 'string') targets.push(target);
+        // -e: only an existing path resolves, so a dangling bundle link
+        // is a failure here rather than a path that merely looks fine.
+        const resolved = await ctx.run('realpath', ['-e', '--', source]);
+        if (!resolved.ok) {
+          problems.push(
+            `${where}: ${source} does not resolve: ${resolved.stderr.trim() || 'realpath failed'}`,
+          );
+          continue;
+        }
+        const real = resolved.stdout.trim();
+        if (!(await ctx.run('test', ['-d', real])).ok) {
+          problems.push(`${where}: ${source} resolves to a non-directory`);
+          continue;
+        }
+        if (!(await ctx.run('test', ['-r', real])).ok) {
+          problems.push(`${where}: ${real} is not readable`);
+        }
+      }
+      if (problems.length > 0) {
+        return fail(
+          problems.join('; '),
+          'restore the missing bundle directories or fix the file — the daemon refuses every sandbox birth while an entry does not resolve',
+        );
+      }
+      return pass(
+        parsed.length === 0
+          ? `${file} names no mounts; every shell boots as it always has`
+          : `${file}: ${parsed.length === 1 ? '1 mount' : `${parsed.length} mounts`} resolve and are readable${targets.length > 0 ? ` → ${targets.join(', ')}` : ''}`,
+      );
     },
   },
   {

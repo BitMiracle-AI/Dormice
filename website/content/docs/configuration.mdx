@@ -141,6 +141,7 @@ is a fleet setting.
 | `DORMICE_EXECUTOR` | `fake` | What runs the sandboxes: `fake` is an in-memory executor so a bare checkout works on any machine (development, tests); `docker` runs real gVisor sandboxes and needs a prepared Linux host — see [Installation](/docs/installation). |
 | `DORMICE_BASE_IMAGE` | — | The node's **fallback** for the fleet's base image while the fleet's settings name none (the knob's home until 2026-09-15; see the gateway's `DORMICE_BASE_IMAGE` above). A node whose fleet names one logs at boot that this line can go; a node with neither refuses to build a template-less sandbox, naming where to set it. |
 | `DORMICE_DATA_DIR` | `/var/lib/dormice` | Sandbox disk images and their mount points (docker mode). Must be an absolute path in docker mode. |
+| `DORMICE_MOUNTS_FILE` | `/etc/dormice/mounts.json` | A JSON file naming host directories to bind read-only into every new sandbox shell: `[{"source": "/srv/bundles/math/current", "target": "/opt/blocks/math"}]`. Each source is resolved through its symlinks at the shell's birth — a swapped `current` link reaches only shells born after it — and bound `:ro`, so not even container root can write into it. A missing file means none configured; a bad entry fails the birth, naming the entry. |
 
 ### Lifecycle engine
 
