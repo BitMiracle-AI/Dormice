@@ -1,0 +1,26 @@
+# Dormice probe: one health pass over this host, run every minute by
+# dormice-probe.timer (both roles — a node machine checks its daemon, a
+# gateway machine its gateway, registry and caddy too). It reads the
+# units, the open /healthz of the daemon and the gateway, the last five
+# minutes of their 5xx answers in the journal, dockerd, and the disks; a
+# problem is a line on stderr (this unit's journal) and, when
+# DORMICE_ALERT_WEBHOOK is set in the env files, one POST of {"text": …}
+# per problem — repeated at most every six hours while it stands, with
+# one "all clear" when it clears. Read-only: it names, never fixes.
+[Unit]
+Description=Dormice health probe (one pass)
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/node /opt/dormice/packages/cli/dist/main.js probe
+EnvironmentFile=/etc/dormice/env
+EnvironmentFile=-/etc/dormice/gateway.env
+# The alert state (what was last sent) lives in /run/dormice-probe/state.json
+# — the probe makes the directory itself; a RuntimeDirectory= here would be
+# removed when this oneshot exits, and the state with it.
+TimeoutStartSec=50
+# The timer fires every minute: the unit's own start/finish info lines
+# would be most of the journal. Warnings and errors — what the probe
+# prints when something is wrong — still land.
+LogLevelMax=warning

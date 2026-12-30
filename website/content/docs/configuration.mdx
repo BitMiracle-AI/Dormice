@@ -159,3 +159,14 @@ The `dor` CLI (and nothing else) reads two variables to find Dormice:
 | --- | --- |
 | `DORMICE_ENDPOINT` | A base URL: the gateway (`http://127.0.0.1:3677`) — the door for every verb, `sandbox ls` and the upgrade included; a node's own address (`http://127.0.0.1:3676`) only to ask that one node about itself. |
 | `DORMICE_API_TOKEN` | The fleet's token, or a key minted at the gateway (keys open the gateway, not the daemon). |
+
+## The probe
+
+`dormice-probe.timer` runs `dor probe` every minute (installed on both
+roles; [dor doctor](/docs/doctor#the-probe-every-minute-on-the-host) has
+what it watches). The unit reads both env files, like the daemon and
+the gateway do, and one variable of its own lives in either:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `DORMICE_ALERT_WEBHOOK` | — | Where the probe POSTs `{"text": …}` when something is wrong — the shape Slack and Google Chat incoming webhooks take. Read at every pass, not a seed. Unset, problems are journal lines only (`journalctl -u dormice-probe`). A standing problem is sent once per six hours, with one "all clear" when it clears. |

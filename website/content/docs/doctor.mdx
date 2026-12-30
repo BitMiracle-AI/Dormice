@@ -188,6 +188,29 @@ know why; the Linux terms in it are covered in
 - **image has inotify-tools** — *warn*: without `inotifywait`, E2B
   directory watching refuses to start; everything else works.
 
+## The probe — every minute, on the host
+
+`install.sh` also installs `dormice-probe.timer`: every minute it runs
+`dor probe`, one read-only pass over this host. A problem is a line on
+stderr — the unit's journal (`journalctl -u dormice-probe`) — and, when
+`DORMICE_ALERT_WEBHOOK` is set, one POST of `{"text": …}`
+([Configuration](/docs/configuration#the-probe)). What it watches:
+
+- **units** — `dormice` always; `dormice-gateway`, `dormice-registry`,
+  `caddy` and `containerd` where their units exist;
+- **the open /healthz** of the daemon and (on the gateway machine) the
+  gateway — liveness, and the lifecycle loops' own report: failed
+  passes, sandboxes that failed their move, and a loop whose last
+  completed pass is 15 minutes old (or none since the daemon started);
+- **5xx answers** in the last five minutes, counted off the daemon's
+  and the gateway's journal lines — more than ten is a problem;
+- **dockerd** — `docker info` must answer within ten seconds;
+- **disk** — root, the data directory and the gateway's data directory,
+  once per filesystem: 85% full or more is a problem.
+
+A standing problem is sent to the webhook once per six hours, and one
+"all clear" when it clears. The probe names, never fixes.
+
 When all of this passes, the machine can run the daemon — that is the
 installer's definition of success too: it ends by running doctor and
 believing the answer.

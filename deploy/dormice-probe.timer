@@ -1,0 +1,14 @@
+# Fires dormice-probe.service every minute. install.sh enables it on both
+# roles; `systemctl list-timers dormice-probe.timer` shows the next run,
+# `journalctl -u dormice-probe` the findings.
+[Unit]
+Description=Dormice health probe, every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=5s
+Unit=dormice-probe.service
+
+[Install]
+WantedBy=timers.target

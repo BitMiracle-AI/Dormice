@@ -118,6 +118,7 @@ GATEWAY_FLAG=''
 NODE_ID_FLAG=''
 NODE_ENDPOINT_FLAG=''
 REGISTRY_ADDR_FLAG=''
+INVOCATION="${*:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --mirror) MIRROR="${2:?--mirror needs a value}"; shift 2 ;;
@@ -154,7 +155,14 @@ PHASE='startup'
 log()  { PHASE="$*"; printf '\n==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
 DIE_MSG=''
-die()  { DIE_MSG="$*"; printf '\ninstall.sh: %s\n' "$*" >&2; exit 1; }
+# Every run — manual, re-run, or the one-click upgrade's unit — leaves one
+# line in the journal under this tag, so "who ran install.sh when, on what
+# commit, and how did it end" is answerable from the host itself:
+#   journalctl -t dormice-audit
+# (sudo and ssh keep their own records in /var/log/auth.log, and unit
+# starts and stops in journalctl -u <unit>.)
+audit() { logger -t dormice-audit -p daemon.notice -- "$*" 2>/dev/null || true; }
+die()  { DIE_MSG="$*"; audit "install.sh failed: $*"; printf '\ninstall.sh: %s\n' "$*" >&2; exit 1; }
 
 # Read only the numeric setting, without evaluating the service environment
 # in the installer. systemd takes the last assignment of a repeated key.
@@ -215,6 +223,8 @@ else
   ROLE=gateway
   GATEWAY_URL="http://127.0.0.1:$GATEWAY_PORT"
 fi
+INVOKER="${SUDO_USER:-${USER:-root}}${SSH_CONNECTION:+ from ${SSH_CONNECTION%% *}}"
+audit "install.sh start: role=$ROLE by=$INVOKER args=[$INVOCATION]"
 
 # ---- the fleet flags against the role -----------------------------------------
 # Every flag but --mirror, --swap-gb and --status-dir names this machine's
@@ -1496,6 +1506,8 @@ fi
 # crash-only by design, so restarting them is always safe.
 log 'systemd services'
 cp "$INSTALL_DIR/deploy/dormice.service" /etc/systemd/system/dormice.service
+cp "$INSTALL_DIR/deploy/dormice-probe.service" /etc/systemd/system/dormice-probe.service
+cp "$INSTALL_DIR/deploy/dormice-probe.timer" /etc/systemd/system/dormice-probe.timer
 if [ "$ROLE" = gateway ]; then
   cp "$INSTALL_DIR/deploy/dormice-gateway.service" /etc/systemd/system/dormice-gateway.service
   systemctl daemon-reload
@@ -1540,6 +1552,11 @@ else
   systemctl restart dormice
   note 'enabled and (re)started the daemon'
 fi
+# The probe (deploy/dormice-probe.service, run by this timer every minute):
+# enabled on both roles, restarted so a changed unit takes effect.
+systemctl enable dormice-probe.timer >/dev/null 2>&1
+systemctl restart dormice-probe.timer
+note 'enabled the health probe timer (dormice-probe.timer, every minute)'
 
 # ---- verification: the install has not succeeded until doctor says so --------
 log 'verification'
@@ -1581,6 +1598,7 @@ dor doctor
 # the new code AND doctor proved the install whole, not merely "the script
 # reached the end".
 status_write succeeded
+audit "install.sh succeeded: role=$ROLE $OLD_SHA->$NEW_SHA by=$INVOKER"
 
 printf '\nDormice is installed.\n'
 if [ "$ROLE" = node ]; then

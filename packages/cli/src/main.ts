@@ -29,6 +29,7 @@ import {
   templateRm,
 } from './commands';
 import { realDoctorContext, runDoctor } from './doctor';
+import { realProbeContext, runProbe } from './probe';
 
 // A consumer such as head can finish before exec or pull has drained.
 // Keep the command's exit status and let the other stream finish writing.
@@ -52,6 +53,18 @@ program
     });
     console.log(report);
     if (failed) process.exitCode = 1;
+  });
+
+program
+  .command('probe')
+  .description(
+    'One health pass over this host — units, /healthz, 5xx, dockerd, disk (what dormice-probe.timer runs every minute; read-only)',
+  )
+  .action(async () => {
+    const { exitCode, breaches, notes } = await runProbe(realProbeContext());
+    for (const b of breaches) console.error(`dormice-probe: ${b.message}`);
+    for (const n of notes) console.error(`dormice-probe: ${n}`);
+    if (exitCode !== 0) process.exitCode = 1;
   });
 
 const sandbox = program
