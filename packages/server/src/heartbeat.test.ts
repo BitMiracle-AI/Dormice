@@ -185,7 +185,7 @@ describe('the heartbeat: cooling and reconciliation never wait on each other', (
   it('keeps deadlines, cooling and reconciliation moving during a long serial archive', async () => {
     vi.useFakeTimers();
     const base = setup();
-    const { db, executor, locks } = base;
+    const { db, executor } = base;
     const archiver = new Archiver({
       ...base,
       store: new MemStore(),

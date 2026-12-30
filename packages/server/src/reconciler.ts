@@ -6,7 +6,6 @@ import {
   findById,
   listSandboxes,
   overwriteState,
-  setArchivePending,
 } from './db/ledger';
 import type { SandboxRow } from './db/schema';
 import type { WatcherTable } from './e2b/watcher-table';

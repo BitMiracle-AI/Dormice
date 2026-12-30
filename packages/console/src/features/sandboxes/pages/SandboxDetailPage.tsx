@@ -62,7 +62,6 @@ import { useSandbox } from '../hooks/useSandboxes';
  */
 export function SandboxDetailPage() {
   const { name } = useParams({ from: '/_app/sandboxes/$name' });
-  const navigate = useNavigate({ from: '/sandboxes/$name' });
   const { sandbox, isSuccess, silent } = useSandbox(name);
   // The list this page reads lacks a node: what it shows of this sandbox
   // is the last it saw, and a sandbox it cannot find may only be out of

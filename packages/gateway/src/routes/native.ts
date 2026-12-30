@@ -6,7 +6,7 @@ import {
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import type { TemplateClaims } from '../db/templates';
-import { forwarded, RETRY_FINDS_IT, relay } from '../errors';
+import { forwarded, RETRY_FINDS_IT } from '../errors';
 import type { Finder } from '../find';
 import type { Fleet, NodeState } from '../fleet';
 import { forwardStream, replay } from '../forward';

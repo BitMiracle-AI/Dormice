@@ -8,7 +8,6 @@ import {
   parseSandboxHost,
   sandboxDomainsInForce,
 } from '@dormice/shared';
-import type { Archiver } from './archive/archiver';
 import type { Db } from './db/db';
 import { findById, touch } from './db/ledger';
 import type { SandboxRow } from './db/schema';
@@ -58,7 +57,6 @@ export interface SandboxProxyDeps {
   executor: Executor;
   locks: KeyedQueue;
   watchers: WatcherTable;
-  archiver?: Archiver;
 }
 
 export interface SandboxProxy {

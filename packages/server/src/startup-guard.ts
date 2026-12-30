@@ -82,16 +82,12 @@ export function startupGuard(input: {
     );
   }
 
-  if (found.size > 0) {
-    if (claimed.length === 0) {
-      // Only known residue is recoverable. Do not sweep an unrelated
-      // fleet merely because one old restore also left a disk behind.
-      if (strangers.length > 0) {
-        return 'refusing to start: local resources do not belong to the archived or restoring sandboxes in this ledger. Check DORMICE_DB_PATH and DORMICE_DATA_DIR before reconciliation.';
-      }
-    } else if (!claimed.some((row) => found.has(row.id))) {
-      return 'refusing to start: no local sandbox ID in the ledger matches a container or disk on this host. Check DORMICE_DB_PATH, DORMICE_DATA_DIR and the Docker socket before reconciliation.';
-    }
+  if (
+    found.size > 0 &&
+    claimed.length > 0 &&
+    !claimed.some((row) => found.has(row.id))
+  ) {
+    return 'refusing to start: no local sandbox ID in the ledger matches a container or disk on this host. Check DORMICE_DB_PATH, DORMICE_DATA_DIR and the Docker socket before reconciliation.';
   }
   return null;
 }

@@ -146,7 +146,7 @@ export function buildApp({
   // exactly as stock Fastify (which never handles upgrades) would.
   // app.inject() bypasses the factory, so the proxy is exercised over real
   // sockets only.
-  const proxy = createSandboxProxy({ db, executor, locks, watchers, archiver });
+  const proxy = createSandboxProxy({ db, executor, locks, watchers });
   const serverFactory: FastifyServerFactory = (handler) => {
     const server = http.createServer(
       {
