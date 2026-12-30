@@ -21,6 +21,9 @@ EnvironmentFile=-/etc/dormice/gateway.env
 # removed when this oneshot exits, and the state with it.
 TimeoutStartSec=50
 # The timer fires every minute: the unit's own start/finish info lines
-# would be most of the journal. Warnings and errors — what the probe
-# prints when something is wrong — still land.
+# would be most of the journal. What the probe prints when something is
+# wrong lands at warning — systemd logs a unit's stdout/stderr at info by
+# default, which LogLevelMax=warning would swallow; SyslogLevel= says
+# what the probe prints is a warning.
+SyslogLevel=warning
 LogLevelMax=warning

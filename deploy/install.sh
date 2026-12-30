@@ -1505,6 +1505,10 @@ fi
 # alone, joined to its remote gateway. Restarted, not merely started: all
 # crash-only by design, so restarting them is always safe.
 log 'systemd services'
+# A timer already running is stopped for the install: a probe firing while
+# the units restart would read the install window as an outage and page
+# the webhook. It is started again after doctor has proved the install.
+systemctl stop dormice-probe.timer 2>/dev/null || true
 cp "$INSTALL_DIR/deploy/dormice.service" /etc/systemd/system/dormice.service
 cp "$INSTALL_DIR/deploy/dormice-probe.service" /etc/systemd/system/dormice-probe.service
 cp "$INSTALL_DIR/deploy/dormice-probe.timer" /etc/systemd/system/dormice-probe.timer
@@ -1552,11 +1556,6 @@ else
   systemctl restart dormice
   note 'enabled and (re)started the daemon'
 fi
-# The probe (deploy/dormice-probe.service, run by this timer every minute):
-# enabled on both roles, restarted so a changed unit takes effect.
-systemctl enable dormice-probe.timer >/dev/null 2>&1
-systemctl restart dormice-probe.timer
-note 'enabled the health probe timer (dormice-probe.timer, every minute)'
 
 # ---- verification: the install has not succeeded until doctor says so --------
 log 'verification'
@@ -1593,6 +1592,13 @@ else
 fi
 set +a
 dor doctor
+
+# The probe (deploy/dormice-probe.service, run by dormice-probe.timer every
+# minute, both roles) starts only now, when doctor has proved the install:
+# it was stopped at the top of the services step.
+systemctl enable dormice-probe.timer >/dev/null 2>&1
+systemctl restart dormice-probe.timer
+note 'enabled the health probe timer (dormice-probe.timer, every minute)'
 
 # Written only now: succeeded means what it says — the daemon restarted on
 # the new code AND doctor proved the install whole, not merely "the script
