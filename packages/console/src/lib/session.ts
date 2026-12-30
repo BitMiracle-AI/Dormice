@@ -19,3 +19,35 @@ export function setSessionMarker(): void {
 export function clearSessionMarker(): void {
   localStorage.removeItem(MARKER_KEY);
 }
+
+/**
+ * Where a sign-in may send the browser: a path on this origin, or
+ * nowhere. Judged by the parser the browser navigates with, not by how
+ * the string begins — `/\host` and `/<tab>/host` begin with one slash and
+ * are another site's address all the same (the parser reads a backslash
+ * as a slash and drops tabs and newlines). Told apart by their first two
+ * characters, such a link to this console sent the operator who had just
+ * signed in to a page of its maker's choosing (found by review,
+ * 2026-11-19).
+ */
+export function inAppPath(value: unknown, origin: string): string | undefined {
+  if (typeof value !== 'string' || !value.startsWith('/')) return undefined;
+  try {
+    return new URL(value, origin).origin === origin ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What the login route keeps of its query: `redirect`, judged — and
+ * present even when refused, as `undefined`. The router lays a route's
+ * validated search over the raw query, so a key the answer leaves out
+ * keeps the value the link gave it.
+ */
+export function loginSearchOf(
+  search: Record<string, unknown>,
+  origin: string,
+): { redirect: string | undefined } {
+  return { redirect: inAppPath(search.redirect, origin) };
+}

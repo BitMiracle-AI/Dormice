@@ -40,7 +40,7 @@
   "domains_copy_value_label": "Copier",
   "domains_sandbox_card_title": "Domaine des sandbox",
   "domains_sandbox_card_desc": "Le domaine générique derrière les aperçus de ports : une fois défini, chaque port de sandbox a sa propre URL, et les sandbox gelées se réveillent au premier trafic. Plusieurs domaines peuvent coexister : les alias ne servent qu'au trafic entrant, les nouvelles URL parlent toujours le domaine canonique. Stocké dans le registre ; les changements prennent effet immédiatement, sans redémarrage.",
-  "domains_sandbox_not_set": "Non défini — les aperçus de ports et E2B getHost() sont indisponibles.",
+  "domains_sandbox_not_set": "Non défini — les aperçus de ports sont désactivés, et getHost() du SDK E2B renvoie alors un hôte sous e2b.app, qui n'est pas ce déploiement.",
   "domains_sandbox_set": "Définir le domaine des sandbox",
   "domains_sandbox_clear": "Tout effacer",
   "domains_sandbox_dialog_title": "Définir le domaine des sandbox",

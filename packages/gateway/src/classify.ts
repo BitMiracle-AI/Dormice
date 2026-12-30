@@ -64,7 +64,7 @@ export const ORIGIN_FORM_REQUIRED =
  */
 export function takesUpgrade(
   kind: Classified,
-  req: { method?: string; url?: string; headers: { upgrade?: string } },
+  req: Parameters<typeof isSandboxWebSocket>[1],
 ): kind is Extract<Classified, { face: 'proxy' }> {
   return kind.face === 'proxy' && isSandboxWebSocket(kind.port, req);
 }

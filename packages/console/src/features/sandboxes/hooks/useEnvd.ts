@@ -169,10 +169,39 @@ export function useDirectoryWatch(
       },
     });
 
-    void watcher.tick();
-    const timer = setInterval(() => void watcher.tick(), 2000);
+    // The loop runs while the page is visible, as the list it takes the
+    // sandbox's state from does (the query library polls a visible page
+    // only). A hidden tab kept ticking on the state it had last seen:
+    // its sandbox stopped, the watcher went with the shell, and the next
+    // tick — the tab still taking the sandbox for active — armed a new
+    // one, which is a use. A workbench left open in a background tab
+    // cold-started its sandbox every time it stopped (measured
+    // 2026-11-19 with this controller against a node: stopped at 6 s,
+    // awake at 8 s, again at 16 s, 24 s and 32 s, its twin without a tab
+    // stopped throughout).
+    //
+    // Back in view, the state is still the one the page went away with
+    // until the list has been read again: a tick in between found the
+    // file events of the time away, took a sandbox frozen meanwhile for
+    // active, and re-listed the directory — which thawed it (measured in
+    // a browser, 2026-11-20: 4 of 10 with the list 0.7 s away, 7 of 10
+    // at 1.5 s). So it waits for a list read after the return.
+    let backAt = 0;
+    const onVisibility = () => {
+      if (document.visibilityState !== 'hidden') backAt = Date.now();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    const tick = () => {
+      if (document.visibilityState === 'hidden') return;
+      const listedAt =
+        queryClient.getQueryState(['sandboxes'])?.dataUpdatedAt ?? 0;
+      if (listedAt >= backAt) void watcher.tick();
+    };
+    tick();
+    const timer = setInterval(tick, 2000);
     return () => {
       clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
       watcher.dispose();
     };
   }, [auth, path, opts.enabled, queryClient]);

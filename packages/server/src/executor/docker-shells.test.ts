@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type Docker from 'dockerode';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LIST_DEADLINE_SECONDS, VERB_DEADLINE_SECONDS } from './deadline';
@@ -242,5 +245,48 @@ describe('create', () => {
       'image unused is not on this host and the fleet has no registry',
     );
     expect(calls).toEqual(['inspect sbx-alice', 'inspect image unused']);
+  });
+});
+
+describe('removeDisk', () => {
+  it('a disk whose id is no name at all — a stray `.img` or `..img` beside the disks — is refused, not torn down: its mount point would be mnt/ itself', async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-shells-'));
+    try {
+      // Two sandboxes' mount points, plain directories standing in for
+      // the mounted disks, and the two stray names.
+      for (const id of ['alice', 'bob']) {
+        await mkdir(path.join(dataDir, 'mnt', id), { recursive: true });
+        await writeFile(path.join(dataDir, 'mnt', id, 'work.txt'), id);
+      }
+      await mkdir(path.join(dataDir, 'disks'));
+      await writeFile(path.join(dataDir, 'disks', '.img'), '');
+      await writeFile(path.join(dataDir, 'disks', '..img'), '');
+      const subject = new DockerExecutor(
+        {
+          baseImage: () => 'unused',
+          registry: { address: () => null, username: 'dormice', password: 'x' },
+          dataDir,
+          resources: () => ({ diskSizeGb: 1, cpus: 1, memoryGb: 1 }),
+          pidsLimit: () => 4096,
+          reclaimTimeoutSeconds: 1,
+        },
+        {} as unknown as Docker,
+      );
+      // What listDisks makes of them is what the reconciler would ask
+      // removeDisk to remove.
+      expect((await subject.listDisks()).sort()).toEqual(['', '.']);
+      for (const id of ['', '.', '..']) {
+        await expect(subject.removeDisk(id)).rejects.toThrow(
+          /refusing to touch/,
+        );
+      }
+      for (const id of ['alice', 'bob']) {
+        expect(
+          await readFile(path.join(dataDir, 'mnt', id, 'work.txt'), 'utf8'),
+        ).toBe(id);
+      }
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
   });
 });

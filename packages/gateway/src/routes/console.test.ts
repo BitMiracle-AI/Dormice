@@ -221,8 +221,20 @@ describe('login throttle over the wire', () => {
     const blocked = await login(app);
     expect(blocked.statusCode).toBe(429);
     expect(blocked.json().message).toContain('retry in');
-    // Setup shares the same counters: guessing tokens is the same game.
-    expect((await setup(app)).statusCode).toBe(429);
+    // Setup is not behind the backoff: whoever holds the fleet token gets
+    // in while passwords are being guessed at, and a wrong token is told
+    // so, uncounted, as on every other verb.
+    const wrongToken = await app.inject({
+      method: 'POST',
+      url: '/console/auth/setup',
+      payload: {
+        token: 'not the token',
+        username: 'x',
+        password: 'long enough',
+      },
+    });
+    expect(wrongToken.statusCode).toBe(401);
+    expect((await setup(app)).statusCode).toBe(200);
   });
 
   it('a burst of guesses is judged as far as the backoff allows, however many arrive at once', async () => {

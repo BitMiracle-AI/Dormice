@@ -66,8 +66,7 @@ turn if it is behind once more. While its previous upgrade is still
 finishing — the installer's last step is `dor doctor`, which runs on for
 a few seconds after the daemon is back — the node reports the running
 unit and is shown as upgrading, not told; the tell comes at its first
-check-in after the unit has ended. An installer you run on a node by
-hand shows the same way.) Read `journalctl -u
+check-in after the unit has ended.) Read `journalctl -u
 dormice-upgrade` and `/var/lib/dormice/upgrade/upgrade.log` on that
 node, fix the cause, and press **Try again** on the version page (or
 `POST /applyUpgrade {"nodeId": "..."}`), which puts that node back in
@@ -105,7 +104,8 @@ process keeps running in its sandbox; neither stream can be reconnected
 to after the restart — create the watch again), gives in-flight
 requests ten seconds,
 then cuts whatever is still connected and exits — a stop takes seconds,
-never systemd's 90-second kill ([details](/docs/e2b-differences)). And
+never systemd's 90-second kill
+([details](/docs/architecture#one-daemon-one-database)). And
 the pinned toolchain (Node, gVisor) is only *installed* when missing — an
 already-present gVisor is kept as-is, not upgraded.
 
@@ -120,8 +120,9 @@ the console's settings page (or with `updateSettings`):
 
 ```sh
 docker build -t dormice-base:NEW -f images/Dockerfile images/
+docker login <registry address> -u dormice         # the password is the API token
 docker tag dormice-base:NEW <registry address>/dormice-base:NEW
-docker push <registry address>/dormice-base:NEW    # user dormice, password = the API token
+docker push <registry address>/dormice-base:NEW
 # then set "Base image" to dormice-base:NEW in console › settings
 dor sandbox rebuild <name>   # per sandbox, when it suits you
 ```
@@ -129,8 +130,9 @@ dor sandbox rebuild <name>   # per sandbox, when it suits you
 The registry address is on the settings page (`DORMICE_REGISTRY_ADDRESS`
 in `/etc/dormice/gateway.env`). Every node hears the new setting at its
 next check-in, pulls the image ahead of time, and swaps each
-template-less sandbox onto it at its next cold wake — no restart
-anywhere. [Rebuild](/docs/persistence#rebuild-a-sandbox) swaps the
+template-less sandbox onto it at its next wake from frozen or stopped —
+no restart anywhere; for a frozen sandbox that wake is a one-time cold
+start, its suspended processes ending with the old container. [Rebuild](/docs/persistence#rebuild-a-sandbox) swaps the
 container and keeps `/home/user` — nothing under it is lost. Sandboxes
 created from a [template](/docs/templates) follow the same rhythm, with
 `dor template add` re-pointing the name first. Sandboxes you never

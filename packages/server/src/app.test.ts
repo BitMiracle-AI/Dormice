@@ -678,6 +678,28 @@ describe('POST /execCommand', () => {
     expect(res.json().exitCode).toBe(0);
   });
 
+  it('a command that has ended keeps nothing warm: its heartbeat ends with it, and the idle countdown starts there', async () => {
+    // What startExecHeartbeat returns ends the use (exec-heartbeat.ts).
+    // Not called, the timer went on touching the row for as long as the
+    // daemon ran, and a sandbox that had run one command never froze.
+    const { app } = testApp();
+    await acquire(app, { name: 'alice', policy: { freezeAfterSeconds: 1 } });
+    const lastActiveAt = async () =>
+      (await rpc(app, '/listSandboxes')).json().sandboxes[0].lastActiveAt;
+    const acquiredAt = await lastActiveAt();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const res = await rpc(app, '/execCommand', {
+      name: 'alice',
+      command: 'echo done',
+    });
+    expect(res.statusCode).toBe(200);
+    const endedAt = await lastActiveAt();
+    expect(Date.parse(endedAt)).toBeGreaterThan(Date.parse(acquiredAt));
+    // freeze:1 → a heartbeat every 500ms while the use lasts. It is over.
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(await lastActiveAt()).toBe(endedAt);
+  });
+
   it('a release mid-exec settles both requests and leaves the daemon alive', async () => {
     // Declared un-defended: the release wins, the exec answers honestly.
     // What this pins is the daemon's survival — the heartbeat touching a

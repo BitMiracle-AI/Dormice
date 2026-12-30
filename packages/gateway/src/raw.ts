@@ -1,5 +1,6 @@
-import http from 'node:http';
+import type http from 'node:http';
 import type { Duplex } from 'node:stream';
+import { refuseUpgrade } from '@dormice/server/upgrade-relay';
 import { isEnvdFilesForm, type SignedFileLookup } from '@dormice/shared';
 import type { Logger } from 'pino';
 import {
@@ -213,12 +214,27 @@ export function createRawFaces({ finder, token, log }: RawFacesDeps) {
           },
           `${face} face: the sandbox's node did not answer`,
         );
-        return {
-          status: 502,
-          connectCode: 'unavailable',
-          message: `${subject.label}: its node did not answer (${error.why}) — retry`,
-          cors,
-        };
+        // On E2B's two faces a 502 is one sentence — the sandbox is not
+        // running — and both official SDKs act on it without reading
+        // further: isRunning() returns false. A node that did not
+        // answer says nothing about its sandboxes (it restarts on every
+        // upgrade), so it is the 503 the same silence earns when the
+        // sandbox had to be asked for (sentence, above) — E2B's own
+        // proxy keeps 502 for "was not found" and answers 503 for what
+        // passes. The port proxy keeps the daemon's 502.
+        return face === 'proxy'
+          ? {
+              status: 502,
+              message: `${subject.label}: its node did not answer (${error.why}) — retry`,
+              cors,
+            }
+          : {
+              status: 503,
+              connectCode: 'unavailable',
+              message: `${subject.label}: its node did not answer (${error.why}) — retry`,
+              retryAfterSeconds: RETRY_AFTER_SECONDS,
+              cors,
+            };
       },
       cors,
     );
@@ -245,7 +261,7 @@ export function createRawFaces({ finder, token, log }: RawFacesDeps) {
     // is up to two seconds): nothing to dial the node for.
     if (socket.destroyed) return;
     if ('refusal' in located) {
-      refuseUpgrade(socket, located.refusal);
+      refuse(socket, located.refusal);
       return;
     }
     forwardUpgrade(req, socket, head, {
@@ -360,7 +376,7 @@ export function createRawFaces({ finder, token, log }: RawFacesDeps) {
       // node reading two different requests (found by review, 2026-09-14,
       // reproduced on the test machine).
       if (!isOriginForm(req)) {
-        refuseUpgrade(socket, { status: 400, message: ORIGIN_FORM_REQUIRED });
+        refuseUpgrade(socket, 400, ORIGIN_FORM_REQUIRED);
         return;
       }
       // Only the proxy face takes upgrades, and of them one: a sandbox's
@@ -394,15 +410,7 @@ function signedFileLookupOf(
   return { operation: req.method === 'POST' ? 'write' : 'read', query };
 }
 
-/** A refusal on an upgrade: one status line and a JSON body, before any handshake was replayed (forwardUpgrade's own refusals have the same shape). */
-function refuseUpgrade(socket: Duplex, error: RenderedError): void {
-  if (socket.destroyed || socket.writableEnded) return;
-  const body = JSON.stringify({ message: error.message });
-  const retry =
-    error.retryAfterSeconds === undefined
-      ? ''
-      : `retry-after: ${error.retryAfterSeconds}\r\n`;
-  socket.end(
-    `HTTP/1.1 ${error.status} ${http.STATUS_CODES[error.status] ?? ''}\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\n${retry}connection: close\r\n\r\n${body}`,
-  );
+/** A refusal on an upgrade, before any handshake was replayed: the daemon's one way of saying it (upgrade-relay.ts). */
+function refuse(socket: Duplex, error: RenderedError): void {
+  refuseUpgrade(socket, error.status, error.message, error.retryAfterSeconds);
 }

@@ -1,6 +1,5 @@
 import { Buffer } from 'node:buffer';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { touch } from '../../db/ledger';
 import type { SandboxRow } from '../../db/schema';
 import { startExecHeartbeat } from '../../exec-heartbeat';
 import type { ProcessRecord, ProcessSubscriber } from '../process-table';
@@ -12,15 +11,14 @@ import {
   readFirstMessage,
 } from '../protocol';
 import {
+  attendStream,
   type EnvdContext,
   MAX_EXEC_SECONDS,
-  MAX_KEEPALIVE_SECONDS,
   rawWriter,
   sandboxIdOf,
   streamError,
   usernameOf,
   vetUsername,
-  wireDeadlineMs,
 } from './shared';
 
 interface StartRequest {
@@ -134,56 +132,16 @@ export function registerProcessRoutes(
     detach: () => void;
   }): Promise<void> {
     const { request, reply, row, write, done, detach } = args;
-    const stopHeartbeat = startExecHeartbeat(
-      db,
-      row.id,
-      row.freezeAfterSeconds,
-    );
-    // Keepalive events on the interval the SDK asked for — what keeps
-    // proxies from cutting a silent long command.
-    const keepaliveSeconds = Math.min(
-      Number(request.headers['keepalive-ping-interval']) ||
-        MAX_KEEPALIVE_SECONDS,
-      MAX_KEEPALIVE_SECONDS,
-    );
-    const keepalive = setInterval(() => {
-      reply.raw.write(envelope(FLAG_MESSAGE, { event: { keepalive: {} } }));
-    }, keepaliveSeconds * 1000);
-    const deadlineMs = wireDeadlineMs(request);
-    let deadlineTimer: NodeJS.Timeout | undefined;
-    const deadline = new Promise<'deadline'>((resolve) => {
-      deadlineTimer = setTimeout(() => resolve('deadline'), deadlineMs);
-    });
-    const clientGone = new Promise<'gone'>((resolve) => {
-      reply.raw.once('close', () => resolve('gone'));
-    });
+    // Watching the command is the activity: the idle countdown starts
+    // when the stream detaches, not when it attached.
+    const stopHeartbeat = startExecHeartbeat(db, row);
     try {
-      const outcome = await Promise.race([done, deadline, clientGone]);
-      if (outcome === 'deadline') {
-        // Real envd answers a blown deadline with the Connect error, not an
-        // end event; the SDK turns it into its TimeoutError. The process
-        // stays alive — only this stream ends.
-        await write(
-          envelope(FLAG_END_STREAM, {
-            error: {
-              code: 'deadline_exceeded',
-              message: `command timed out after ${deadlineMs}ms`,
-            },
-          }),
-        );
-      }
+      // The deadline and the hang-up are the stream's, not the process's.
+      const keepalive = envelope(FLAG_MESSAGE, { event: { keepalive: {} } });
+      await attendStream(request, reply, write, done, keepalive, 'command');
     } finally {
-      clearInterval(keepalive);
-      clearTimeout(deadlineTimer);
       detach();
       stopHeartbeat();
-      try {
-        // Watching the command was the activity: the idle countdown starts
-        // when the stream detaches, not when it attached.
-        touch(db, row.id);
-      } catch {
-        // Released mid-stream; the stream's own ending tells the story.
-      }
       reply.raw.end();
     }
   }

@@ -455,7 +455,7 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
    * every script that opens it follows it.
    */
   describe('DockerExecutor: a path that is a link is what it points at', () => {
-    it('a linked file stats and streams as a file, a linked directory lists its entries, a link to nothing is no such file', async () => {
+    it('a linked file stats and streams as a file, a linked directory lists its entries, a link inside a listing is typed by what it points at, a link to nothing is no such file', async () => {
       const dataDir = await mkdtemp(path.join(tmpdir(), 'dormice-contract-'));
       const executor = new DockerExecutor({
         baseImage: () => image,
@@ -497,6 +497,39 @@ if (process.env.DORMICE_DOCKER_CONTRACT === '1' && image) {
         expect(
           (await executor.listDir(id, 'linked-dir', 1)).map((e) => e.path),
         ).toEqual(['/home/user/linked-dir/inner.txt']);
+        // A link met inside a listed directory is typed by what it
+        // points at — an entry of no type is dropped by both official
+        // SDKs — and the walk does not go through it.
+        const home = await executor.listDir(id, '/home/user', 2);
+        const typeOf = (name: string) =>
+          home.find((e) => e.path === `/home/user/${name}`)?.type;
+        expect(typeOf('linked-file')).toBe('file');
+        expect(typeOf('linked-dir')).toBe('dir');
+        expect(typeOf('dangling')).toBe('other');
+        // …and a link says that it is one, and where it leads: a caller
+        // walking the tree cannot otherwise tell it from a directory.
+        const targetOf = (name: string) =>
+          home.find((e) => e.path === `/home/user/${name}`)?.symlinkTarget;
+        expect(targetOf('linked-dir')).toBe('/home/user/real');
+        expect(targetOf('linked-file')).toBe('/home/user/real/inner.txt');
+        expect(targetOf('dangling')).toEqual(expect.any(String));
+        expect(targetOf('real')).toBeUndefined();
+        const paths = home.map((e) => e.path);
+        expect(paths).toContain('/home/user/real/inner.txt');
+        expect(paths).not.toContain('/home/user/linked-dir/inner.txt');
+        // The buffered read's size gate measures the file, not the link
+        // to it: refused by its size, at once, never pumped to be dropped.
+        const sized = await executor.exec(id, {
+          command:
+            'cd /home/user && truncate -s 17M over-limit && ln -s over-limit linked-over-limit',
+          timeoutSeconds: 60,
+        });
+        expect(sized.exitCode).toBe(0);
+        await expect(
+          executor.readFile(id, 'linked-over-limit'),
+        ).rejects.toThrow(
+          `file too large: /home/user/linked-over-limit is ${17 * 1024 ** 2} bytes`,
+        );
         // On the stock image /bin is a link to usr/bin.
         expect((await executor.listDir(id, '/bin', 1)).length).toBeGreaterThan(
           10,

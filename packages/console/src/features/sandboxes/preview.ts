@@ -38,3 +38,26 @@ export function previewKindOf(name: string): PreviewKind {
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
   return KIND_BY_EXTENSION[ext] ?? 'other';
 }
+
+/**
+ * Bytes → the text an editor may hold, or null: not text, so it is
+ * offered for download and never opened for editing. Two gates. A NUL in
+ * the first 8 KiB (git's own test: cheap, and it almost never wrongs a
+ * text file). And bytes that are not UTF-8 — the editor's floor, because
+ * a save writes the whole edit area back as UTF-8: what a lenient decode
+ * replaced with U+FFFD goes back as U+FFFD and the original is gone. A
+ * GBK spreadsheet export opened here, one line changed and saved, lost
+ * every character outside ASCII (measured through the file face,
+ * 2026-11-19). ignoreBOM keeps a byte-order mark in the text, so it is
+ * written back where it was.
+ */
+export function editableTextOf(bytes: Uint8Array): string | null {
+  if (bytes.subarray(0, 8192).includes(0)) return null;
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+      bytes,
+    );
+  } catch {
+    return null;
+  }
+}

@@ -1059,6 +1059,8 @@ export class FakeExecutor implements Executor {
         `moving ${source} to ${destination} failed: destination exists`,
       );
     }
+    // The destination's directories are made first (MOVE_SCRIPT).
+    this.ensureParents(sandboxId, disk, destination);
     const oldPrefix = `${source}/`;
     for (const [p, n] of [...disk]) {
       if (p !== source && !p.startsWith(oldPrefix)) continue;
@@ -1077,8 +1079,8 @@ export class FakeExecutor implements Executor {
     this.expect(sandboxId, 'running');
     const disk = this.disk(sandboxId);
     const resolved = resolveSandboxPath(path);
-    const node = disk.get(resolved);
-    if (!node) throw new FileNotFoundError(`no such file: ${resolved}`);
+    // What is not there is removed already (rm -rf's own answer).
+    if (!disk.has(resolved)) return;
     if (BUILTIN_DIRS[resolved]) {
       // rm refuses / outright and cannot rmdir root-owned mount points;
       // wording differs from the real stderr, untested by contract.

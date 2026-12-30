@@ -1,3 +1,4 @@
+import { httpError } from '@dormice/server/http-error';
 import {
   envdTokenRequestSchema,
   envdTokenResponseSchema,
@@ -6,7 +7,6 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { relay } from '../errors';
 import type { Finder } from '../find';
 import { forwardCapture, replay } from '../forward';
-import { httpError } from '../http-error';
 import { refuse, verdict } from './verdict';
 
 export interface EnvdTokenRoutesOptions {

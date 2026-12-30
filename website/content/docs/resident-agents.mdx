@@ -30,10 +30,12 @@ processes. A runnable version of this pattern lives at
 A frozen sandbox's processes stop mid-flight and resume exactly where
 they were: a REPL (an interactive language session) keeps its state, a
 dev server its connections, an agent process its memory. Nothing
-running in a resident sandbox is ever killed by idleness. (One deliberate
-exception: [upgrading the sandbox's
-template](/docs/templates#update-a-template) swaps the container on the
-next wake, which restarts it cold.)
+running in a resident sandbox is ever killed by idleness. (The deliberate
+exceptions are an operator's own changes — a new image behind the
+sandbox's [template](/docs/templates#update-a-template) or the fleet's
+base image, a new CPU or memory size: each swaps the container on the
+next wake, which restarts it cold. See
+[Sandbox lifecycle](/docs/lifecycle#keep-a-sandbox-warm-forever).)
 
 **The flip side:** a background process does not *keep* its sandbox
 warm. Once nothing is watching it, the idle clock runs, the sandbox

@@ -20,17 +20,26 @@ receive the traffic and handle HTTPS.
 separate from the domain you may have bound for the API and console in
 [Installation](/docs/installation#connect-from-another-machine).
 
+**Keep it apart from the console's.** Whatever a sandbox serves runs in
+the browser of whoever opens the preview, and a page can set and clear
+cookies for the whole registrable domain it sits under. With previews at
+`*.sbx.example.com` and the console at `console.example.com`, one
+response from a sandbox's app signs the console's operator out, or
+leaves a cookie that keeps every later sign-in from holding — and does
+the same to any other site of yours under `example.com`. It cannot read
+or forge a session. A domain registered for sandbox traffic alone
+(`example-sandbox.com`, the way `githubusercontent.com` is apart from
+`github.com`) closes it.
+
 ## 1. Set the sandbox domain
 
 Pick a domain for sandbox traffic and set it on the console's
 **Domains** page (the sandbox domain card) — it applies live, no
-restart. The card shows the exact wildcard DNS record to copy. The
-`DORMICE_SANDBOX_DOMAIN` environment variable in the gateway's env still
-works as a first-boot seed:
-
-```sh
-DORMICE_SANDBOX_DOMAIN=sbx.example.com
-```
+restart. The card shows the exact wildcard DNS record to copy.
+(`DORMICE_SANDBOX_DOMAIN` in the gateway's env is read once, at the
+gateway's very first start — a [seed](/docs/configuration#sandbox-network)
+for provisioning a machine from a config file. On an installed machine
+adding it changes nothing; the Domains page does.)
 
 ### Multiple domains and switching domains
 
@@ -56,14 +65,23 @@ path and operation — never the domain.
 ## 2. Point DNS and a reverse proxy at the host
 
 The gateway itself only binds `127.0.0.1`. The internet-facing half is
-one wildcard DNS record plus a reverse proxy that terminates TLS — pointed
-at the gateway (`3677`), which reads the sandbox id off the `Host`,
-forwards the request with the `Host` intact to the node running that
-sandbox, and the node's own proxy dials the port:
+one wildcard DNS record plus a reverse proxy pointed at the gateway
+(`3677`), which reads the sandbox id off the `Host`, forwards the
+request with the `Host` intact to the node running that sandbox, and
+the node's own proxy dials the port:
 
 ```text
 *.sbx.example.com → your host
+```
 
+Over plain HTTP the record is all it takes: the Caddy the installer set
+up forwards everything that arrives on port `80` to the gateway, preview
+hosts included, so `http://8000-<sandboxId>.sbx.example.com` answers as
+soon as the name resolves. That is enough for a LAN.
+
+HTTPS takes a site block of its own:
+
+```text
 # Caddyfile
 *.sbx.example.com {
   reverse_proxy 127.0.0.1:3677 {
@@ -72,11 +90,42 @@ sandbox, and the node's own proxy dials the port:
 }
 ```
 
+Two things to know before adding it:
+
+- **It needs a certificate Caddy cannot get by itself.** A named site is
+  an HTTPS site to Caddy, and a certificate covering `*.sbx.example.com`
+  is only issued through a DNS challenge (ownership proven through your
+  DNS provider's API instead of per-name web checks). The Caddy binary
+  the installer installs carries no DNS provider module: run a Caddy
+  built with the one for your provider, or obtain the wildcard
+  certificate with another tool and name its files in the block
+  (`tls <certificate file> <key file>`). With neither, the block as
+  written breaks the previews that were working over plain HTTP — Caddy
+  redirects them to an HTTPS it has no certificate for.
+- **It must not go into the file the gateway manages**
+  (`DORMICE_INGRESS_FILE` — `/etc/caddy/Caddyfile` on an installed host):
+  the next domain bound or unbound on the Domains page rewrites that
+  file, and the block is gone. Keep it in a Caddyfile of your own that
+  imports the managed one: move the managed file aside (say, to
+  `/etc/caddy/dormice.caddy`), write `import /etc/caddy/dormice.caddy`
+  and the block above into a new `/etc/caddy/Caddyfile`, and in
+  `/etc/dormice/gateway.env` point `DORMICE_INGRESS_FILE` at the moved
+  file and set `DORMICE_INGRESS_RELOAD_CMD` to a reload of the outer
+  one — in double quotes, as below; then restart the gateway and reload
+  Caddy.
+
+  ```sh
+  DORMICE_INGRESS_FILE=/etc/caddy/dormice.caddy
+  DORMICE_INGRESS_RELOAD_CMD="caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile"
+  ```
+
+  The quotes matter: the installer reads this file as a shell does, and
+  an unquoted value with spaces in it stops every later run of
+  `install.sh` — an upgrade included — at its last step, with
+  `reload: command not found`.
+
 **Note:** `flush_interval -1` keeps streaming responses unbuffered —
-verified with a real terminal session through Caddy. An HTTPS
-certificate covering `*.sbx.example.com` needs Caddy's DNS challenge
-(Caddy proves domain ownership through your DNS provider's API instead
-of per-name web checks); plain HTTP works for a LAN.
+verified with a real terminal session through Caddy.
 
 ## 3. Get the URL with `getHost()`
 
@@ -96,8 +145,10 @@ untouched, WebSocket upgrades passed through both ways. If nothing
 listens on the port, the proxy answers a 502 naming the port, not a
 hang; a sandbox id no node holds is a 502 too.
 
-With no sandbox domain configured, the feature is off: responses
-carry no domain and the SDK has nothing to build URLs from.
+With no sandbox domain configured, the feature is off, and responses
+carry no domain. The official SDK's `getHost()` then builds its URL
+from its own default — a host under `e2b.app`, which is not this
+deployment — so set the sandbox domain before handing such URLs out.
 
 ## Frozen sandboxes wake on traffic
 

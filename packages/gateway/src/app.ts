@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { statusOf } from '@dormice/server/http-error';
 import type { KeyedQueue } from '@dormice/server/keyed-queue';
 import { Updater } from '@dormice/server/updater';
 import { sandboxDomainsInForce } from '@dormice/shared';
@@ -33,7 +34,6 @@ import { readSettings } from './db/settings';
 import { renderError } from './errors';
 import type { Finder } from './find';
 import type { Fleet } from './fleet';
-import { statusOf } from './http-error';
 import type { Ingress } from './ingress';
 import type { PlacementKnobs } from './placement';
 import { createRawFaces } from './raw';

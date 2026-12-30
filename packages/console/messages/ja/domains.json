@@ -40,7 +40,7 @@
   "domains_copy_value_label": "コピー",
   "domains_sandbox_card_title": "サンドボックスドメイン",
   "domains_sandbox_card_desc": "ポートプレビューを支えるワイルドカードドメインです。設定するとサンドボックスの各ポートに専用の URL が割り当てられ、凍結中のサンドボックスはアクセスがあれば自動で復帰します。複数ドメインを併用できます:エイリアスは受信トラフィックの照合のみを担い、新しい URL は常に正規ドメインを使います。台帳に保存され、変更は再起動なしで即時に反映されます。",
-  "domains_sandbox_not_set": "未設定 — ポートプレビューと E2B getHost() は利用できません。",
+  "domains_sandbox_not_set": "未設定 — ポートプレビューは利用できません。この状態では E2B SDK の getHost() は e2b.app 配下のホストを返しますが、それはこのデプロイではありません。",
   "domains_sandbox_set": "サンドボックスドメインを設定",
   "domains_sandbox_clear": "すべてクリア",
   "domains_sandbox_dialog_title": "サンドボックスドメインの設定",

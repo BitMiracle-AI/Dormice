@@ -96,8 +96,8 @@ The snapshot has four sections:
 
 **Readings are honest about their limits:**
 
-- CPU usage is computed as the delta between your calls, so the first
-  call after a daemon start answers `null` rather than a made-up zero.
+- CPU usage is the delta between two readings; where there is no
+  interval to report on it answers `null`, never a made-up zero.
 - Memory is reported as `MemAvailable` — what could still be allocated
   without swapping. (The naive "free" number is misleadingly low on any
   healthy Linux box.)

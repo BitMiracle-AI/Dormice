@@ -1,3 +1,4 @@
+import { httpError } from '@dormice/server/http-error';
 import {
   type ApiKey,
   createApiKeyRequestSchema,
@@ -19,7 +20,6 @@ import {
 } from '../db/api-keys';
 import type { Db } from '../db/db';
 import type { ApiKeyRow } from '../db/schema';
-import { httpError } from '../http-error';
 
 export interface ApiKeyRoutesOptions {
   db: Db;

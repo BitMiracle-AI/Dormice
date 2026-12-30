@@ -19,12 +19,11 @@ import {
   WatcherShutdownError,
 } from '../watcher-table';
 import {
+  attendStream,
   type EnvdContext,
-  MAX_KEEPALIVE_SECONDS,
   rawWriter,
   sandboxIdOf,
   streamError,
-  wireDeadlineMs,
 } from './shared';
 
 /** Executor event types -> the proto enum names proto3-JSON speaks. */
@@ -180,36 +179,19 @@ export function registerWatchRoutes(
     await write(envelope(FLAG_MESSAGE, { start: {} }));
     openGate();
 
-    const keepaliveSeconds = Math.min(
-      Number(request.headers['keepalive-ping-interval']) ||
-        MAX_KEEPALIVE_SECONDS,
-      MAX_KEEPALIVE_SECONDS,
-    );
-    const keepalive = setInterval(() => {
-      reply.raw.write(envelope(FLAG_MESSAGE, { keepalive: {} }));
-    }, keepaliveSeconds * 1000);
-    const deadlineMs = wireDeadlineMs(request);
-    let deadlineTimer: NodeJS.Timeout | undefined;
-    const deadline = new Promise<'deadline'>((resolve) => {
-      deadlineTimer = setTimeout(() => resolve('deadline'), deadlineMs);
-    });
-    const clientGone = new Promise<'gone'>((resolve) => {
-      reply.raw.once('close', () => resolve('gone'));
-    });
     try {
-      const outcome = await Promise.race([ended, deadline, clientGone]);
-      if (outcome === 'deadline') {
-        // The SDK's watch default is 60s: a blown deadline is the normal
-        // ending of most watches, answered like real envd's ctx expiry.
-        await write(
-          envelope(FLAG_END_STREAM, {
-            error: {
-              code: 'deadline_exceeded',
-              message: `watch timed out after ${deadlineMs}ms`,
-            },
-          }),
-        );
-      } else if (outcome instanceof Error) {
+      // The SDK's watch default is 60s: a blown deadline is the normal
+      // ending of most watches.
+      const keepalive = envelope(FLAG_MESSAGE, { keepalive: {} });
+      const outcome = await attendStream(
+        request,
+        reply,
+        write,
+        ended,
+        keepalive,
+        'watch',
+      );
+      if (outcome instanceof Error) {
         // The container died under the watcher (or the watcher broke):
         // `internal`, the same feel as a killed E2B sandbox. The daemon
         // shutting down is `unavailable` — retry after the restart, the
@@ -227,8 +209,6 @@ export function registerWatchRoutes(
         );
       }
     } finally {
-      clearInterval(keepalive);
-      clearTimeout(deadlineTimer);
       try {
         await watchers.closeStreaming(row.id, watcherId, {
           runnable: ctx.isRunnable(row.id),

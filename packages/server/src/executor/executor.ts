@@ -187,6 +187,8 @@ export interface SandboxEntry {
   mode: number;
   owner: string;
   group: string;
+  /** Where a link leads, as an absolute path; absent on what is not a link. Listings carry it. */
+  symlinkTarget?: string;
 }
 
 /**

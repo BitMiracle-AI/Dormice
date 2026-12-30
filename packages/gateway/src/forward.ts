@@ -2,7 +2,7 @@ import type http from 'node:http';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { relayUpgrade } from '@dormice/server/upgrade-relay';
+import { refuseUpgrade, relayUpgrade } from '@dormice/server/upgrade-relay';
 import { Agent } from 'undici';
 import { causeOf } from './ask';
 
@@ -345,8 +345,10 @@ export function forwardUpgrade(
   if (url.protocol !== 'http:') {
     // An operator's configuration, refused without naming the address:
     // this face is unauthenticated (raw.ts).
-    socket.end(
-      `HTTP/1.1 502 Bad Gateway\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n${JSON.stringify({ message: "the sandbox's node is not a plain http endpoint — upgrades are not forwarded over TLS" })}`,
+    refuseUpgrade(
+      socket,
+      502,
+      "the sandbox's node is not a plain http endpoint — upgrades are not forwarded over TLS",
     );
     return;
   }
@@ -372,11 +374,11 @@ export function forwardUpgrade(
   // once the handshake has gone the answer is the node's, or the client
   // is inside an upgraded stream, where a 502 line would be a corrupt
   // frame.
-  relayUpgrade(req, socket, head, upstream, () => {
-    if (!socket.writableEnded && socket.writable) {
-      socket.end(
-        `HTTP/1.1 502 Bad Gateway\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n${JSON.stringify({ message: "the sandbox's node did not answer the upgrade — retry" })}`,
-      );
-    }
-  });
+  relayUpgrade(req, socket, head, upstream, () =>
+    refuseUpgrade(
+      socket,
+      502,
+      "the sandbox's node did not answer the upgrade — retry",
+    ),
+  );
 }

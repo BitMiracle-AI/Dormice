@@ -115,11 +115,13 @@ wake — and never decays to a cold start. Its processes are never killed
 by idleness; they suspend and resume mid-flight, indefinitely. See
 [Resident agents](/docs/resident-agents) for the full pattern.
 
-The one exception: after you [re-register the sandbox's
-template](/docs/templates#update-a-template) onto a new image, its next
-wake swaps the container for one built from that image — a one-time
-cold start that replaces the suspended processes. You asked for the
-upgrade; the wake is when it lands.
+The exceptions are changes you make to what the sandbox runs on: after
+you [re-register its template](/docs/templates#update-a-template) onto a
+new image — or re-point the fleet's base image under a sandbox that has
+no template, or change its CPU or memory (its own, or the fleet's
+default when it follows that) — its next wake swaps the container for a
+new one: a one-time cold start that replaces the suspended processes.
+You asked for the change; the wake is when it lands.
 
 ## What counts as activity
 

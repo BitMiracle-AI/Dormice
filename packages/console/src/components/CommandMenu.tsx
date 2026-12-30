@@ -4,6 +4,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { NAV_GROUPS } from '@/components/nav';
 import {
+  Command,
   CommandDialog,
   CommandEmpty,
   CommandGroup,
@@ -84,29 +85,35 @@ export function CommandMenu() {
       title={m.shell_command_palette_title()}
       description={m.shell_command_palette_desc()}
     >
-      <CommandInput placeholder={m.shell_command_placeholder()} />
-      <CommandList>
-        <CommandEmpty>{m.shell_command_empty()}</CommandEmpty>
-        <CommandGroup heading={m.shell_command_group_pages()}>
-          {NAV_GROUPS.flatMap((group) => group.items)
-            .filter((item) => !item.mock || MOCK_PAGES_ENABLED)
-            .map((item) => (
-              <CommandItem
-                key={item.to}
-                value={`page ${item.label()}`}
-                onSelect={() => goPage(item.to)}
-              >
-                <HugeiconsIcon icon={item.icon} strokeWidth={1.8} />
-                {item.label()}
-                <HugeiconsIcon
-                  icon={ArrowRight01Icon}
-                  className="ml-auto size-3.5 text-muted-foreground"
-                />
-              </CommandItem>
-            ))}
-        </CommandGroup>
-        {open && <SandboxItems onGo={goSandbox} />}
-      </CommandList>
+      {/* The dialog is only the frame: the list's state lives in Command,
+          and the registry's CommandDialog no longer brings one. Without
+          it the input found no store and the shortcut took the whole
+          page down (found in a browser, 2026-11-20). */}
+      <Command>
+        <CommandInput placeholder={m.shell_command_placeholder()} />
+        <CommandList>
+          <CommandEmpty>{m.shell_command_empty()}</CommandEmpty>
+          <CommandGroup heading={m.shell_command_group_pages()}>
+            {NAV_GROUPS.flatMap((group) => group.items)
+              .filter((item) => !item.mock || MOCK_PAGES_ENABLED)
+              .map((item) => (
+                <CommandItem
+                  key={item.to}
+                  value={`page ${item.label()}`}
+                  onSelect={() => goPage(item.to)}
+                >
+                  <HugeiconsIcon icon={item.icon} strokeWidth={1.8} />
+                  {item.label()}
+                  <HugeiconsIcon
+                    icon={ArrowRight01Icon}
+                    className="ml-auto size-3.5 text-muted-foreground"
+                  />
+                </CommandItem>
+              ))}
+          </CommandGroup>
+          {open && <SandboxItems onGo={goSandbox} />}
+        </CommandList>
+      </Command>
     </CommandDialog>
   );
 }

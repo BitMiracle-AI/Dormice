@@ -36,7 +36,7 @@ Unfamiliar terms in the tables below are covered in
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `DORMICE_API_TOKEN` | — **(required, in both files, the same value)** | The fleet's one token: Bearer token for the native API, and (with an `e2b_` prefix) the E2B API key. Callers present it to the gateway, the daemon checks in with it, the gateway forwards to the daemon under it. At least 32 characters; generate with `openssl rand -hex 32`. Keep it hex: the official Python e2b SDK validates `e2b_[0-9a-f]+` client-side. This is the bootstrap credential — for day-to-day clients, mint revocable [API keys](/docs/http-api#api-keys) at the gateway instead and keep this one for recovery. The daemon itself knows only this token; minted keys are judged at the gateway. |
+| `DORMICE_API_TOKEN` | — **(required, in both files, the same value)** | The fleet's one token: Bearer token for the native API, and (with an `e2b_` prefix) the E2B API key. Callers present it to the gateway, the daemon checks in with it, the gateway forwards to the daemon under it. At least 32 characters; generate with `openssl rand -hex 32`. Keep it hex: the official Python e2b SDK validates `e2b_[0-9a-f]+` client-side (the JavaScript one does too). This is the bootstrap credential — for day-to-day clients, mint revocable [API keys](/docs/http-api#api-keys) at the gateway instead and keep this one for recovery. The daemon itself knows only this token; minted keys are judged at the gateway. |
 
 ## Gateway
 
@@ -51,10 +51,12 @@ first-boot seeds of the fleet settings.
 | `DORMICE_GATEWAY_NODE_ACTIVE_LIMIT` | `400` | Placement gate: a node with this many active sandboxes (placements since its check-in included) takes no more; frozen ones are not counted. |
 | `DORMICE_GATEWAY_NODE_MIN_DISK_GB` | `10` | Placement gate: a node whose data disk has less than this free takes no new sandboxes — a full data disk stops every sandbox on the node at once. |
 | `DORMICE_GATEWAY_SAMPLE_INTERVAL_SECONDS` | `30` | How often the gateway writes one row of the fleet's state census (the overview's concurrency curve, `getFleetStateHistory`), summed from the nodes' last check-ins. One row per tick whatever the fleet's size; kept 30 days. At most `86400` (a day). |
+| `DORMICE_INGRESS_FILE` | — | The Caddy config file the gateway owns — the switch for binding domains (and getting HTTPS) from the console's Domains page. `install.sh` sets it when it installs Caddy. Unset, the gateway touches no proxy config and `setIngress` is refused. Absolute path. Read at every start, not a seed. |
+| `DORMICE_INGRESS_RELOAD_CMD` | `caddy reload --config <file> --adapter caddyfile` | How the gateway tells the running proxy to re-read its config after a bind — a reload of your own outer Caddyfile when that file imports the managed one ([Exposing ports](/docs/ports)). In the env file, write the value in double quotes: it holds spaces, and the installer reads the file as a shell does. Read at every start, not a seed. |
 
 ### Fleet settings — first-boot seeds
 
-The variables in the next three tables are **first-boot seeds**: on the
+The variables in the next four tables are **first-boot seeds**: on the
 gateway's first start they are written into its settings table, and
 from then on the table is what's in force — edit it live from the
 console's settings and domains pages (or the `updateSettings` verb), no
@@ -64,13 +66,18 @@ seeded, changing these variables in the environment has no effect.
 
 #### Per-sandbox resources
 
-These apply when a container (or disk) is created, so existing sandboxes
-keep what they were born with. A [rebuild](/docs/persistence#rebuild-a-sandbox)
-picks up current CPU/memory values — but keeps the disk, so a
-changed disk size only applies to new sandboxes and restores from
-archive. The pids cap is the exception: it needs no rebuild — a running
-sandbox is brought to a changed value in place when its node takes the
-bundle, and a frozen or stopped one adopts it the next time it wakes.
+These are the fleet's defaults, and a sandbox that was given no size of
+its own follows them — the existing ones too. CPU and memory belong to
+the container: a changed default reaches such a sandbox at its next wake
+from frozen or stopped, by swapping its container. For a frozen sandbox
+that is a one-time cold start that ends its suspended processes, the
+same cost as a [template upgrade](/docs/templates#update-a-template); a
+running sandbox is not touched until then. The disk size belongs to the
+disk: a changed default applies to new sandboxes, and to restores from
+archive of sandboxes that follow the default. The pids cap needs no swap
+at all — a running sandbox is brought to a changed value in place when
+its node takes the bundle, and a frozen or stopped one adopts it the
+next time it wakes.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
@@ -83,9 +90,7 @@ bundle, and a frozen or stopped one adopts it the next time it wakes.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `DORMICE_SANDBOX_DOMAIN` | — | Seed for the **canonical** sandbox wildcard domain behind the E2B SDK's `getHost(port)` — see [Exposing ports](/docs/ports). The value in force is edited live on the console's **Domains** page. Alias domains (inbound-only) have no environment variable at all — they are managed on the same console card. A bare hostname like `sbx.example.com`; you point `*.<domain>` DNS plus a TLS-terminating reverse proxy at the daemon. |
-| `DORMICE_INGRESS_FILE` | — | The Caddy config file the gateway owns — the switch for binding domains (and getting HTTPS) from the console's Domains page. `install.sh` sets it when it installs Caddy. Unset, the gateway touches no proxy config and `setIngress` is refused. Absolute path. |
-| `DORMICE_INGRESS_RELOAD_CMD` | `caddy reload --config <file>` | How the gateway tells the running proxy to re-read its config after a bind. |
+| `DORMICE_SANDBOX_DOMAIN` | — | Seed for the **canonical** sandbox wildcard domain behind the E2B SDK's `getHost(port)` — see [Exposing ports](/docs/ports). The value in force is edited live on the console's **Domains** page. Alias domains (inbound-only) have no environment variable at all — they are managed on the same console card. A bare hostname like `sbx.example.com`; you point `*.<domain>` DNS plus a reverse proxy at the gateway. |
 
 #### Archiver (S3)
 
@@ -110,8 +115,8 @@ store configured later leaves it at "never" until you switch it on
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `DORMICE_BASE_IMAGE` | — | Seed for the fleet's **base image**, the image a sandbox without a template boots from — a bare reference like `dormice-base:20260831`. `install.sh` builds one on the gateway's machine, pushes it to the fleet registry and records it here; the console's settings page re-points it (existing template-less sandboxes swap onto the new image at their next cold wake). A node that lacks the image pulls it from the registry. |
-| `DORMICE_REGISTRY_ADDRESS` | — | Seed for the fleet's image registry, `host:port` (no scheme) — where a node pulls an image it lacks, prefixing this to the bare name and tagging it back. `install.sh` runs the registry beside the gateway on the machine's private address, port 5000, over TLS with a self-signed certificate (trusted through `/etc/docker/certs.d`, pinned on each node when it joins), user `dormice` and the fleet token as the password. Read-only over the wire. |
+| `DORMICE_BASE_IMAGE` | — | Seed for the fleet's **base image**, the image a sandbox without a template boots from — a bare reference like `dormice-base:20260831`. `install.sh` builds one on the gateway's machine, pushes it to the fleet registry and records it here; the console's settings page re-points it (existing template-less sandboxes swap onto the new image at their next wake from frozen or stopped — a frozen sandbox's suspended processes end with the old container). A node that lacks the image pulls it from the registry. |
+| `DORMICE_REGISTRY_ADDRESS` | — | Seed for the fleet's image registry, `host:port` (no scheme) — where a node pulls an image it lacks, prefixing this to the bare name and tagging it back. `install.sh` runs the registry beside the gateway on the machine's private address, port 5000, over TLS with a self-signed certificate (trusted through `/etc/docker/certs.d`, pinned on each node when it joins), user `dormice` and the fleet token as the password — the one listener of an install that is not on loopback ([Installation](/docs/installation#connect-from-another-machine)). |
 
 ## Daemon (node)
 
@@ -126,6 +131,8 @@ is a fleet setting.
 | `DORMICE_GATEWAY_ENDPOINT` | `http://127.0.0.1:3677` | The gateway this daemon is a node of. It checks in there every `DORMICE_CHECK_IN_INTERVAL_SECONDS` — readings, build, where it can be reached, which configuration version it runs, whether it can upgrade itself — and takes the fleet's configuration (and, its turn come, the order to upgrade) from the answer. A daemon with no copy yet waits for its gateway before it listens. A remote address here is what makes the machine a node machine to `install.sh`. |
 | `DORMICE_NODE_ENDPOINT` | `http://127.0.0.1:<port>` | Where the gateway reaches this node. Required (an origin: scheme, host, port — no path) when the gateway is on another machine; `install.sh --role node` writes this machine's address toward the gateway on port 80, where its Caddy forwards to the daemon. |
 | `DORMICE_CHECK_IN_INTERVAL_SECONDS` | `15` | How often the node checks in; the gateway reads two missed check-ins as down. At most `86400` (a day). |
+| `DORMICE_METRICS_SAMPLE_INTERVAL_SECONDS` | `30` | How often the node records one sample per running or frozen sandbox and one of the host — the resolution of the [metrics history](/docs/metrics). At most `86400` (a day). |
+| `DORMICE_METRICS_RETENTION_HOURS` | `168` | How long the per-sandbox samples are kept — a week; the host's are kept 30 days. |
 
 ### Executor
 

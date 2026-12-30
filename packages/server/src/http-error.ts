@@ -1,8 +1,8 @@
 /**
  * Marks an error as one this codebase made to be answered with. A
- * registered symbol, so the mark holds across a package boundary: the
- * gateway runs the node's updater, bundled apart from its own copy of
- * this file.
+ * registered symbol, so the mark holds however many times this file is
+ * loaded: the gateway takes it by its own subpath and again inside the
+ * node's updater, and a bundler is free to give each its copy.
  */
 const OURS = Symbol.for('dormice.http-error');
 
@@ -31,7 +31,8 @@ export function httpError(
  * looked for there (Beijing, 2026-09-12) — and Docker's 404 for a
  * container left the E2B control plane as `code: 404`, which the SDK
  * reads as "no such sandbox" (found by review, 2026-11-17). The one
- * arbiter of every error handler, on every face.
+ * arbiter of every error handler, on every face, of the node and of the
+ * gateway.
  *
  * One error that is nobody's answer carries a status all the same: a
  * request whose client cut its body mid-way. Fastify stamps 400 on the

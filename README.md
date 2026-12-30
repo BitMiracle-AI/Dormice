@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/BitMiracle-AI/Dormice/main/deploy/i
 Behind a slow connection to the usual sources, add `-s -- --mirror cn`.
 The installer is idempotent — re-running it upgrades the code and repairs
 drift, and never rotates your API token. It ends by running `dor doctor`,
-a battery of read-only checks — three of them boot a real gVisor
+a battery of read-only checks — some of them boot a real gVisor
 container — that decides whether the install actually succeeded;
 `dor doctor` can be re-run on its own at any time.
 
@@ -90,7 +90,7 @@ documentation site is AI-readable too — its build emits `/llms.txt`,
 
 ## E2B compatibility
 
-The daemon speaks the E2B protocol on two prefixes (`/e2b/api`,
+Dormice speaks the E2B protocol on two prefixes (`/e2b/api`,
 `/e2b/envd`). The **official `e2b` package** — unmodified, straight from
 npm — runs against Dormice with two URLs and an API-key prefix; migrating
 an application is configuration, not code:
@@ -135,6 +135,8 @@ Deliberate deltas from the hosted product:
   imposed on natively created sandboxes.
 - **`metadata.name`** turns `Sandbox.create` into Dormice's idempotent
   acquire: the same name returns the same sandbox instead of a new one.
+  The name lifts no deadline — create with
+  `lifecycle: { onTimeout: 'pause' }` to keep the sandbox past it.
 - **Not implemented**, answered with an honest `unimplemented` on the
   wire: `Process/StreamInput` (the JS SDK never calls it) and xattr-based
   file metadata. The daemon reports envd `0.6.1`, so the SDK itself gates
@@ -143,13 +145,14 @@ Deliberate deltas from the hosted product:
 ## Web console
 
 The gateway — the fleet's front door, installed beside the daemon — serves
-a small web console at `http://127.0.0.1:3677/console`: sign in with the
-API token once and it becomes an httpOnly session cookie; the token itself
-is never stored anywhere the page can read. The console
+a small web console at `http://127.0.0.1:3677/console`: set up its account
+with the API token once, then sign in with a username and password — an
+httpOnly session cookie; the token itself is never stored anywhere the
+page can read. The console
 shows every sandbox with its live lifecycle state (the same
 `/listSandboxes` the SDK sees), opens a per-sandbox detail view, creates
 sandboxes (the same idempotent `acquire`, with the lifecycle knobs),
-releases them, and has a Connect page with copy-paste snippets for every
+destroys them, and has a Connect page with copy-paste snippets for every
 client (E2B SDK, native SDK, CLI) pointed at your own endpoint.
 
 Both processes listen on 127.0.0.1 only (the gateway on 3677, the daemon

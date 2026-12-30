@@ -953,7 +953,7 @@ const CHECKS: DoctorCheck[] = [
         ? pass('sudo -n true succeeds as uid 1000')
         : warn(
             `sudo failed inside the probe container: ${res.stderr.trim() || res.stdout.trim() || 'no output'} — sandboxes work, but cannot elevate`,
-            'an image built before 2026-08-31 lacks sudo (rebuild from images/Dockerfile); if gvisor-allow-suid warned above, fix that first',
+            'an image built before 2026-08-31 lacks sudo (rebuild from images/Dockerfile); if "gVisor allows setuid (sudo)" warned above, fix that first',
           );
     },
   },
@@ -983,7 +983,7 @@ const CHECKS: DoctorCheck[] = [
       return res.stdout.includes('MISSING')
         ? warn(
             'inotifywait is missing — E2B directory watching will refuse to start',
-            'rebuild the sandbox image from images/Dockerfile (it installs inotify-tools) and point DORMICE_BASE_IMAGE at the new tag',
+            "rebuild the sandbox image from images/Dockerfile (it installs inotify-tools), push it to the fleet registry and re-point the fleet's base image at the new tag (console › settings) — an env file's DORMICE_BASE_IMAGE is only a first-boot seed",
           )
         : pass('inotifywait present — directory watching works');
     },

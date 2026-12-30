@@ -20,7 +20,7 @@ import {
   setGlobalDispatcher,
   fetch as undiciFetch,
 } from 'undici';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Dormice } from './client';
 
 const TOKEN = 'test-token-test-token-test-token';
@@ -176,6 +176,43 @@ describe('Dormice.acquireSandbox over real HTTP', () => {
       });
     } finally {
       wedged.close();
+    }
+  });
+
+  it("a file transfer is not held to the deadline of a control call: its time is the link's — unless the caller named a deadline, which is then every call's", async () => {
+    // The deadline each call is put under, as the client asks for it.
+    const asked: number[] = [];
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const spy = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation((ms: number) => {
+        asked.push(ms);
+        return timeout(ms);
+      });
+    try {
+      const each = async (subject: Dormice) => {
+        asked.length = 0;
+        await subject.acquireSandbox('deadlines');
+        await subject.listSandboxes();
+        await subject.writeFile('deadlines', 'a', 'hi');
+        await subject.writeFiles('deadlines', [{ path: 'b', content: 'hi' }]);
+        await subject.readFile('deadlines', 'a');
+        await subject.readFiles('deadlines', ['a', 'b']);
+        return [...asked];
+      };
+      // No deadline named: thirty seconds for a call, ten minutes for a
+      // transfer — what `dor sandbox push` and `pull` run under.
+      expect(await each(client)).toEqual([
+        30_000, 30_000, 600_000, 600_000, 600_000, 600_000,
+      ]);
+      // One named, lower or higher: the caller's word, for all six.
+      for (const timeoutMs of [5_000, 1_800_000]) {
+        expect(
+          await each(new Dormice({ endpoint, token: TOKEN, timeoutMs })),
+        ).toEqual(Array(6).fill(timeoutMs));
+      }
+    } finally {
+      spy.mockRestore();
     }
   });
 

@@ -18,7 +18,11 @@ import { startExecHeartbeat } from './exec-heartbeat';
 import type { Executor } from './executor/executor';
 import type { KeyedQueue } from './keyed-queue';
 import { wakeSandbox } from './lifecycle';
-import { relayUpgrade } from './upgrade-relay';
+import {
+  OF_ITS_CONNECTION,
+  refuseUpgrade,
+  relayUpgrade,
+} from './upgrade-relay';
 
 /**
  * The sandbox port proxy: the server half of E2B's getHost(). A request
@@ -173,22 +177,7 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
         if (res.destroyed) return;
         // A proxied connection is activity: warmth lives exactly as long
         // as the connection, then the idle countdown restarts.
-        const stopHeartbeat = startExecHeartbeat(
-          db,
-          row.id,
-          row.freezeAfterSeconds,
-        );
-        let settled = false;
-        const settle = () => {
-          if (settled) return;
-          settled = true;
-          stopHeartbeat();
-          try {
-            touch(db, row.id);
-          } catch {
-            // Released mid-request; the connection's ending tells the story.
-          }
-        };
+        const settle = startExecHeartbeat(db, row);
         // An offer of an upgrade that was not taken (takesUpgrade) is a
         // plain request by the time it is here and travels as one: with
         // the offer still on it the app could accept, a 101 this path
@@ -213,8 +202,22 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
           // 2026-11-17: one such answer from inside a sandbox took the
           // process down). The app's failure is a 502, like a port
           // nobody listens on; closing `res` lets go of the upstream.
+          // What the app says of its connection is about the one it
+          // answered on, and is not passed on: the connection this
+          // answer leaves on is this server's, shared by every sandbox
+          // of the node, and its caller — the gateway's pool — keeps it
+          // for as long as the answer says. An app that said `Keep-Alive:
+          // timeout=60` had the pool hold on past the six seconds this
+          // server closes an idle connection at, and a request sent as
+          // it closed — anyone's — was lost to a reset (10 of 120 at
+          // that moment, none with the app silent; measured 2026-11-20).
+          const headers = Object.fromEntries(
+            Object.entries(upRes.headers).filter(
+              ([name]) => !OF_ITS_CONNECTION.has(name),
+            ),
+          );
           try {
-            res.writeHead(upRes.statusCode ?? 502, upRes.headers);
+            res.writeHead(upRes.statusCode ?? 502, headers);
           } catch {
             refuse(
               res,
@@ -222,6 +225,16 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
             );
             return;
           }
+          // The head goes out now, not with the first byte of the body:
+          // an event stream's first byte may be minutes away, and its
+          // reader is told it is open by the head (the gateway's rule —
+          // its forward.ts has the measurement — which a head held here
+          // made moot for every sandbox port: 2 s to an app's first
+          // event was 2 s to its head through either door, 2026-11-19).
+          // An empty write, not flushHeaders(), which writes the head
+          // as UTF-8 and so re-encodes a header value the app sent as
+          // bytes.
+          res.write(Buffer.alloc(0));
           upRes.pipe(res);
           // An answer the app did not finish — it crashed, it was
           // restarted — is over for the client too: pipe() ends `res`
@@ -258,29 +271,15 @@ export function createSandboxProxy(deps: SandboxProxyDeps): SandboxProxy {
             error instanceof ProxyRefusal
               ? error.message
               : 'sandbox proxy failed';
-          socket.end(
-            `HTTP/1.1 502 Bad Gateway\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n${JSON.stringify({ message })}`,
-          );
+          refuseUpgrade(socket, 502, message);
           return;
         }
         const { row, target } = resolved;
         // The client left while its sandbox woke (handleRequest's rule).
         if (socket.destroyed) return;
-        const stopHeartbeat = startExecHeartbeat(
-          db,
-          row.id,
-          row.freezeAfterSeconds,
-        );
         // The relay ends both connections (below); the heartbeat stops
         // with the client's.
-        socket.once('close', () => {
-          stopHeartbeat();
-          try {
-            touch(db, row.id);
-          } catch {
-            // Released mid-connection.
-          }
-        });
+        socket.once('close', startExecHeartbeat(db, row));
         // The handshake goes to the app as it came, and the two are
         // joined only if the app switches protocols (upgrade-relay.ts
         // has what joining them unasked cost).

@@ -2,7 +2,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { Duplex } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
-import { relayUpgrade } from './upgrade-relay';
+import { refuseUpgrade, relayUpgrade } from './upgrade-relay';
 
 /**
  * The relay between a door and a far end that is a bare socket: what the
@@ -159,6 +159,69 @@ describe('relayUpgrade', () => {
     }
   });
 
+  it('a tunnel’s last burst is written out whole too: a far end that writes and closes at once does not cut a client still behind', async () => {
+    const burst = Buffer.alloc(600 * 1024, 0x62);
+    const farPort = await listening(
+      net.createServer((socket) => {
+        socket.on('error', () => {});
+        socket.once('data', () => {
+          socket.write(
+            'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n',
+          );
+          // An app that says its last and exits.
+          socket.end(burst);
+        });
+      }),
+    );
+    // A client behind its connection, as a socket is behind the door
+    // that writes to it: a write is the client's only once it completes,
+    // and what is still waiting when the connection is destroyed is lost.
+    const taken: Buffer[] = [];
+    const client: Duplex = new Duplex({
+      writableHighWaterMark: 1024 * 1024,
+      read() {},
+      write(chunk: Buffer, _encoding, done) {
+        setTimeout(() => {
+          if (!client.destroyed) taken.push(chunk);
+          done();
+        }, 2);
+      },
+    });
+    const closed = new Promise((resolve) => client.once('close', resolve));
+    relayUpgrade(
+      {
+        method: 'GET',
+        url: '/ws',
+        rawHeaders: [
+          'Host',
+          'door',
+          'Connection',
+          'Upgrade',
+          'Upgrade',
+          'websocket',
+        ],
+      } as http.IncomingMessage,
+      client,
+      Buffer.alloc(0),
+      net.connect(farPort, '127.0.0.1'),
+    );
+    await closed;
+    const stream = Buffer.concat(taken);
+    expect(stream.length - (stream.indexOf('\r\n\r\n') + 4)).toBe(burst.length);
+  });
+
+  it('a tunnel the far end broke off is over for the client at once', async () => {
+    const t = await stack((socket) => {
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nfirst frame',
+      );
+      setTimeout(() => socket.resetAndDestroy(), 50);
+    });
+    const got = await exchange(t.doorPort);
+    expect(got.bytes.toString()).toMatch(/first frame$/);
+    expect(got.closed).toBe(true);
+  });
+
   it('an answer the far end did not finish does not read as one that ended: the chunked body is left without its last chunk', async () => {
     const t = await stack((socket) => {
       socket.write(
@@ -186,22 +249,163 @@ describe('relayUpgrade', () => {
     socket.destroy();
   });
 
-  it('a far end the dial does not reach is the caller’s to answer for, once', async () => {
+  it('a client that ends its side after the answer is gone, and both of the door’s connections with it, though the app never closes in turn — in a tunnel behind the last of what the client sent, in a plain answer at once', async () => {
+    // Apps that keep their side open whatever their peer does.
+    const last = Buffer.alloc(4 * 1024 * 1024, 0x63);
+    const tunnel = { got: 0 };
+    const tunnelPort = await listening(
+      net.createServer({ allowHalfOpen: true }, (socket) => {
+        socket.on('error', () => {});
+        cleanups.push(() => socket.destroy());
+        socket.once('data', () => {
+          socket.write(
+            'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n',
+          );
+          // A slow reader of what its client says.
+          socket.pause();
+          setTimeout(() => {
+            socket.on('data', (chunk: Buffer) => {
+              tunnel.got += chunk.length;
+            });
+            socket.resume();
+          }, 300);
+        });
+      }),
+    );
+    const plainPort = await listening(
+      net.createServer({ allowHalfOpen: true }, (socket) => {
+        socket.on('error', () => {});
+        cleanups.push(() => socket.destroy());
+        socket.once('data', () => {
+          // An answer that never ends.
+          socket.write(
+            'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n',
+          );
+        });
+      }),
+    );
+    // The door's two connections of each relay, while they are open.
+    const held = new Set<Duplex>();
+    let relayed = 0;
+    const door = http.createServer();
+    door.on('upgrade', (req, socket, head) => {
+      const far = net.connect(
+        req.url === '/plain' ? plainPort : tunnelPort,
+        '127.0.0.1',
+      );
+      relayed += 1;
+      for (const each of [socket, far]) {
+        held.add(each);
+        each.on('close', () => held.delete(each));
+      }
+      socket.on('error', () => socket.destroy());
+      relayUpgrade(req, socket, head, far);
+    });
+    const doorPort = await listening(door);
+    cleanups.push(() => door.closeAllConnections());
+    /** A client that reads its answer's head, says `after`, and ends its side — its own half only. */
+    const leaves = (path: string, after: Buffer) => {
+      const socket = net.connect(
+        { port: doorPort, host: '127.0.0.1', allowHalfOpen: true },
+        () => socket.write(HANDSHAKE.replace('/ws', path)),
+      );
+      socket.on('error', () => {});
+      socket.once('data', () => socket.end(after));
+      cleanups.push(() => socket.destroy());
+    };
+
+    leaves('/ws', last);
+    // Every byte the client sent before its end, and then the close.
+    await expect.poll(() => tunnel.got, { timeout: 5_000 }).toBe(last.length);
+    await expect.poll(() => held.size).toBe(0);
+
+    leaves('/plain', Buffer.alloc(0));
+    await expect.poll(() => relayed).toBe(2);
+    await expect.poll(() => held.size).toBe(0);
+  });
+
+  it('a far end the dial does not reach is the caller’s to answer for, once — and its answer is out before the client’s connection is closed', async () => {
     const closed = net.createServer();
     const port = await listening(closed);
     await new Promise((resolve) => closed.close(resolve));
+    // A client behind its connection: a write is its own only once it
+    // completes, and what waits at a destroy is lost.
+    const taken: Buffer[] = [];
+    const client: Duplex = new Duplex({
+      read() {},
+      write(chunk: Buffer, _encoding, done) {
+        setTimeout(() => {
+          if (!client.destroyed) taken.push(chunk);
+          done();
+        }, 20);
+      },
+    });
+    const gone = new Promise((resolve) => client.once('close', resolve));
     let told = 0;
-    const door = http.createServer();
-    door.on('upgrade', (req, socket, head) => {
-      socket.on('error', () => socket.destroy());
-      relayUpgrade(req, socket, head, net.connect(port, '127.0.0.1'), () => {
+    relayUpgrade(
+      {
+        method: 'GET',
+        url: '/ws',
+        rawHeaders: ['Host', 'door', 'Upgrade', 'websocket'],
+      } as http.IncomingMessage,
+      client,
+      Buffer.alloc(0),
+      net.connect(port, '127.0.0.1'),
+      () => {
         told += 1;
-        socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+        refuseUpgrade(client, 502, 'nobody there');
+      },
+    );
+    await gone;
+    expect(Buffer.concat(taken).toString()).toMatch(
+      /^HTTP\/1\.1 502 Bad Gateway\r\n[\s\S]*\{"message":"nobody there"\}$/,
+    );
+    expect(told).toBe(1);
+  });
+});
+
+describe('refuseUpgrade', () => {
+  it('says its refusal and closes the connection, a client that keeps its side open and has sent more than its head included', async () => {
+    // A door as the HTTP server makes its sockets: half open.
+    let refused: net.Socket | undefined;
+    const door = net.createServer({ allowHalfOpen: true }, (socket) => {
+      socket.on('error', () => {});
+      // The head is read, as the server's parser reads it; what follows
+      // it is not.
+      socket.once('data', () => {
+        socket.pause();
+        refused = socket;
+        setTimeout(() => refuseUpgrade(socket, 503, 'not now', 15), 50);
       });
     });
-    const got = await exchange(await listening(door));
-    expect(got.bytes.toString()).toBe('HTTP/1.1 502 Bad Gateway\r\n\r\n');
-    expect(got.closed).toBe(true);
-    expect(told).toBe(1);
+    await new Promise<void>((resolve) => door.listen(0, '127.0.0.1', resolve));
+    try {
+      const chunks: Buffer[] = [];
+      // A client that does not end its side when the door ends its own.
+      const client = net.connect(
+        {
+          port: (door.address() as net.AddressInfo).port,
+          host: '127.0.0.1',
+          allowHalfOpen: true,
+        },
+        () => {
+          client.write(
+            'GET /ws HTTP/1.1\r\nHost: door\r\nUpgrade: websocket\r\n\r\n',
+          );
+          // More, in a write of its own: bytes the door never asked for.
+          setTimeout(() => client.write(Buffer.alloc(100_000, 0x61)), 20);
+        },
+      );
+      client.on('data', (chunk: Buffer) => chunks.push(chunk));
+      client.on('error', () => {});
+      await expect.poll(() => refused?.destroyed).toBe(true);
+      const body = JSON.stringify({ message: 'not now' });
+      expect(Buffer.concat(chunks).toString()).toBe(
+        `HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\nretry-after: 15\r\nconnection: close\r\n\r\n${body}`,
+      );
+      client.destroy();
+    } finally {
+      door.close();
+    }
   });
 });

@@ -25,15 +25,22 @@ the rest.
 ## Create a template
 
 Build an image that meets the [image requirements](#image-requirements),
-push it to the fleet's image registry, and register its name:
+push it to the fleet's image registry, and register its name — on the
+gateway machine or a node, the machines whose Docker trusts the
+registry's certificate:
 
 ```sh
 docker build -t my-agent-env:v1 .
+docker login <registry address> -u dormice         # the password is the API token
 docker tag my-agent-env:v1 <registry address>/my-agent-env:v1
-docker push <registry address>/my-agent-env:v1     # user dormice, password = the API token
+docker push <registry address>/my-agent-env:v1
 dor template add my-agent-env my-agent-env:v1
 dor template ls
 ```
+
+Every node learns a registration at its next check-in, up to fifteen
+seconds later; a sandbox created from the name before that is refused
+as an unknown template.
 
 The template names the **bare** image (`my-agent-env:v1`), never the
 registry-prefixed one: a node that lacks the image pulls it from the
@@ -97,8 +104,12 @@ dor template rm my-agent-env
 ```
 
 Removing a template that sandboxes still use is refused with a 409
-naming a sandbox. Removing an unknown name is a no-op, and removing a
-registration never removes the image itself.
+naming a sandbox. To free it without destroying them, move each one
+first: the `updateTemplate` verb
+(`{"name": "<sandbox>", "template": "<another template>"}`, or `null`
+for the base image) re-homes a sandbox, and its container swaps at its
+next wake from frozen or stopped. Removing an unknown name is a no-op,
+and removing a registration never removes the image itself.
 
 ## Image requirements
 

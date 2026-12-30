@@ -75,10 +75,17 @@ export const e2bEnvdRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
       message: (error as Error).message,
     });
   });
+  // A route this face does not serve is `unimplemented`, never
+  // `not_found`: on this face not_found is about a file or a process, and
+  // both official SDKs act on it — files.exists() answered false for a
+  // file that was there and commands.kill() false for a process that was
+  // running, when the route itself was the thing missing (measured with
+  // e2b 2.31, 2026-11-20). The control plane's 501, for the same reason
+  // (control.ts).
   app.setNotFoundHandler((request, reply) => {
-    reply.code(404).send({
-      code: 'not_found',
-      message: `route ${request.method} ${request.url} not found`,
+    reply.code(501).send({
+      code: 'unimplemented',
+      message: `${request.method} ${request.url} is not implemented by Dormice`,
     });
   });
 

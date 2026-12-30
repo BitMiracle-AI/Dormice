@@ -47,6 +47,24 @@ daemon:
   slow client is served — down to a few KB/s. The hosted product would
   leave the command blocked on its output for as long as the client
   stays connected.
+- **A page opened from a download URL has no origin.** An `.html`,
+  `.svg` or `.xml` file opened in a browser tab through its
+  `downloadUrl()` renders and runs its scripts, sandboxed
+  (`Content-Security-Policy: sandbox`, with scripts, forms, popups and
+  downloads allowed): it has no cookies and no `localStorage`, and no
+  request it makes is taken for the origin's own. The door that serves
+  a download serves the console too, and a file from a sandbox must not
+  act as either. `fetch()`, `<img>`, `<video>` and a save with
+  `download=1` are untouched; a web app that needs an origin of its own
+  is served from a port — see [Ports](/docs/ports).
+- **A file call runs as the user it names.** E2B's own agent does a file
+  call as root and hands the result to the user asked for, so a
+  default-user `files.write('/opt/app/x')` succeeds there. Here the call
+  itself runs as that user: writing, listing or reading where that user
+  may not is refused, and a `files.list` deeper than one level fails
+  whole when it meets a directory it may not enter. Pass `user: 'root'`
+  for paths outside `/home/user` — which do not outlive a stop in any
+  case.
 - **Permanence stays the default.** Sandboxes created through the E2B
   surface get real deadlines, as E2B semantics demand; deadlines are
   never imposed on natively created sandboxes.
@@ -81,6 +99,10 @@ swallowed:
 The daemon reports envd `0.6.1`, so the SDK gates these on the client
 side before they ever reach the wire.
 
+Control-plane calls with no counterpart here — `updateNetwork()`,
+snapshots, volumes, template builds — are answered `501`, which the SDK
+raises as an error naming the call.
+
 Refused at `Sandbox.create` with a `400` that names the option — a
 sandbox created without what you asked for would be worse than none:
 
@@ -97,4 +119,8 @@ always required), `onTimeout: { keepMemory: false }` (memory is kept),
 `lifecycle.autoResume` (a sandbox paused by its timeout answers
 `sandbox is paused` until `connect` — traffic does not resume it),
 `network.rules` (no header is injected into a sandbox's outbound
-requests), `network.maskRequestHost` and `mcp`.
+requests) and `network.maskRequestHost`.
+
+`mcp` fails by name: with it the SDK creates the sandbox from E2B's own
+`mcp-gateway` template, which is no template here — the create answers
+`404: template 'mcp-gateway' not found`.

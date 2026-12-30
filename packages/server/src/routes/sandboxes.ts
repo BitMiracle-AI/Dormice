@@ -565,11 +565,7 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
       // the executor's honest error — accepted, not defended against.
       const row = await locks.run(name, () => wakeForUse(name));
 
-      const stopHeartbeat = startExecHeartbeat(
-        db,
-        row.id,
-        row.freezeAfterSeconds,
-      );
+      const stopHeartbeat = startExecHeartbeat(db, row);
       try {
         return await executor.exec(row.id, {
           command,
@@ -579,13 +575,6 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
         });
       } finally {
         stopHeartbeat();
-        try {
-          // The command itself was the activity: the idle countdown starts
-          // when it ends, not when it started.
-          touch(db, row.id);
-        } catch {
-          // Released mid-exec; the exec's own result or error tells the story.
-        }
       }
     },
   );

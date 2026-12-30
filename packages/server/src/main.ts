@@ -31,7 +31,7 @@ import { applyConfig } from './node-config';
 import { sweepPidsLimit } from './pids-sweep';
 import { reconcile } from './reconciler';
 import { closeWithGrace, trackConnections } from './shutdown';
-import { locallyClaimedCount, startupGuard } from './startup-guard';
+import { startupGuard } from './startup-guard';
 import { SwapManager } from './swap';
 import { Updater } from './updater';
 import { readBuildInfo } from './version';
@@ -336,7 +336,7 @@ beat();
 // against the wrong ledger, executor or data dir must refuse to start
 // instead of erasing sandboxes it merely cannot see.
 const refusal = startupGuard({
-  ledgerCount: locallyClaimedCount(listSandboxes(db)),
+  rows: listSandboxes(db),
   containers: reality.containers,
   disks: reality.disks,
   executor: config.DORMICE_EXECUTOR,

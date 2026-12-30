@@ -40,7 +40,7 @@
   "domains_copy_value_label": "Copiar",
   "domains_sandbox_card_title": "Domínio de sandbox",
   "domains_sandbox_card_desc": "O domínio curinga por trás das prévias de portas: configurado, cada porta de cada sandbox ganha o próprio endereço, e sandboxes congelados acordam com o tráfego. Vários domínios podem conviver: aliases só atendem tráfego de entrada, e endereços novos sempre usam o domínio canônico. Mora no ledger; mudanças entram em vigor imediatamente, sem reiniciar.",
-  "domains_sandbox_not_set": "Não definido — prévias de portas e E2B getHost() ficam indisponíveis.",
+  "domains_sandbox_not_set": "Não definido — as prévias de portas ficam desativadas, e o getHost() do SDK E2B devolve então um host sob e2b.app, que não é esta implantação.",
   "domains_sandbox_set": "Definir domínio de sandbox",
   "domains_sandbox_clear": "Limpar tudo",
   "domains_sandbox_dialog_title": "Definir o domínio de sandbox",

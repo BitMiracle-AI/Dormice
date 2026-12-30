@@ -1,3 +1,4 @@
+import { httpError } from '@dormice/server/http-error';
 import {
   checkInRequestSchema,
   checkInResponseSchema,
@@ -15,7 +16,6 @@ import type { Db } from '../db/db';
 import { readNodeConfig } from '../db/node-config';
 import { readConfigVersion } from '../db/settings';
 import { downReason, type Fleet, type NodeState } from '../fleet';
-import { httpError } from '../http-error';
 import { RETRY_AFTER_SECONDS } from '../raw';
 import type { Rolling } from '../rolling';
 

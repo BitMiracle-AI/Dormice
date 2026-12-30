@@ -25,10 +25,10 @@ const commitTime = git('log -1 --format=%cI');
 
 export default defineConfig({
   // Subpath entries beyond the root: mini-s3 for the e2e harness;
-  // keyed-queue, lock, shutdown, s3-store, history, updater and
-  // upgrade-relay for the gateway, which reuses the daemon's small
-  // self-contained pieces without loading its executor (the root's
-  // import graph drags dockerode, execa and the AWS SDK in).
+  // keyed-queue, lock, shutdown, s3-store, history, updater,
+  // upgrade-relay and http-error for the gateway, which reuses the
+  // daemon's small self-contained pieces without loading its executor
+  // (the root's import graph drags dockerode, execa and the AWS SDK in).
   entry: [
     'src/index.ts',
     'src/main.ts',
@@ -40,6 +40,7 @@ export default defineConfig({
     'src/history.ts',
     'src/updater.ts',
     'src/upgrade-relay.ts',
+    'src/http-error.ts',
   ],
   format: ['esm'],
   dts: true,

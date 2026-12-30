@@ -62,6 +62,7 @@ import {
   STREAM_FILE_OP_TIMEOUT_SECONDS,
   TOO_LARGE_EXIT,
   WATCH_BACKSTOP_SECONDS,
+  WATCH_LINE_LIMIT_CHARS,
   WATCH_SCRIPT,
   WRITE_FILE_SCRIPT,
 } from './docker-scripts';
@@ -820,8 +821,20 @@ export class DockerExecutor implements Executor {
     // are counted (measured the same day, files archived unsynced).
     // Archives made before the flag restore as before: only a sandbox
     // whose archive already holds more zeros than its disk stays lost.
+    //
+    // --numeric-owner, here and at the import: the owners in this tree are
+    // the sandbox's — numbers its image gives names to — and the names
+    // this host's passwd happens to have for the same numbers are nothing
+    // of the sandbox's. tar records the host's name beside each number
+    // and, unpacking as root, goes by the name wherever the host knows it:
+    // an archive unpacked on a host where that name is another number — a
+    // node replaced, an archive restored on another node — came back with
+    // every file owned by someone else, the sandbox's own home not its
+    // user's to write (measured on GNU tar 1.35, 2026-11-20). The import's
+    // half covers the archives made before the flag.
     await execa('tar', [
       '--sparse',
+      '--numeric-owner',
       '-I',
       'zstd -T0',
       '-cf',
@@ -860,10 +873,19 @@ export class DockerExecutor implements Executor {
       // instead of leaving it open, deleted, until the daemon restarts.
       pipeline(createReadStream(srcPath), meter, () => {});
       // -p as root restores the recorded owners — uid-1000 files stay
-      // uid 1000 (measured in the predecessor system).
+      // uid 1000 (measured in the predecessor system) — by number, never
+      // by this host's name for it (exportDisk has why).
       await execa(
         'tar',
-        ['-I', 'zstd', '-xpf', '-', '-C', this.mountDir(sandboxId)],
+        [
+          '--numeric-owner',
+          '-I',
+          'zstd',
+          '-xpf',
+          '-',
+          '-C',
+          this.mountDir(sandboxId),
+        ],
         { input: meter },
       );
       onProgress?.(1);
@@ -1325,7 +1347,8 @@ export class DockerExecutor implements Executor {
         AttachStdout: true,
         AttachStderr: true,
         Tty: true,
-        WorkingDir: opts.cwd,
+        // The home, as startInContainer has it.
+        WorkingDir: opts.cwd ?? '/home/user',
         Env: opts.env
           ? Object.entries(opts.env).map(([key, value]) => `${key}=${value}`)
           : undefined,
@@ -1780,13 +1803,16 @@ export class DockerExecutor implements Executor {
         `listing ${resolved} in ${sandboxId} exceeded ${LIST_OUTPUT_LIMIT_BYTES} bytes — use a smaller depth`,
       );
     }
-    return run.stdout
-      .bytes()
-      .toString('utf8')
-      .split('\0')
-      .filter((record) => record.length > 0)
-      .map(entryFromFindRecord)
-      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    // Two strings an entry: its record, then its link text
+    // (LIST_DIR_SCRIPT).
+    const parts = run.stdout.bytes().toString('utf8').split('\0');
+    const entries: SandboxEntry[] = [];
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+      entries.push(entryFromFindRecord(parts[i] as string, parts[i + 1]));
+    }
+    return entries.sort((a, b) =>
+      a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+    );
   }
 
   async statEntry(
@@ -1876,9 +1902,6 @@ export class DockerExecutor implements Executor {
       outputCap: EXEC_OUTPUT_LIMIT_BYTES,
       user,
     });
-    if (run.exitCode === NO_SUCH_FILE_EXIT) {
-      throw new FileNotFoundError(`no such file: ${resolved}`);
-    }
     if (run.exitCode !== 0) {
       throw new Error(
         `removing ${resolved} in ${sandboxId} failed (exit ${run.exitCode}): ${run.stderr.text().trim()}`,
@@ -1918,12 +1941,28 @@ export class DockerExecutor implements Executor {
       pending += chunk.toString('utf8');
       while (true) {
         const eol = pending.indexOf('\n');
+        // The program printing here is the sandbox's own file, and what it
+        // prints is kept until a line ends, or until the watch stands
+        // (WATCH_LINE_LIMIT_CHARS has what keeping all of it cost). The
+        // throw ends the pump, and with it the reading.
+        if (
+          (eol === -1 ? pending.length : eol) > WATCH_LINE_LIMIT_CHARS ||
+          setupText.length > WATCH_LINE_LIMIT_CHARS
+        ) {
+          pending = '';
+          throw new Error(
+            `the watcher on ${resolved} printed more than ${WATCH_LINE_LIMIT_CHARS} characters ${
+              established ? 'without ending a line' : 'before its watches stood'
+            } — not inotifywait's output`,
+          );
+        }
         if (eol === -1) return;
         const line = pending.slice(0, eol);
         pending = pending.slice(eol + 1);
         if (!established) {
           if (line.includes('Watches established.')) {
             established = true;
+            setupText = '';
             markReady();
           } else {
             setupText += `${line}\n`;
@@ -1976,8 +2015,12 @@ export class DockerExecutor implements Executor {
           `inotifywait is not in this sandbox's image — rebuild it from images/Dockerfile (it installs inotify-tools) to enable watch`,
         );
       }
+      // A watcher whose stream broke has no exit code to report: what
+      // broke it is the reason.
       throw new Error(
-        `starting watcher on ${resolved} in ${sandboxId} failed (exit ${outcome.exitCode}): ${`${setupText}${stderr.text()}`.trim()}`,
+        `starting watcher on ${resolved} in ${sandboxId} failed (${
+          outcome.error?.message ?? `exit ${outcome.exitCode}`
+        }): ${`${setupText}${stderr.text()}`.trim().slice(0, 2048)}`,
       );
     }
 
@@ -2094,7 +2137,15 @@ export class DockerExecutor implements Executor {
         AttachStdin: spec.stdin !== undefined,
         AttachStdout: true,
         AttachStderr: true,
-        WorkingDir: spec.workingDir,
+        // A command given no directory runs in the home — the sandbox's
+        // disk, and the base relative file paths resolve against
+        // (resolveSandboxPath). Left to the engine it was the image's
+        // WORKDIR: the same place on the stock image, and wherever a
+        // template's Dockerfile last pointed it on any other — a command
+        // there wrote its relative paths into the container layer, gone
+        // at the shell's next birth, where the file verbs then looked for
+        // them in the home (measured on a plain container, 2026-11-20).
+        WorkingDir: spec.workingDir ?? '/home/user',
         Env: spec.env
           ? Object.entries(spec.env).map(([key, value]) => `${key}=${value}`)
           : undefined,
@@ -2355,8 +2406,15 @@ export class DockerExecutor implements Executor {
   private async teardownDisk(sandboxId: string): Promise<void> {
     const img = this.imagePath(sandboxId);
     const mnt = this.mountDir(sandboxId);
-    assertInside(this.opts.dataDir, img);
-    assertInside(this.opts.dataDir, mnt);
+    // Each inside its own directory, not merely under dataDir: the id comes
+    // off a file name (listDisks), and the ids "" and "." — a stray file
+    // named `.img` or `..img` beside the disks — make the mount point
+    // `mnt/` itself, the parent of every sandbox's mount: the rm below
+    // then went through each mounted disk as root (staged on a temp
+    // directory, 2026-11-20: the startup reconcile took both sandboxes'
+    // files with the stray).
+    assertInside(path.join(this.opts.dataDir, 'disks'), img);
+    assertInside(path.join(this.opts.dataDir, 'mnt'), mnt);
     // Unmount may fail because nothing is mounted (e.g. after a reboot);
     // that is fine — the goal is only that rm below removes a plain dir.
     await execa('umount', [mnt], { reject: false });

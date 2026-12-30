@@ -78,10 +78,13 @@ sandbox.commands.run("echo hello")
 
 `Sandbox.create` makes a fresh sandbox each time (faithful E2B semantics).
 To get Dormice's idempotent acquire through the E2B surface, pass
-`metadata: { name: 'my-project' }` — the same name then always returns
-the same sandbox with its files intact. E2B `timeoutMs` deadlines are real:
-at the deadline the sandbox is killed, or parked with
-`lifecycle: { onTimeout: 'pause' }` and revived by `connect`.
+`metadata: { name: 'my-project' }` — the same name then returns the same
+sandbox with its files intact, for as long as it lives. E2B `timeoutMs`
+deadlines are real, named or not (five minutes by default): at the
+deadline the sandbox is killed, disk and all, and its name starts over
+with an empty one. Create it with `lifecycle: { onTimeout: 'pause' }` to
+keep it: the deadline then parks it, and the next create under the name,
+or a `connect`, revives it.
 
 ## Native API — one POST route per verb
 
@@ -204,7 +207,7 @@ process does **not** keep its sandbox warm — a resident sandbox means
 
 ## Gotchas
 
-- **Keep the API token hexadecimal.** The Python E2B SDK validates
+- **Keep the API token hexadecimal.** The official E2B SDKs validate
   `e2b_[0-9a-f]+` client-side; other characters fail before any request.
 - **Bring a patient HTTP client.** `execCommand` sends response headers
   only when the command finishes — legally hours later. Node's undici ships

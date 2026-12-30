@@ -103,14 +103,14 @@ describe('askEach', () => {
       };
     };
     const merged = await askEach(fleet, ask, {
-      verb: (node) => `list?node=${node.id}`,
+      verb: 'list?page=2',
       body: {},
       schema: answerSchema,
       now: NOW,
     });
     expect(asked).toEqual([
-      { id: 'c', verb: 'list?node=c', timeoutMs: MERGE_TIMEOUT_MS },
-      { id: 'a', verb: 'list?node=a', timeoutMs: MERGE_TIMEOUT_MS },
+      { id: 'c', verb: 'list?page=2', timeoutMs: MERGE_TIMEOUT_MS },
+      { id: 'a', verb: 'list?page=2', timeoutMs: MERGE_TIMEOUT_MS },
     ]);
     expect(merged.answers.map((a) => a.node.id)).toEqual(['a']);
     expect(merged.answers[0]?.value).toEqual({ items: ['a-1'] });

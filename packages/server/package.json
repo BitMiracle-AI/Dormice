@@ -41,6 +41,10 @@
     "./upgrade-relay": {
       "types": "./dist/upgrade-relay.d.ts",
       "default": "./dist/upgrade-relay.js"
+    },
+    "./http-error": {
+      "types": "./dist/http-error.d.ts",
+      "default": "./dist/http-error.js"
     }
   },
   "files": [

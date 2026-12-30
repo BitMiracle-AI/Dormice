@@ -23,7 +23,7 @@ export function LifecycleCountdown({ sandbox }: { sandbox: Sandbox }) {
   if (!step) return null;
 
   return (
-    <span className="text-sm tabular-nums text-muted-foreground">
+    <span className="shrink-0 whitespace-nowrap text-sm tabular-nums text-muted-foreground">
       {step.remainingSeconds === null
         ? m.sandboxes_never_action({ action: policyActionLabel(step.action) })
         : step.remainingSeconds === 0

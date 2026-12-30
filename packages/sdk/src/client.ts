@@ -85,15 +85,31 @@ import { Agent, fetch, type Response } from 'undici';
 // clocks off; the AbortSignal in rpc() is the one deadline that counts.
 const dispatcher = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
 
+/**
+ * The deadline of the four file verbs when the caller has named none:
+ * their time is the link's and not the daemon's. The largest body the
+ * daemon takes — 48 MiB, 64 MB as the base64 it travels in — is ten
+ * minutes' work for a link of about 1 Mbit/s. Under the 30 s of a
+ * control call, a file near the 16 MiB cap got through nothing slower
+ * than 6 Mbit/s, and failed at the same point on every retry — with no
+ * way out for `dor sandbox push` and `pull`, which name no timeout
+ * (measured 2026-11-19 through a 500 KB/s relay: a 16 MiB push and pull
+ * were both cut at 30 s, 8 MiB went through in 23 s).
+ */
+const FILE_TRANSFER_TIMEOUT_MS = 10 * 60_000;
+
 export interface DormiceOptions {
   /** Base URL of the gateway, the fleet's door, e.g. `http://127.0.0.1:3677`. */
   endpoint: string;
   /** The fleet's DORMICE_API_TOKEN, or an API key minted at the gateway. */
   token: string;
   /**
-   * Per-request timeout. Without one, a wedged daemon would hang the
-   * caller forever. 30s covers the slowest honest answer (waking a stopped
-   * sandbox takes seconds; restores return `restoring` immediately).
+   * Per-request timeout: without one, a wedged daemon would hang the
+   * caller forever. Named, it bounds every call but a command, whose
+   * deadline is its own timeout. Left out, a call is given 30s — the
+   * slowest honest answer is seconds away (waking a stopped sandbox;
+   * restores return `restoring` immediately) — and a file transfer ten
+   * minutes, its time being the link's.
    */
   timeoutMs?: number;
 }
@@ -163,11 +179,13 @@ export class Dormice {
   private readonly endpoint: string;
   private readonly token: string;
   private readonly timeoutMs: number;
+  private readonly fileTimeoutMs: number;
 
   constructor(options: DormiceOptions) {
     this.endpoint = options.endpoint.replace(/\/+$/, '');
     this.token = options.token;
     this.timeoutMs = options.timeoutMs ?? 30_000;
+    this.fileTimeoutMs = options.timeoutMs ?? FILE_TRANSFER_TIMEOUT_MS;
   }
 
   /**
@@ -668,24 +686,27 @@ export class Dormice {
   /**
    * Writes a batch of files into the sandbox behind a name, waking a
    * cold sandbox first. Parents are created, existing files overwritten.
-   * Per-file cap is 16 MiB — content travels as base64 inside JSON; a big
-   * batch on a slow link may need a larger client `timeoutMs`.
+   * Per-file cap is 16 MiB — content travels as base64 inside JSON.
    */
   async writeFiles(
     name: string,
     files: FileToWrite[],
   ): Promise<WriteFilesResponse> {
-    const data = await this.rpc('writeFiles', {
-      name,
-      files: files.map((file) => ({
-        path: file.path,
-        contentBase64: Buffer.from(
-          typeof file.content === 'string'
-            ? new TextEncoder().encode(file.content)
-            : file.content,
-        ).toString('base64'),
-      })),
-    });
+    const data = await this.rpc(
+      'writeFiles',
+      {
+        name,
+        files: files.map((file) => ({
+          path: file.path,
+          contentBase64: Buffer.from(
+            typeof file.content === 'string'
+              ? new TextEncoder().encode(file.content)
+              : file.content,
+          ).toString('base64'),
+        })),
+      },
+      this.fileTimeoutMs,
+    );
     return writeFilesResponseSchema.parse(data);
   }
 
@@ -698,15 +719,19 @@ export class Dormice {
     path: string,
     content: string | Uint8Array,
   ): Promise<WriteFileResponse> {
-    const data = await this.rpc('writeFile', {
-      name,
-      path,
-      contentBase64: Buffer.from(
-        typeof content === 'string'
-          ? new TextEncoder().encode(content)
-          : content,
-      ).toString('base64'),
-    });
+    const data = await this.rpc(
+      'writeFile',
+      {
+        name,
+        path,
+        contentBase64: Buffer.from(
+          typeof content === 'string'
+            ? new TextEncoder().encode(content)
+            : content,
+        ).toString('base64'),
+      },
+      this.fileTimeoutMs,
+    );
     return writeFileResponseSchema.parse(data);
   }
 
@@ -715,7 +740,7 @@ export class Dormice {
    * is refused by the daemon (413), never truncated.
    */
   async readFile(name: string, path: string): Promise<ReadFileResult> {
-    const data = await this.rpc('readFile', { name, path });
+    const data = await this.rpc('readFile', { name, path }, this.fileTimeoutMs);
     const parsed = readFileResponseSchema.parse(data);
     return {
       path: parsed.path,
@@ -730,7 +755,11 @@ export class Dormice {
    * capped at 48 MiB by the daemon (413).
    */
   async readFiles(name: string, paths: string[]): Promise<ReadFileResult[]> {
-    const data = await this.rpc('readFiles', { name, paths });
+    const data = await this.rpc(
+      'readFiles',
+      { name, paths },
+      this.fileTimeoutMs,
+    );
     return readFilesResponseSchema.parse(data).files.map((file) => ({
       path: file.path,
       content: new Uint8Array(Buffer.from(file.contentBase64, 'base64')),

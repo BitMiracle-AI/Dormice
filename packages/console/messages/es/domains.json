@@ -40,7 +40,7 @@
   "domains_copy_value_label": "Copiar",
   "domains_sandbox_card_title": "Dominio de sandbox",
   "domains_sandbox_card_desc": "El dominio comodín detrás de las vistas previas de puertos: una vez configurado, cada puerto de cada sandbox tiene su propia dirección, y los sandboxes congelados despiertan con el tráfico. Pueden convivir varios dominios: los alias solo atienden tráfico entrante, y las direcciones nuevas siempre usan el dominio canónico. Vive en el libro de registro; los cambios se aplican de inmediato, sin reiniciar.",
-  "domains_sandbox_not_set": "Sin configurar — las vistas previas de puertos y E2B getHost() no están disponibles.",
+  "domains_sandbox_not_set": "Sin configurar — las vistas previas de puertos están desactivadas, y getHost() del SDK de E2B devuelve entonces un host bajo e2b.app, que no es este despliegue.",
   "domains_sandbox_set": "Definir dominio de sandbox",
   "domains_sandbox_clear": "Borrar todo",
   "domains_sandbox_dialog_title": "Definir el dominio de sandbox",

@@ -54,21 +54,44 @@ export function isEnvdFilesForm(
 
 /**
  * The one upgrade a sandbox's port proxy takes: a WebSocket handshake — a
- * GET that offers `websocket` (RFC 6455 §4.1) — for a port of the
- * sandbox's own, which the browser-direct file form is not. Judged here
- * for both doors, so what one takes as an upgrade the other does too.
- * Every other offer is declined and its request proxied as the plain
- * request it also is: `curl --http2` and the JDK's HttpClient offer h2c
- * with every plain request, bodies included, and the app behind the
+ * GET that offers `websocket` and carries no body (RFC 6455 §4.1) — for a
+ * port of the sandbox's own, which the browser-direct file form is not.
+ * Judged here for both doors, so what one takes as an upgrade the other
+ * does too. Every other offer is declined and its request proxied as the
+ * plain request it also is: `curl --http2` and the JDK's HttpClient offer
+ * h2c with every plain request, bodies included, and the app behind the
  * proxy answers them in HTTP/1.1 either way.
+ *
+ * No body, because a handshake's is nobody's to carry: an upgrade is
+ * handed over at the end of its head, the relay replays that head — the
+ * declared length with it — and the bytes that follow are the tunnel's,
+ * sent on only once there is one. So an app that reads a request's body
+ * before it answers — any server that parses JSON does — waited for five
+ * bytes it was never going to be sent, and the caller, by then gone, had
+ * both doors' connections and the sandbox's idle clock held until the
+ * app gave up on its own: five minutes for a stock Node server, 500 such
+ * handshakes from a caller with no credential, 257 bytes each (measured
+ * 2026-11-20, and through Caddy, which cannot tell the door the caller
+ * left once a byte follows the request). As a plain request the body
+ * travels, the app answers, and the caller's going is heard.
  */
 export function isSandboxWebSocket(
   port: number,
-  req: { method?: string; url?: string; headers: { upgrade?: string } },
+  req: {
+    method?: string;
+    url?: string;
+    headers: {
+      upgrade?: string;
+      'content-length'?: string;
+      'transfer-encoding'?: string;
+    };
+  },
 ): boolean {
   return (
     req.method === 'GET' &&
     req.headers.upgrade?.toLowerCase() === 'websocket' &&
+    (req.headers['content-length'] ?? '0') === '0' &&
+    req.headers['transfer-encoding'] === undefined &&
     !isEnvdFilesForm(port, req.url)
   );
 }

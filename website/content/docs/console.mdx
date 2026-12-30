@@ -9,7 +9,8 @@ from the same API documented in this section, and it follows the same
 rule: **watching never wakes a sandbox; using one does, and only behind
 an explicit click.**
 
-(The console UI is currently Chinese-language.)
+(The console UI comes in ten languages. It follows the browser's, and
+the sidebar and the sign-in page carry a switcher.)
 
 ## Signing in
 
@@ -95,7 +96,7 @@ middle, and a monitor rail on the right, with draggable dividers:
 Register a name for an image, re-register to re-point it — the console's
 form is the same [upgrade front door](/docs/templates) as
 `dor template add`. Deleting a template a sandbox still uses is refused
-with the daemon's own message naming the sandboxes.
+with the gateway's own message naming the sandboxes.
 
 ## API keys
 
@@ -133,19 +134,24 @@ Three more pages round out the operator view:
 - **Settings** — two halves. The operational knobs (default resources
   for new sandboxes, default lifecycle policy, and the S3
   [archive store](/docs/archiving)) live in the platform's database and
-  are edited right here, taking effect immediately — no restart, no
-  sandbox touched. The extra managed
+  are edited right here, taking effect without a restart. One of them
+  reaches existing sandboxes: a changed default CPU or memory is taken
+  by every sandbox without a size of its own at its next wake, with a
+  container swap ([details](/docs/configuration#per-sandbox-resources)).
+  The extra managed
   [swap](/docs/core-concepts#swap-and-freezing) a machine keeps is that
   machine's own setting, edited per node. The archive store card probes the bucket with a real write-read-delete
   round trip before saving, never shows the keys back, and refuses to
   move or clear the store while sandboxes are archived in it. Everything
   else is the effective environment configuration, read-only, with
   secrets shown as present-or-absent only; changing those happens in
-  `/etc/dormice/env` plus a restart, never from the browser.
+  `/etc/dormice/gateway.env` plus a restart of the gateway, never from
+  the browser.
 - **Settings** also carries the fleet's **base image** row: the image a
   template-less sandbox boots from, re-pointed here (push the new image
   to the fleet registry first; every node pulls it ahead and swaps each
-  template-less sandbox at its next cold wake).
+  template-less sandbox onto it at its next wake from frozen or stopped —
+  a frozen one's suspended processes end with the old container).
 - **Version** — the build the gateway is running (a git commit — trunk
   commit titles are the changelog) compared against the latest, with a
   one-click [fleet upgrade](/docs/upgrading#upgrade-a-fleet) and live

@@ -29,7 +29,7 @@ their own sysctl.d file, which is why doctor reads the live value.
 
 It refuses loudly and on purpose — each message names its situation:
 
-- **"another daemon holds the ledger"** — the database carries an
+- **"another daemon is already running against …"** — the database carries an
   exclusive lock; one daemon per machine is enforced, not suggested.
   The lock dies with the process, so there is no stale-lock cleanup.
 - **Empty database, but sandbox containers exist** — almost always a
@@ -37,9 +37,9 @@ It refuses loudly and on purpose — each message names its situation:
   directory. Starting anyway would make the reconciler destroy every
   "orphan" container — so it won't. Fix the path, or clean the
   leftovers up by hand if they really are debris.
-- **Database has sandboxes, but Docker shows none** — the mirror image:
-  wrong machine or wrong data directory; starting would wipe the
-  records.
+- **Database has sandboxes, but not one of their disks is here** — the
+  mirror image: wrong data directory or wrong machine; starting would
+  wipe the records.
 - **Relative paths in docker mode** — refused outright, because a
   relative DB path is how the first situation happens.
 
@@ -156,10 +156,12 @@ frozen or stopped ones at their next wake.
 
 ## E2B `watchDir` refuses to start
 
-The sandbox image predates `inotify-tools`. Rebuild the image from
-`images/Dockerfile`, point `DORMICE_BASE_IMAGE` at the new tag, and
-[rebuild](/docs/upgrading) the sandboxes that need watching. Doctor's
-image probe warns about exactly this.
+The sandbox image predates `inotify-tools`. Build a new base image from
+`images/Dockerfile`, push it and re-point the fleet's base image at it
+([Upgrade sandbox images](/docs/upgrading#upgrade-sandbox-images)), and
+rebuild the sandboxes that need watching. (Editing `DORMICE_BASE_IMAGE`
+in an env file changes nothing on an installed machine — there it is a
+first-boot seed.) Doctor's image probe warns about exactly this.
 
 ## Creating from a template fails: "image … is not on this host"
 

@@ -5,7 +5,10 @@ import type Docker from 'dockerode';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EXEC_END_SILENCE_SECONDS, VERB_DEADLINE_SECONDS } from './deadline';
 import { DockerExecutor, rootfsBytesOf } from './docker';
-import { FILE_OP_TIMEOUT_SECONDS } from './docker-scripts';
+import {
+  FILE_OP_TIMEOUT_SECONDS,
+  WATCH_LINE_LIMIT_CHARS,
+} from './docker-scripts';
 import { END_PROBE_MS } from './docker-streams';
 
 /**
@@ -21,6 +24,8 @@ import { END_PROBE_MS } from './docker-streams';
 /** One exec as the stub hands it out: its stream and what inspect says. */
 interface StubExec {
   cmd: string[];
+  /** The directory the exec was created with. */
+  workingDir?: string;
   stream: PassThrough;
   info: { Running: boolean; ExitCode: number | null; Pid: number };
   /**
@@ -56,9 +61,10 @@ function stubDocker(
             HostConfig: { NanoCpus: 1e9, PidsLimit: 4096 },
           };
         },
-        async exec(opts: { Cmd: string[] }) {
+        async exec(opts: { Cmd: string[]; WorkingDir?: string }) {
           const exec: StubExec = {
             cmd: opts.Cmd,
+            workingDir: opts.WorkingDir,
             stream: new PassThrough(),
             // A pid no host process has: on Linux /proc says gone, so a
             // process dockerd still calls running has ended (off Linux
@@ -138,6 +144,74 @@ describe('DockerExecutor exec pipeline', () => {
     ]);
     end(exec, 0);
     await expect(made).resolves.toBe(true);
+  });
+
+  it("a command given no directory runs in the home, whatever the image's WORKDIR; one given a directory runs there — a terminal too", async () => {
+    const { docker, execs } = stubDocker();
+    const subject = executor(docker);
+    const plain = subject.exec('box', { command: 'pwd', timeoutSeconds: 5 });
+    end(await started(execs, 0), 0);
+    await plain;
+    const placed = subject.exec('box', {
+      command: 'pwd',
+      cwd: '/tmp',
+      timeoutSeconds: 5,
+    });
+    end(await started(execs, 1), 0);
+    await placed;
+    const terminal = await subject.execStream('box', {
+      pty: { cols: 80, rows: 24 },
+      timeoutSeconds: 5,
+      onStdout: () => {},
+      onStderr: () => {},
+    });
+    end(await started(execs, 2), 0);
+    await terminal.wait();
+    expect(execs.map((exec) => exec.workingDir)).toEqual([
+      '/home/user',
+      '/tmp',
+      '/home/user',
+    ]);
+  });
+
+  it('a listing is read the way its script prints it: two NUL-ended strings an entry — the record, then the link text — whatever bytes a name holds', async () => {
+    // The script runs only inside a sandbox, and its parser only on what
+    // it prints: the pair is pinned here from both ends, so that one
+    // changed without the other shows on any machine, not on a Linux
+    // docker host alone.
+    const { docker, execs } = stubDocker();
+    const listing = executor(docker).listDir('box', '/home/user', 1);
+    const exec = await started(execs, 0);
+    expect(exec.cmd[exec.cmd.indexOf('-c') + 1]).toContain("%p\\0%l\\0'");
+    const record = (kind: string, path: string) =>
+      `${kind}\t4096\t1763600000.5\t755\tuser\tuser\t${path}`;
+    exec.stream.write(
+      stdoutFrame(
+        [
+          [record('d', '/home/user/src'), ''],
+          [record('f', '/home/user/new\nline'), ''],
+          [record('d', '/home/user/latest'), 'runs/2026-11-20'],
+          [record('f', '/home/user/a\tb'), ''],
+          [record('N', '/home/user/dangling'), 'no\nwhere'],
+        ]
+          .map(([entry, link]) => `${entry}\0${link}\0`)
+          .join(''),
+      ),
+    );
+    end(exec, 0);
+    expect(
+      (await listing).map((entry) => [
+        entry.name,
+        entry.type,
+        entry.symlinkTarget,
+      ]),
+    ).toEqual([
+      ['a\tb', 'file', undefined],
+      ['dangling', 'other', '/home/user/no\nwhere'],
+      ['latest', 'dir', '/home/user/runs/2026-11-20'],
+      ['new\nline', 'file', undefined],
+      ['src', 'dir', undefined],
+    ]);
   });
 
   it('an exec whose end dockerd never reports rejects past its deadline plus the grace, destroying its stream, and the next exec runs', async () => {
@@ -523,6 +597,86 @@ describe('DockerExecutor exec pipeline', () => {
     await expect(watching).rejects.toThrow(
       'failed (exit 1): Failed to watch /home/user; upper limit reached',
     );
+  });
+
+  // The sandbox has root: the `inotifywait` the script runs is the
+  // sandbox's own file, and what it prints is this daemon's to parse.
+  const watchOf = (docker: Docker, onEnd: (error?: Error) => void) => {
+    const events: string[] = [];
+    const watching = executor(docker).watchDir('box', {
+      path: '/home/user',
+      recursive: true,
+      onEvent: (event) => {
+        events.push(event.name);
+      },
+      onEnd,
+    });
+    return { watching, events };
+  };
+
+  it('a watcher that prints without ending a line is not inotifywait: the watch ends at the bound and its stream is let go', async () => {
+    const { docker, execs } = stubDocker();
+    let ended!: (error?: Error) => void;
+    const end_ = new Promise<Error | undefined>((resolve) => {
+      ended = resolve;
+    });
+    const { watching } = watchOf(docker, ended);
+    const exec = await started(execs, 0);
+    exec.stream.write(stdoutFrame('Watches established.\n'));
+    await watching;
+    // Chunks the size inotifywait's pipe hands over, none with a newline.
+    const frame = stdoutFrame('a'.repeat(1024));
+    for (let sent = 0; sent <= WATCH_LINE_LIMIT_CHARS; sent += 1024) {
+      exec.stream.write(frame);
+    }
+    expect((await end_)?.message).toMatch(/without ending a line/);
+    // The pump's throw let the attach stream go: nothing more is read.
+    expect(exec.stream.destroyed).toBe(true);
+  });
+
+  it('a line longer than the bound never becomes an event, however it is chunked', async () => {
+    const { docker, execs } = stubDocker();
+    let ended!: (error?: Error) => void;
+    const end_ = new Promise<Error | undefined>((resolve) => {
+      ended = resolve;
+    });
+    const { watching, events } = watchOf(docker, ended);
+    const exec = await started(execs, 0);
+    // Whole in one frame: dockerd's frames reach 32 KiB.
+    exec.stream.write(
+      stdoutFrame(
+        `Watches established.\nCREATE|/home/user/ok\nCREATE|/home/user/${'p'.repeat(WATCH_LINE_LIMIT_CHARS)}\n`,
+      ),
+    );
+    await watching;
+    expect((await end_)?.message).toMatch(/without ending a line/);
+    expect(events).toEqual(['ok']);
+  });
+
+  it('a watcher that keeps talking and never says its watches stand is refused at the bound', async () => {
+    const { docker, execs } = stubDocker();
+    const { watching } = watchOf(docker, () => {});
+    const exec = await started(execs, 0);
+    const lines = stdoutFrame('still setting up\n'.repeat(64));
+    for (let sent = 0; sent <= WATCH_LINE_LIMIT_CHARS; sent += lines.length) {
+      exec.stream.write(lines);
+    }
+    await expect(watching).rejects.toThrow(/before its watches stood/);
+    expect(exec.stream.destroyed).toBe(true);
+  });
+
+  it('the longest line inotifywait can print passes: a path at PATH_MAX under a name at NAME_MAX', async () => {
+    const { docker, execs } = stubDocker();
+    const { watching, events } = watchOf(docker, () => {});
+    const exec = await started(execs, 0);
+    const name = `${'d/'.repeat(1900)}${'n'.repeat(255)}`;
+    exec.stream.write(
+      stdoutFrame(
+        `Setting up watches.  Beware: since -r was given, this may take a while!\nWatches established.\nCREATE,ISDIR|/home/user/${name}\n`,
+      ),
+    );
+    await watching;
+    await vi.waitFor(() => expect(events).toEqual([name]));
   });
 });
 

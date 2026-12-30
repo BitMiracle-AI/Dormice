@@ -40,7 +40,7 @@
   "domains_copy_value_label": "复制",
   "domains_sandbox_card_title": "沙箱域名",
   "domains_sandbox_card_desc": "端口预览的泛域名:配好后每个沙箱的端口都有自己的网址,冻结的沙箱来流量自动唤醒。可以配多个域名:别名只负责接入站流量,新网址恒用规范域名。住在账本里,改了立即生效,不用重启。",
-  "domains_sandbox_not_set": "未设置 — 端口预览与 E2B getHost() 不可用。",
+  "domains_sandbox_not_set": "未设置 — 端口预览不可用;此时 E2B SDK 的 getHost() 会给出 e2b.app 下的地址,那不是这套部署。",
   "domains_sandbox_set": "设置沙箱域名",
   "domains_sandbox_clear": "全部清除",
   "domains_sandbox_dialog_title": "设置沙箱域名",

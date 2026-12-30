@@ -434,6 +434,111 @@ describe('sandbox port proxy', () => {
     expect(outcome).toBe('closed');
   });
 
+  it("an app's response head reaches the client when the app sends it, not with the first byte of its body — an event stream reads as open before its first event, and its header bytes above ASCII are the ones the app sent", async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    // The head now, the first event four hundred milliseconds on.
+    await socketApp(t, (socket) => {
+      socket.write(
+        Buffer.from(
+          'HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nx-title: 报告\r\ntransfer-encoding: chunked\r\n\r\n',
+        ),
+      );
+      setTimeout(() => socket.end('6\r\ndata:1\r\n0\r\n\r\n'), 400);
+    });
+    const started = Date.now();
+    const seen = await new Promise<{ headMs: number; bytes: Buffer }>(
+      (resolve) => {
+        const chunks: Buffer[] = [];
+        let headMs = -1;
+        const socket = net.connect(t.port, '127.0.0.1', () =>
+          socket.write(
+            `GET /events HTTP/1.1\r\nHost: 8000-${sandboxId}.${DOMAIN}\r\nConnection: close\r\n\r\n`,
+          ),
+        );
+        socket.on('error', () => {});
+        socket.on('data', (chunk: Buffer) => {
+          chunks.push(chunk);
+          if (headMs < 0 && Buffer.concat(chunks).includes('\r\n\r\n')) {
+            headMs = Date.now() - started;
+          }
+        });
+        socket.on('close', () =>
+          resolve({ headMs, bytes: Buffer.concat(chunks) }),
+        );
+      },
+    );
+    expect(seen.headMs).toBeGreaterThanOrEqual(0);
+    expect(seen.headMs).toBeLessThan(300);
+    expect(seen.bytes.includes(Buffer.from('x-title: 报告\r\n'))).toBe(true);
+    expect(seen.bytes.toString('latin1')).toMatch(/data:1/);
+  });
+
+  it("what an app says of its own connection stays behind: the answer leaves on this server's connection, with this server's word on how long it is kept", async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    await socketApp(t, (socket) => {
+      socket.end(
+        'HTTP/1.1 200 OK\r\ncontent-length: 2\r\nConnection: keep-alive\r\nKeep-Alive: timeout=60\r\nx-app: kept\r\n\r\nok',
+      );
+    });
+    // A keep-alive request, as the gateway's pool sends one: the answer's
+    // head is all that is read, and the pool believes what it says.
+    const head = await new Promise<string>((resolve) => {
+      let text = '';
+      const socket = net.connect(t.port, '127.0.0.1', () =>
+        socket.write(
+          `GET / HTTP/1.1\r\nHost: 8000-${sandboxId}.${DOMAIN}\r\n\r\n`,
+        ),
+      );
+      socket.on('error', () => {});
+      socket.on('data', (chunk: Buffer) => {
+        text += chunk.toString('latin1');
+        if (text.endsWith('ok')) {
+          socket.destroy();
+          resolve(text.toLowerCase());
+        }
+      });
+    });
+    expect(head).toContain('x-app: kept');
+    expect(head).not.toContain('timeout=60');
+    // This server's own word on the connection, which it keeps.
+    expect(head).toMatch(/keep-alive: timeout=\d+/);
+  });
+
+  it('a handshake for a sandbox that is not there is refused and closed, a client that keeps sending and keeps its side open included', async () => {
+    const t = await listeningApp();
+    let text = '';
+    const closed = await new Promise<boolean>((resolve) => {
+      const socket = net.connect(
+        { port: t.port, host: '127.0.0.1', allowHalfOpen: true },
+        () => {
+          socket.write(
+            `GET /ws HTTP/1.1\r\nHost: 8000-00000000-0000-4000-8000-000000000000.${DOMAIN}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+          );
+          // Bytes nobody reads, in a write of their own.
+          setTimeout(() => socket.write(Buffer.alloc(200_000, 0x61)), 20);
+        },
+      );
+      // Whether the door's side is gone is told by a write that has
+      // nowhere left to go.
+      const more = setInterval(() => socket.write('more'), 100);
+      const done = (outcome: boolean) => {
+        clearInterval(more);
+        socket.destroy();
+        resolve(outcome);
+      };
+      socket.on('data', (chunk) => {
+        text += chunk.toString('latin1');
+      });
+      socket.on('error', () => done(true));
+      socket.on('close', () => done(true));
+      setTimeout(() => done(false), 2_000);
+    });
+    expect(text).toMatch(/^HTTP\/1\.1 502 Bad Gateway\r\n/);
+    expect(closed).toBe(true);
+  });
+
   it('names an archived sandbox instead of failing: traffic does not start a restore', async () => {
     const t = await listeningApp();
     const sandboxId = await createSandbox(t.port);
@@ -696,6 +801,37 @@ describe('sandbox port proxy', () => {
       expect(answers[1]).toMatch(/^HTTP\/1\.1 200 /);
       expect(answers[1]).toContain('"status":"ok"');
 
+      // A WebSocket handshake that declares a body is no handshake: taken
+      // as an upgrade, its head was replayed with the length it declared
+      // and the body never sent on, and an app that reads a body before
+      // it answers — this one — waited for it, the door's connections
+      // held with it. As a request the body travels and the app answers.
+      seen.length = 0;
+      const bodied = await twoOnOneSocket(
+        t.port,
+        `GET /page HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+        'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+      );
+      const bodiedAnswers = bodied.text.split(/(?=HTTP\/1\.1 \d{3} )/);
+      expect(bodiedAnswers).toHaveLength(2);
+      expect(bodiedAnswers[0]).toMatch(/^HTTP\/1\.1 200 /);
+      expect(bodiedAnswers[0]).toContain('from the app');
+      expect(seen).toEqual([{ upgrade: undefined, body }]);
+      expect(bodiedAnswers[1]).toContain('"status":"ok"');
+      // …and so is one whose body is chunked: the same body, its length
+      // said the other way.
+      seen.length = 0;
+      const chunked = await twoOnOneSocket(
+        t.port,
+        `GET /page HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nTransfer-Encoding: chunked\r\n\r\n${body.length.toString(16)}\r\n${body}\r\n0\r\n\r\n`,
+        'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+      );
+      const chunkedAnswers = chunked.text.split(/(?=HTTP\/1\.1 \d{3} )/);
+      expect(chunkedAnswers).toHaveLength(2);
+      expect(chunkedAnswers[0]).toMatch(/^HTTP\/1\.1 200 /);
+      expect(seen).toEqual([{ upgrade: undefined, body }]);
+      expect(chunkedAnswers[1]).toContain('"status":"ok"');
+
       // The browser-direct file form takes no upgrade either: a handshake
       // on it is a request at the signed door, which wants a signature.
       const direct = await twoOnOneSocket(
@@ -709,6 +845,48 @@ describe('sandbox port proxy', () => {
       expect(directAnswers[1]).toContain('"status":"ok"');
     },
   );
+
+  it('a proxied connection keeps its sandbox warm exactly as long as it lasts — a WebSocket and a request alike', async () => {
+    const t = await listeningApp();
+    const sandboxId = await createSandbox(t.port);
+    // freeze:1 → a heartbeat every 500ms while a use lasts.
+    t.db
+      .update(sandboxes)
+      .set({ freezeAfterSeconds: 1 })
+      .where(eq(sandboxes.id, sandboxId))
+      .run();
+    const lastActiveAt = () => findById(t.db, sandboxId)?.lastActiveAt ?? '';
+    const pause = (ms: number) =>
+      new Promise((resolve) => setTimeout(resolve, ms));
+
+    // A WebSocket, open and silent: the clock moves while it is.
+    const socket = net.connect(t.port, '127.0.0.1', () =>
+      socket.write(
+        `GET /ws HTTP/1.1\r\nHost: 5173-${sandboxId}.${DOMAIN}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+      ),
+    );
+    socket.on('error', () => {});
+    await new Promise<void>((resolve) => socket.once('data', () => resolve()));
+    const opened = lastActiveAt();
+    await pause(700);
+    expect(Date.parse(lastActiveAt())).toBeGreaterThan(Date.parse(opened));
+    // Closed: one last touch, and then the idle countdown runs.
+    socket.destroy();
+    await pause(100);
+    const closed = lastActiveAt();
+    await pause(700);
+    expect(lastActiveAt()).toBe(closed);
+
+    // A request: over when it is answered, and nothing touches after.
+    expect(
+      (await rawGet(t.port, '/', `8000-${sandboxId}.${DOMAIN}`)).status,
+    ).toBe(200);
+    await pause(100);
+    const answered = lastActiveAt();
+    expect(Date.parse(answered)).toBeGreaterThan(Date.parse(closed));
+    await pause(700);
+    expect(lastActiveAt()).toBe(answered);
+  });
 
   it('passes WebSocket upgrades through, both directions', async () => {
     const t = await listeningApp();

@@ -74,14 +74,19 @@ an API call; it only appears in responses.
 ## The daemon
 
 A daemon is a program that runs in the background forever rather than
-doing one job and exiting. The Dormice daemon is the single program that
-manages everything: it creates sandboxes, runs your commands in them,
-cools idle ones down, and serves the API, the E2B surface, and the web
-console — all on one port. The installer registers it with systemd, the
-Linux service manager, so it starts on boot and restarts if it crashes.
+doing one job and exiting. Dormice runs two. The **daemon** is the
+program that runs the sandboxes on a machine: it creates them, runs your
+commands in them, and cools idle ones down. The **gateway** is the door
+in front of it: it serves the API, the E2B surface, and the web console
+— all on one port — keeps the settings and the API keys, and passes each
+request on to the daemon that holds the sandbox: the one beside it on a
+single machine, one of several once
+[more machines join](/docs/installation#add-a-second-machine). The
+installer registers both with systemd, the Linux service manager, so
+they start on boot and restart if they crash.
 
-The daemon keeps its records in SQLite, a database that lives in a
-single ordinary file — no database server to install or operate.
+Each keeps its records in SQLite, a database that lives in a single
+ordinary file — no database server to install or operate.
 
 ## Swap and freezing
 
@@ -113,8 +118,9 @@ you never configure S3, archiving simply stays off.
 
 ## Reverse proxies, domains, and HTTPS
 
-The daemon only accepts connections from the host itself — that is a
-security default, not a limitation. To reach it from elsewhere you put a
+The gateway and the daemon only accept connections from the host itself
+— that is a security default, not a limitation. To reach them from
+elsewhere you put a
 reverse proxy in front: a small program that stands at the machine's
 public door, receives requests from the internet, and forwards them to a
 program inside. The installer sets up [Caddy](https://caddyserver.com)
@@ -148,7 +154,7 @@ password for programs. Every client presents it with every request;
 anyone holding it controls your sandboxes, so it belongs in environment
 variables and secret stores, never in code.
 
-There are three ways to talk to the daemon, all equivalent:
+There are three ways to talk to Dormice, all equivalent:
 
 - **The native API** — plain HTTP requests; works from any language,
   even `curl` in a shell. See the [HTTP API](/docs/http-api).

@@ -1,12 +1,13 @@
 import { mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Db } from '../db/db';
-import { findById, setPausedByUser, touch, transition } from '../db/ledger';
+import { findById, touch, transition } from '../db/ledger';
 import type { SandboxRow } from '../db/schema';
 import { resolveImage } from '../db/templates';
 import type { WatcherTable } from '../e2b/watcher-table';
 import type { Executor } from '../executor/executor';
 import type { KeyedQueue } from '../keyed-queue';
+import { awaken } from '../lifecycle';
 import { shellSpecOf } from '../spec';
 import { type ArchiveStore, objectKey } from './store';
 
@@ -333,13 +334,10 @@ export class Archiver {
           ...shellSpecOf(fresh),
         });
         await this.watchers?.reapDeferred(sandboxId);
-        // Awaken semantics, like every wake: an awake sandbox is by
-        // definition not paused — without this, an autoPause-archived row
-        // would restore into a logically-paused sandbox no one can reach.
-        if (fresh.pausedByUser) {
-          setPausedByUser(this.db, sandboxId, false);
-        }
-        transition(this.db, sandboxId, 'active');
+        // The ledger side of every wake: without its lifting of the pause
+        // mark, an autoPause-archived row would restore into a
+        // logically-paused sandbox no one can reach.
+        awaken(this.db, fresh);
         touch(this.db, sandboxId);
         this.log(`restored ${sandboxId} (${name}): disk back from S3, active`);
       });
