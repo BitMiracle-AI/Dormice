@@ -70,6 +70,10 @@ export const sandboxes = sqliteTable('sandboxes', {
    */
   /** JSON object; sandbox-level default envs, merged under per-command envs. */
   envs: text('envs'),
+  /** The local disk owns an upload in progress or a remote copy still to delete. */
+  archivePending: integer('archive_pending', { mode: 'boolean' })
+    .notNull()
+    .default(false),
   /** ISO 8601; the E2B timeout's absolute deadline. NULL = no deadline. */
   deadlineAt: text('deadline_at'),
   /**
@@ -79,6 +83,10 @@ export const sandboxes = sqliteTable('sandboxes', {
    * the next connect or timeout sets one.
    */
   onDeadline: text('on_deadline', { enum: ['kill', 'pause'] }),
+  /** A timeout pause keeps processes unless the client requested only the disk. */
+  autoPauseMemory: integer('auto_pause_memory', { mode: 'boolean' })
+    .notNull()
+    .default(true),
   /**
    * Explicitly paused through the E2B surface and not woken since. Only
    * consulted by the logical-state view; every wake back to active clears it.

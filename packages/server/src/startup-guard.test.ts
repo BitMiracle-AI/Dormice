@@ -177,4 +177,14 @@ describe('startupGuard', () => {
       }),
     ).toMatch(/cannot see the sandboxes it owns/);
   });
+  it('refuses a container no row knows, even beside an archived ledger', () => {
+    expect(
+      startupGuard({
+        rows: rows('old:archived', 'recovering:restoring'),
+        containers: containers('foreign'),
+        disks: ['old'],
+        executor: 'docker',
+      }),
+    ).toMatch(/refusing to start/);
+  });
 });

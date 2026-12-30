@@ -145,8 +145,8 @@ export function execStreamTests(ctx: ContractContext) {
       async () => {
         const id = await ctx.fresh();
         const handle = await ctx.executor.execStream(id, {
-          command: 'sleep 5',
-          timeoutSeconds: 30,
+          command: 'cat',
+          timeoutSeconds: 3,
           onStdout: () => {},
           onStderr: () => {},
         });
@@ -156,8 +156,8 @@ export function execStreamTests(ctx: ContractContext) {
         await expect(handle.closeStdin()).rejects.toThrow(
           'process was started without stdin',
         );
-        await handle.signal('SIGKILL');
-        await handle.wait();
+        // No input channel means EOF, so cat must finish on its own.
+        await expect(handle.wait()).resolves.toEqual({ exitCode: 0 });
       },
       timeoutMs,
     );

@@ -118,11 +118,14 @@ describe('dor CLI against a real daemon', () => {
   });
 
   it('sandbox exec prints the output and passes the exit code through', async () => {
-    const sdk = new Dormice({
-      endpoint: inject('dormiceEndpoint'),
-      token: inject('dormiceToken'),
-    });
-    await sdk.acquireSandbox('cli-exec-key');
+    const created = await door('sandbox', 'acquire', 'cli-exec-key');
+    expect(created.stdout).toContain('ready (created)');
+    const found = await door('sandbox', 'acquire', 'cli-exec-key');
+    expect(found.stdout).toContain('ready (existing)');
+    expect(found.stdout.split(' ')[0]).toBe(created.stdout.split(' ')[0]);
+    await expect(
+      cli('sandbox', 'exec', 'cli-exec-key', 'echo hi', '-t', '10m'),
+    ).rejects.toMatchObject({ stderr: expect.stringContaining('--timeout') });
 
     const ok = await cli('sandbox', 'exec', 'cli-exec-key', 'echo hi');
     expect(ok.stdout).toBe('hi\n');
@@ -199,8 +202,8 @@ describe('dor CLI against a real daemon', () => {
     expect(listed.stdout).toMatch(/cli-key\s{2,}[0-9a-f]{8}.*active/);
 
     // Disable parks the credential (next request dies), enable revives it.
-    const disabled = await door('apikey', 'disable', 'cli-key');
-    expect(disabled.stdout).toContain('Disabled API key "cli-key"');
+    const disabled = await door('apikey', 'disable', '  cli-key  ');
+    expect(disabled.stdout).toContain('Disabled API key "  cli-key  "');
     await expect(keyed()).rejects.toMatchObject({ code: 1 });
     const enabled = await door('apikey', 'enable', 'cli-key');
     expect(enabled.stdout).toContain('Enabled API key "cli-key"');

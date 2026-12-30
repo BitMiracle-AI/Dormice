@@ -15,9 +15,8 @@ import {
 import path from 'node:path';
 import {
   type Duplex,
-  pipeline,
+  Readable,
   finished as streamFinished,
-  Transform,
   type Writable,
 } from 'node:stream';
 import {
@@ -59,7 +58,7 @@ import {
   REMOVE_SCRIPT,
   SIGNAL_SCRIPT,
   STAT_SCRIPT,
-  STREAM_FILE_OP_TIMEOUT_SECONDS,
+  STREAM_FILE_IDLE_SECONDS,
   TOO_LARGE_EXIT,
   WATCH_BACKSTOP_SECONDS,
   WATCH_LINE_LIMIT_CHARS,
@@ -75,6 +74,7 @@ import {
 } from './docker-streams';
 import {
   type ByteRange,
+  ContainerNotMeasurableError,
   type ContainerState,
   type CreateOptions,
   DiskFullError,
@@ -221,6 +221,7 @@ type ContainerHostConfig = Docker.HostConfig & {
 /** One `docker inspect`, reduced to what the executor's verbs decide on. */
 interface Inspected {
   id: string;
+  networks: Docker.ContainerInspectInfo['NetworkSettings']['Networks'];
   status: string;
   nanoCpus: number;
   pidsLimit: number;
@@ -486,7 +487,23 @@ export class DockerExecutor implements Executor {
     // pull. A pull that fails then leaves nothing behind either.
     await this.ensureImage(opts?.image ?? this.opts.baseImage());
     await this.provisionDisk(sandboxId, opts?.diskGb);
-    await this.launchContainer(sandboxId, opts);
+    let shell: Docker.Container | undefined;
+    try {
+      shell = await this.createShell(sandboxId, opts);
+      await this.startShell(sandboxId, shell);
+    } catch (error) {
+      // Only this call's new shell and disk belong to the failed birth.
+      // A name collision must never remove the container that won the race.
+      if (shell) {
+        await deadline(
+          shell.remove({ force: true }),
+          VERB_DEADLINE_SECONDS,
+          `remove failed shell of ${sandboxId}`,
+        );
+      }
+      await this.teardownDisk(sandboxId);
+      throw error;
+    }
   }
 
   async freeze(sandboxId: string): Promise<void> {
@@ -556,7 +573,8 @@ export class DockerExecutor implements Executor {
         throw new Error(`disk ${sandboxId} is absent, cannot start`);
       }
       await this.ensureMounted(sandboxId);
-      await this.launchContainer(sandboxId, opts);
+      const shell = await this.createShell(sandboxId, opts);
+      await this.startShell(sandboxId, shell);
       return;
     }
     const actual = containerStateFromDocker(found.status);
@@ -857,21 +875,16 @@ export class DockerExecutor implements Executor {
     await this.provisionDisk(sandboxId, opts?.diskGb);
     try {
       const { size } = await stat(srcPath);
-      let consumed = 0;
-      // The archive is fed through a byte-counting stream into tar's stdin,
-      // so progress is what actually reached the extractor — not a guess.
-      const meter = new Transform({
-        transform(chunk: Buffer, _encoding, callback) {
+      // A failed host read must reject extraction and reach disk cleanup.
+      // Count bytes on the same stream tar reads so it also sees the error.
+      async function* archiveBytes() {
+        let consumed = 0;
+        for await (const chunk of createReadStream(srcPath)) {
           consumed += chunk.length;
           onProgress?.(size > 0 ? consumed / size : 1);
-          callback(null, chunk);
-        },
-      });
-      // pipeline, not pipe: a read error is the meter's, and so tar's and
-      // this verb's, instead of an 'error' nobody listens for — the
-      // daemon's end — and a tar that fails first closes the archive
-      // instead of leaving it open, deleted, until the daemon restarts.
-      pipeline(createReadStream(srcPath), meter, () => {});
+          yield chunk;
+        }
+      }
       // -p as root restores the recorded owners — uid-1000 files stay
       // uid 1000 (measured in the predecessor system) — by number, never
       // by this host's name for it (exportDisk has why).
@@ -886,7 +899,7 @@ export class DockerExecutor implements Executor {
           '-C',
           this.mountDir(sandboxId),
         ],
-        { input: meter },
+        { input: Readable.from(archiveBytes(), { objectMode: false }) },
       );
       onProgress?.(1);
     } catch (err) {
@@ -990,15 +1003,9 @@ export class DockerExecutor implements Executor {
     sandboxId: string,
     port: number,
   ): Promise<{ host: string; port: number }> {
-    const { id: containerId } = await this.expectState(sandboxId, 'running');
-    const info = await deadline(
-      this.docker.getContainer(containerId).inspect(),
-      QUERY_DEADLINE_SECONDS,
-      `inspect of ${sandboxId}`,
-    );
+    const { networks } = await this.expectState(sandboxId, 'running');
     // The bridge address: icc:false only blocks container-to-container
     // traffic, host-to-container stays open (measured on the test machine).
-    const networks = info.NetworkSettings?.Networks ?? {};
     const ip = Object.values(networks)
       .map((n) => n?.IPAddress)
       .find((addr) => !!addr);
@@ -1016,7 +1023,7 @@ export class DockerExecutor implements Executor {
         `inspect of ${sandboxId}`,
       );
       // Config.Image is the name the shell was created with — the same
-      // string launchContainer wrote, not a resolved digest.
+      // string createShell wrote, not a resolved digest.
       return info.Config.Image;
     } catch (err) {
       if (isDockerApiError(err) && err.statusCode === 404) return null;
@@ -1031,7 +1038,7 @@ export class DockerExecutor implements Executor {
         QUERY_DEADLINE_SECONDS,
         `inspect of ${sandboxId}`,
       );
-      // HostConfig echoes exactly what launchContainer wrote — integer
+      // HostConfig echoes exactly what createShell wrote — integer
       // physical units, so the ledger comparison is drift-free.
       const hostConfig = info.HostConfig as ContainerHostConfig | undefined;
       return {
@@ -1126,7 +1133,7 @@ export class DockerExecutor implements Executor {
     const actual =
       found === null ? undefined : containerStateFromDocker(found.status);
     if (found === null || (actual !== 'running' && actual !== 'paused')) {
-      throw new Error(
+      throw new ContainerNotMeasurableError(
         `container ${sandboxId} is ${actual ?? 'absent'}, expected running or paused`,
       );
     }
@@ -1136,7 +1143,14 @@ export class DockerExecutor implements Executor {
       this.docker.getContainer(found.id).stats({ stream: false }),
       QUERY_DEADLINE_SECONDS,
       `stats of ${sandboxId}`,
-    );
+    ).catch((error: unknown) => {
+      if (isDockerApiError(error) && error.statusCode === 404) {
+        throw new ContainerNotMeasurableError(
+          `container ${sandboxId} vanished during stats`,
+        );
+      }
+      throw error;
+    });
     const cpuDelta =
       (stats.cpu_stats?.cpu_usage?.total_usage ?? 0) -
       (stats.precpu_stats?.cpu_usage?.total_usage ?? 0);
@@ -1144,7 +1158,7 @@ export class DockerExecutor implements Executor {
       (stats.cpu_stats?.system_cpu_usage ?? 0) -
       (stats.precpu_stats?.system_cpu_usage ?? 0);
     const resources = this.opts.resources();
-    // The shell's own allowance, read from what launchContainer wrote —
+    // The shell's own allowance, read from what createShell wrote —
     // per-sandbox truth; the global default only covers a shell born
     // before limits existed.
     const cpuCount = found.nanoCpus > 0 ? found.nanoCpus / 1e9 : resources.cpus;
@@ -1632,7 +1646,7 @@ export class DockerExecutor implements Executor {
     // In array order, failing fast — the batch saves round-trips, it is not
     // a transaction; earlier files stay written, as the protocol documents.
     for (const file of files) {
-      const path = resolveSandboxPath(file.path);
+      const path = resolveSandboxPath(file.path, user);
       const run = await this.runInContainer(container, sandboxId, {
         cmd: ['bash', '-c', WRITE_FILE_SCRIPT, 'bash', path],
         timeoutSeconds: FILE_OP_TIMEOUT_SECONDS,
@@ -1640,14 +1654,7 @@ export class DockerExecutor implements Executor {
         stdin: file.content,
         user,
       });
-      if (run.exitCode === NOT_A_FILE_EXIT) {
-        throw new NotAFileError(`not a regular file: ${path}`);
-      }
-      if (run.exitCode !== 0) {
-        throw new Error(
-          `writing ${path} in ${sandboxId} failed (exit ${run.exitCode}): ${run.stderr.text().trim()}`,
-        );
-      }
+      this.checkWriteResult(sandboxId, path, run.exitCode, run.stderr);
     }
   }
 
@@ -1656,7 +1663,7 @@ export class DockerExecutor implements Executor {
     path: string,
     user?: string,
   ): Promise<Buffer> {
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
     const run = await this.runInContainer(container, sandboxId, {
@@ -1706,15 +1713,12 @@ export class DockerExecutor implements Executor {
     user?: string,
     range?: ByteRange,
   ): Promise<void> {
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
     const stderr = new CappedBuffer(EXEC_OUTPUT_LIMIT_BYTES);
     const started = await this.startInContainer(container, sandboxId, {
       cmd: [
-        'timeout',
-        '--signal=KILL',
-        String(STREAM_FILE_OP_TIMEOUT_SECONDS),
         'bash',
         '-c',
         range ? READ_FILE_RANGE_SCRIPT : READ_FILE_STREAM_SCRIPT,
@@ -1722,7 +1726,7 @@ export class DockerExecutor implements Executor {
         resolved,
         ...(range ? [String(range.offset), String(range.length)] : []),
       ],
-      deadlineSeconds: STREAM_FILE_OP_TIMEOUT_SECONDS,
+      deadlineSeconds: null,
       stdout: new CallbackSink(onChunk),
       stderr,
       user,
@@ -1747,26 +1751,37 @@ export class DockerExecutor implements Executor {
     content: NodeJS.ReadableStream,
     user?: string,
   ): Promise<void> {
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
-    const run = await this.runInContainer(container, sandboxId, {
+    const stderr = new CappedBuffer(EXEC_OUTPUT_LIMIT_BYTES);
+    const started = await this.startInContainer(container, sandboxId, {
       cmd: ['bash', '-c', WRITE_FILE_SCRIPT, 'bash', resolved],
-      timeoutSeconds: STREAM_FILE_OP_TIMEOUT_SECONDS,
-      outputCap: EXEC_OUTPUT_LIMIT_BYTES,
+      deadlineSeconds: null,
+      stdout: new CappedBuffer(0),
+      stderr,
       stdin: content,
       user,
     });
-    if (run.exitCode === NOT_A_FILE_EXIT) {
+    this.checkWriteResult(sandboxId, resolved, await started.wait(), stderr);
+  }
+
+  private checkWriteResult(
+    sandboxId: string,
+    resolved: string,
+    exitCode: number,
+    stderr: CappedBuffer,
+  ): void {
+    if (exitCode === NOT_A_FILE_EXIT) {
       throw new NotAFileError(`not a regular file: ${resolved}`);
     }
-    if (run.exitCode !== 0) {
-      const message = run.stderr.text().trim();
+    if (exitCode !== 0) {
+      const message = stderr.text().trim();
       if (/no space left/i.test(message)) {
         throw new DiskFullError(`no space left on device: ${resolved}`);
       }
       throw new Error(
-        `writing ${resolved} in ${sandboxId} failed (exit ${run.exitCode}): ${message}`,
+        `writing ${resolved} in ${sandboxId} failed (exit ${exitCode}): ${message}`,
       );
     }
   }
@@ -1777,7 +1792,7 @@ export class DockerExecutor implements Executor {
     depth: number,
     user?: string,
   ): Promise<SandboxEntry[]> {
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
     const run = await this.runInContainer(container, sandboxId, {
@@ -1820,7 +1835,7 @@ export class DockerExecutor implements Executor {
     path: string,
     user?: string,
   ): Promise<SandboxEntry> {
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
     const run = await this.runInContainer(container, sandboxId, {
@@ -1845,7 +1860,7 @@ export class DockerExecutor implements Executor {
     path: string,
     user?: string,
   ): Promise<boolean> {
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
     const run = await this.runInContainer(container, sandboxId, {
@@ -1871,8 +1886,8 @@ export class DockerExecutor implements Executor {
     to: string,
     user?: string,
   ): Promise<SandboxEntry> {
-    const source = resolveSandboxPath(from);
-    const destination = resolveSandboxPath(to);
+    const source = resolveSandboxPath(from, user);
+    const destination = resolveSandboxPath(to, user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
     const run = await this.runInContainer(container, sandboxId, {
@@ -1893,7 +1908,7 @@ export class DockerExecutor implements Executor {
   }
 
   async remove(sandboxId: string, path: string, user?: string): Promise<void> {
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
     const run = await this.runInContainer(container, sandboxId, {
@@ -1913,7 +1928,7 @@ export class DockerExecutor implements Executor {
     sandboxId: string,
     opts: WatchDirOptions,
   ): Promise<WatchDirHandle> {
-    const resolved = resolveSandboxPath(opts.path);
+    const resolved = resolveSandboxPath(opts.path, opts.user);
     const { id: containerId } = await this.expectState(sandboxId, 'running');
     const container = this.docker.getContainer(containerId);
     const pidfile = `/tmp/.dormice-exec-${randomUUID()}.pid`;
@@ -1990,6 +2005,7 @@ export class DockerExecutor implements Executor {
         resolved,
       ],
       deadlineSeconds: WATCH_BACKSTOP_SECONDS,
+      user: opts.user,
       stdout: new CallbackSink(onStdout),
       stderr,
     });
@@ -2027,7 +2043,7 @@ export class DockerExecutor implements Executor {
     lifecycle = new WatchProcessLifecycle({
       exit: exitInfo,
       stopProcess: () =>
-        this.signalProcess(container, sandboxId, pidfile, 'SIGKILL'),
+        this.signalProcess(container, sandboxId, pidfile, 'SIGKILL', opts.user),
       classifyFailedStop: async () => {
         try {
           const { State: state } = await deadline(
@@ -2107,8 +2123,8 @@ export class DockerExecutor implements Executor {
    * ends, the same measured lag as kill vs exited in stop(). Tty stays off:
    * the multiplexed stream is what the pump can split back into distinct
    * stdout and stderr. Resolving means the command has started; everything
-   * after start is the wait's business — bounded by `deadlineSeconds`, the
-   * in-container deadline the command runs under (waitForEnd).
+   * after start is the wait's business. Commands have an in-container
+   * deadline. Streaming files have no fixed duration, only an idle limit.
    *
    * stdin comes in three shapes: bytes (written and ended — EOF now), a
    * source stream (piped, its end is the EOF), or 'open' — the hijacked
@@ -2121,8 +2137,8 @@ export class DockerExecutor implements Executor {
     sandboxId: string,
     spec: {
       cmd: string[];
-      /** The in-container deadline the command runs under — its own `timeout --signal=KILL`. */
-      deadlineSeconds: number;
+      /** Seconds for a bounded command. Streaming file transfers use an idle clock. */
+      deadlineSeconds: number | null;
       stdout: Writable;
       stderr: Writable;
       stdin?: Buffer | NodeJS.ReadableStream | 'open';
@@ -2168,7 +2184,12 @@ export class DockerExecutor implements Executor {
     );
     // Not modem.demuxStream: stock demux has no backpressure, and completion
     // must mean "delivered", not "read" — see pumpMultiplexedStream.
-    const output = new OutputDelivery(this.endProbe(exec));
+    let idle: NodeJS.Timeout | undefined;
+    const progress = () => idle?.refresh();
+    const output = new OutputDelivery(
+      this.endProbe(exec),
+      spec.deadlineSeconds === null ? progress : undefined,
+    );
     const delivered = pumpMultiplexedStream(
       stream,
       spec.stdout,
@@ -2200,14 +2221,44 @@ export class DockerExecutor implements Executor {
         spec.stdin.pipe(stream);
       }
     }
-    const finished = this.waitForEnd(
-      exec,
-      stream,
-      delivered,
-      output,
-      sandboxId,
-      spec.deadlineSeconds,
-    );
+    let finished: Promise<number>;
+    if (spec.deadlineSeconds === null) {
+      // A large transfer can take hours. Count incoming upload bytes and
+      // delivered download chunks, including a buffered tail after exit.
+      const source =
+        spec.stdin && spec.stdin !== 'open' && !Buffer.isBuffer(spec.stdin)
+          ? spec.stdin
+          : undefined;
+      const stalled = new Promise<never>((_, reject) => {
+        idle = setTimeout(() => {
+          const error = new Error(
+            `file transfer in ${sandboxId} made no progress for ${STREAM_FILE_IDLE_SECONDS}s`,
+          );
+          stream.destroy();
+          output.abort(error);
+          reject(error);
+        }, STREAM_FILE_IDLE_SECONDS * 1000);
+        idle.unref();
+      });
+      source?.on('data', progress);
+      finished = Promise.race([
+        this.awaitExitCode(exec, delivered, sandboxId),
+        stalled,
+      ]).finally(() => {
+        clearTimeout(idle);
+        idle = undefined;
+        source?.off('data', progress);
+      });
+    } else {
+      finished = this.waitForEnd(
+        exec,
+        stream,
+        delivered,
+        output,
+        sandboxId,
+        spec.deadlineSeconds,
+      );
+    }
     // A failure before anyone calls wait must not crash the daemon as an
     // unhandled rejection; wait() still observes it through the same promise.
     finished.catch(() => {});
@@ -2235,15 +2286,15 @@ export class DockerExecutor implements Executor {
   }
 
   /**
-   * Creates and starts the sandbox's container around its already-mounted
+   * Creates the sandbox's container around its already-mounted
    * disk — the shell half of a sandbox, shared by create() (first birth)
    * and start() (rebuild after the container object was lost). The single
    * point where an image becomes a container.
    */
-  private async launchContainer(
+  private async createShell(
     sandboxId: string,
     opts?: ShellOptions,
-  ): Promise<void> {
+  ): Promise<Docker.Container> {
     const image = opts?.image ?? this.opts.baseImage();
     // The image first, so a host that lacks it pulls it here rather than
     // failing the birth: one image inspect per birth (a millisecond on the
@@ -2287,9 +2338,8 @@ export class DockerExecutor implements Executor {
       // must not resurrect anything on its own.
       RestartPolicy: { Name: 'no' },
     };
-    let container: Docker.Container;
     try {
-      container = await deadline(
+      return await deadline(
         this.docker.createContainer({
           name: containerName(sandboxId),
           Image: image,
@@ -2316,6 +2366,12 @@ export class DockerExecutor implements Executor {
       }
       throw err;
     }
+  }
+
+  private async startShell(
+    sandboxId: string,
+    container: Docker.Container,
+  ): Promise<void> {
     await deadline(
       container.start(),
       VERB_DEADLINE_SECONDS,
@@ -2367,7 +2423,7 @@ export class DockerExecutor implements Executor {
     const mnt = this.mountDir(sandboxId);
     await mkdir(path.dirname(img), { recursive: true });
     await mkdir(mnt, { recursive: true });
-    const file = await open(img, 'w');
+    const file = await open(img, 'wx');
     try {
       await file.truncate(
         Math.round((diskGb ?? this.opts.resources().diskSizeGb) * 1024 ** 3),
@@ -2437,6 +2493,7 @@ export class DockerExecutor implements Executor {
       );
       return {
         id: info.Id,
+        networks: info.NetworkSettings?.Networks ?? {},
         status: info.State.Status,
         nanoCpus: info.HostConfig?.NanoCpus ?? 0,
         pidsLimit: info.HostConfig?.PidsLimit ?? 0,

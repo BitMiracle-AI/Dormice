@@ -18,6 +18,7 @@ import { objectKey } from './archive/store';
 import { loadConfig } from './config';
 import { migrateDb, openDb } from './db/db';
 import { createSandbox, findById, transition } from './db/ledger';
+import { DiskFullError } from './executor/executor';
 import { FakeExecutor } from './executor/fake';
 import { KeyedQueue } from './keyed-queue';
 import { ARCHIVE_DEFAULT_SECONDS } from './policy';
@@ -676,6 +677,39 @@ describe('POST /execCommand', () => {
     const res = await execPromise;
     expect(res.statusCode).toBe(200);
     expect(res.json().exitCode).toBe(0);
+
+    // A longer cadence is already in use when the operator lowers the
+    // threshold. The next sweep must still leave this command running.
+    await rpc(app, '/updatePolicy', {
+      name: 'alice',
+      policy: { freezeAfterSeconds: 300 },
+    });
+    let enter!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    const execute = executor.exec.bind(executor);
+    executor.exec = (...args) => {
+      enter();
+      return execute(...args);
+    };
+    const pending = rpc(app, '/execCommand', {
+      name: 'alice',
+      command: 'sleep 1',
+    });
+    await entered;
+    const changed = await rpc(app, '/updatePolicy', {
+      name: 'alice',
+      policy: { freezeAfterSeconds: 1 },
+    });
+    expect(changed.statusCode).toBe(200);
+    const later = new Date(Date.now() + 2_000);
+    expect((await scanOnce(db, executor, locks, later)).frozen).toBe(0);
+    expect((await pending).json().exitCode).toBe(0);
+    expect(
+      (await scanOnce(db, executor, locks, new Date(Date.now() + 2_000)))
+        .frozen,
+    ).toBe(1);
   });
 
   it('a command that has ended keeps nothing warm: its heartbeat ends with it, and the idle countdown starts there', async () => {
@@ -828,7 +862,7 @@ describe('POST /writeFiles and /readFile', () => {
     expect(executor.stateOf(created.sandbox.id)).toBe('running');
   });
 
-  it('maps the typed file errors onto 404, 400 and 413', async () => {
+  it('maps the typed file errors onto 404, 400, 413 and 507', async () => {
     const { app, executor } = testApp();
     const created = (await acquire(app, { name: 'alice' })).json();
 
@@ -861,6 +895,18 @@ describe('POST /writeFiles and /readFile', () => {
     expect(big.json().message).toBe(
       `file too large: /home/user/big.bin is ${size} bytes, limit ${FILE_SIZE_LIMIT_BYTES}`,
     );
+
+    executor.writeFiles = async () => {
+      throw new DiskFullError('no space left on device');
+    };
+    const file = { path: 'notes.txt', contentBase64: 'YQ==' };
+    for (const res of [
+      await rpc(app, '/writeFile', { name: 'alice', ...file }),
+      await rpc(app, '/writeFiles', { name: 'alice', files: [file] }),
+    ]) {
+      expect(res.statusCode).toBe(507);
+      expect(res.json().message).toBe('no space left on device');
+    }
   });
 
   it('rejects an over-limit write with a 400 from the schema, not a body-limit 413', async () => {
@@ -1356,6 +1402,32 @@ describe('POST /updateTemplate', () => {
     );
   });
 
+  it('checks the template after a queued change obtains its sandbox slot', async () => {
+    const { app, db, locks } = testApp(new FakeExecutor(), {
+      templates: [{ name: 'target', image: 'img-a' }],
+    });
+    await acquire(app, { name: 'alice' });
+    let release!: () => void;
+    const held = locks.run(
+      'alice',
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const update = rpc(app, '/updateTemplate', {
+      name: 'alice',
+      template: 'target',
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    configureNode(db, { templates: [] });
+    release();
+    await held;
+    expect((await update).statusCode).toBe(400);
+    const current = (await acquire(app, { name: 'alice' })).json();
+    expect(current.sandbox.template).toBeNull();
+  });
+
   it('rejects an unknown template with 400 and an unknown key with 404', async () => {
     const { app } = testApp();
     await acquire(app, { name: 'alice' });
@@ -1668,6 +1740,31 @@ describe('templates on the node: the copy at work', () => {
     // A template-less acquire stays on the base image, template null.
     const plain = (await acquire(app, { name: 'bob' })).json().sandbox;
     expect(plain.template).toBeNull();
+  });
+
+  it('keeps committed references and discards only an unpublished creation when a bundle drops a template', async () => {
+    const { app, db, executor } = testApp(new FakeExecutor(), {
+      templates: [
+        { name: 'py', image: 'img-a' },
+        { name: 'node', image: 'img-b' },
+      ],
+    });
+    const previous = (
+      await acquire(app, { name: 'keeper', template: 'node' })
+    ).json().sandbox;
+    expect(() => configureNode(db, { templates: [] })).toThrow(/still in use/);
+    const create = executor.create.bind(executor);
+    executor.create = async (...args) => {
+      await create(...args);
+      configureNode(db, { templates: [{ name: 'node', image: 'img-b' }] });
+    };
+    const pending = await acquire(app, { name: 'new', template: 'py' });
+    expect(pending.statusCode).toBe(409);
+    expect(await executor.listDisks()).toEqual([previous.id]);
+    expect([...(await executor.listContainers())]).toEqual([
+      [previous.id, 'running'],
+    ]);
+    expect((await rpc(app, '/listSandboxes')).json().sandboxes).toHaveLength(1);
   });
 
   it('rejects an unknown template with 400, on the wake path too', async () => {
@@ -2134,14 +2231,25 @@ describe('POST /lookupSandbox', () => {
       override async create(
         ...args: Parameters<FakeExecutor['create']>
       ): Promise<void> {
+        await super.create(...args);
         inCreate();
         await gate;
-        return super.create(...args);
       }
     }
-    const { app } = testApp(new ParkedCreate());
+    const { app, db, executor, locks } = testApp(new ParkedCreate());
     const creating = acquire(app, { name: 'alice' });
     await reached;
+    const [pendingId] = await executor.listDisks();
+    if (!pendingId) throw new Error('missing in-flight disk');
+    for (const suspects of [[], [pendingId]]) {
+      const pass = await reconcile(db, executor, locks, {
+        priorSuspects: new Set(suspects),
+      });
+      expect(pass.destroyedOrphans).toBe(0);
+      expect(pass.removedDisks).toBe(0);
+      expect(pass.suspects).toEqual([]);
+    }
+    expect(executor.stateOf(pendingId)).toBe('running');
     // No row, slot busy: the question must wait, not answer "no".
     const asked = rpc(app, '/lookupSandbox', { name: 'alice' });
     const early = await Promise.race([

@@ -41,7 +41,11 @@ core job is keeping the two in agreement.**
   start, and a startup guard refuses to boot when the database and the
   machine's reality cannot belong together (an empty database facing
   live sandboxes means a wrong database path — starting anyway would
-  destroy them all).
+  destroy them all). If the ledger claims local sandboxes, at least
+  one ID must match a container or disk. An archive-only ledger can
+  recover local remnants of its own interrupted archive or restore.
+  During normal operation, a new sandbox ID stays reserved through the
+  first ledger write, so a long creation can span several cleanup passes.
 
 There is deliberately no external database and no queue. A fleet is this
 same daemon on several machines behind one gateway —

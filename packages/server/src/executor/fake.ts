@@ -9,6 +9,7 @@ import {
 } from '@dormice/shared';
 import {
   type ByteRange,
+  ContainerNotMeasurableError,
   type ContainerState,
   type CreateOptions,
   type DiskUsage,
@@ -62,6 +63,7 @@ const BUILTIN_DIRS: Record<string, { owner: string; mode: number }> = {
   '/home/user': { owner: 'user', mode: 0o755 },
   '/home/user/lost+found': { owner: 'user', mode: 0o700 },
   '/tmp': { owner: 'root', mode: 0o1777 },
+  '/root': { owner: 'root', mode: 0o700 },
 };
 
 /**
@@ -692,7 +694,7 @@ export class FakeExecutor implements Executor {
   async metrics(sandboxId: string): Promise<SandboxMetrics> {
     const actual = this.containers.get(sandboxId);
     if (actual !== 'running' && actual !== 'paused') {
-      throw new Error(
+      throw new ContainerNotMeasurableError(
         `container ${sandboxId} is ${actual ?? 'absent'}, expected running or paused`,
       );
     }
@@ -762,6 +764,7 @@ export class FakeExecutor implements Executor {
     }
     const io = new FakeProcessIO();
     if (opts.pty) io.ptySize = { ...opts.pty };
+    else if (!opts.stdin) io.closeStdin();
     this.trackProcess(sandboxId, io);
     // The timeout and the kill switch race the interpreter, same outcomes
     // as the real executor's in-container `timeout --signal=KILL` and the
@@ -902,7 +905,7 @@ export class FakeExecutor implements Executor {
     opts: WatchDirOptions,
   ): Promise<WatchDirHandle> {
     this.expect(sandboxId, 'running');
-    const base = resolveSandboxPath(opts.path);
+    const base = resolveSandboxPath(opts.path, opts.user);
     const node = this.disk(sandboxId).get(base);
     if (!node) throw new FileNotFoundError(`no such file: ${base}`);
     if (node.type !== 'dir') {
@@ -927,13 +930,13 @@ export class FakeExecutor implements Executor {
     };
   }
 
-  // The file verbs deliberately omit the interface's trailing `user`
-  // parameter (fewer params is structurally sound TS): the fake models no
-  // permission system, so identity could change nothing here. It reaches
-  // the pocket interpreter's identity verbs only; real permission outcomes
-  // (root reading /root, ownership of written files) are the docker
-  // executor's physics, pinned by the docker-only e2e questions.
-  async writeFiles(sandboxId: string, files: FileToWrite[]): Promise<void> {
+  // Relative paths use the same home as Docker. Unix access checks and
+  // ownership of newly written files are still the real executor's job.
+  async writeFiles(
+    sandboxId: string,
+    files: FileToWrite[],
+    user?: string,
+  ): Promise<void> {
     this.expect(sandboxId, 'running');
     const disk = this.disk(sandboxId);
     for (const file of files) {
@@ -941,17 +944,21 @@ export class FakeExecutor implements Executor {
       this.writeNode(
         sandboxId,
         disk,
-        resolveSandboxPath(file.path),
+        resolveSandboxPath(file.path, user),
         Buffer.from(file.content),
       );
     }
   }
 
-  async readFile(sandboxId: string, path: string): Promise<Buffer> {
-    const node = this.fileNode(sandboxId, resolveSandboxPath(path));
+  async readFile(
+    sandboxId: string,
+    path: string,
+    user?: string,
+  ): Promise<Buffer> {
+    const node = this.fileNode(sandboxId, resolveSandboxPath(path, user));
     if (node.content.length > FILE_SIZE_LIMIT_BYTES) {
       throw new FileTooLargeError(
-        `file too large: ${resolveSandboxPath(path)} is ${node.content.length} bytes, limit ${FILE_SIZE_LIMIT_BYTES}`,
+        `file too large: ${resolveSandboxPath(path, user)} is ${node.content.length} bytes, limit ${FILE_SIZE_LIMIT_BYTES}`,
       );
     }
     return Buffer.from(node.content);
@@ -961,7 +968,7 @@ export class FakeExecutor implements Executor {
     sandboxId: string,
     path: string,
     onChunk: (chunk: Buffer) => void | Promise<void>,
-    _user?: string,
+    user?: string,
     range?: ByteRange,
   ): Promise<void> {
     // The uncapped path: no size gate, one chunk (the fake has no reason to
@@ -969,7 +976,7 @@ export class FakeExecutor implements Executor {
     // contract's). The range IS the contract: exact bytes or nothing —
     // and nothing is no chunk at all, as off the real pipe: a caller
     // streaming a file of no bytes reaches its end without a write made.
-    const node = this.fileNode(sandboxId, resolveSandboxPath(path));
+    const node = this.fileNode(sandboxId, resolveSandboxPath(path, user));
     const body = range
       ? node.content.subarray(range.offset, range.offset + range.length)
       : node.content;
@@ -980,10 +987,11 @@ export class FakeExecutor implements Executor {
     sandboxId: string,
     path: string,
     content: NodeJS.ReadableStream,
+    user?: string,
   ): Promise<void> {
     this.expect(sandboxId, 'running');
     const disk = this.disk(sandboxId);
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     const chunks: Buffer[] = [];
     for await (const chunk of content) {
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -995,10 +1003,11 @@ export class FakeExecutor implements Executor {
     sandboxId: string,
     path: string,
     depth: number,
+    user?: string,
   ): Promise<SandboxEntry[]> {
     this.expect(sandboxId, 'running');
     const disk = this.disk(sandboxId);
-    const base = resolveSandboxPath(path);
+    const base = resolveSandboxPath(path, user);
     const node = disk.get(base);
     if (!node) throw new FileNotFoundError(`no such file: ${base}`);
     if (node.type !== 'dir') {
@@ -1016,18 +1025,26 @@ export class FakeExecutor implements Executor {
     );
   }
 
-  async statEntry(sandboxId: string, path: string): Promise<SandboxEntry> {
+  async statEntry(
+    sandboxId: string,
+    path: string,
+    user?: string,
+  ): Promise<SandboxEntry> {
     this.expect(sandboxId, 'running');
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     const node = this.disk(sandboxId).get(resolved);
     if (!node) throw new FileNotFoundError(`no such file: ${resolved}`);
     return entryFor(resolved, node);
   }
 
-  async makeDir(sandboxId: string, path: string): Promise<boolean> {
+  async makeDir(
+    sandboxId: string,
+    path: string,
+    user?: string,
+  ): Promise<boolean> {
     this.expect(sandboxId, 'running');
     const disk = this.disk(sandboxId);
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     if (disk.has(resolved)) return false;
     const now = new Date().toISOString();
     this.ensureParents(sandboxId, disk, resolved);
@@ -1040,11 +1057,12 @@ export class FakeExecutor implements Executor {
     sandboxId: string,
     from: string,
     to: string,
+    user?: string,
   ): Promise<SandboxEntry> {
     this.expect(sandboxId, 'running');
     const disk = this.disk(sandboxId);
-    const source = resolveSandboxPath(from);
-    const destination = resolveSandboxPath(to);
+    const source = resolveSandboxPath(from, user);
+    const destination = resolveSandboxPath(to, user);
     const node = disk.get(source);
     if (!node) throw new FileNotFoundError(`no such file: ${source}`);
     if (BUILTIN_DIRS[source]) {
@@ -1075,10 +1093,10 @@ export class FakeExecutor implements Executor {
     return entryFor(destination, node);
   }
 
-  async remove(sandboxId: string, path: string): Promise<void> {
+  async remove(sandboxId: string, path: string, user?: string): Promise<void> {
     this.expect(sandboxId, 'running');
     const disk = this.disk(sandboxId);
-    const resolved = resolveSandboxPath(path);
+    const resolved = resolveSandboxPath(path, user);
     // What is not there is removed already (rm -rf's own answer).
     if (!disk.has(resolved)) return;
     if (BUILTIN_DIRS[resolved]) {

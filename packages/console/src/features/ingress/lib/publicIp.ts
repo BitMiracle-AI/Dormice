@@ -9,6 +9,7 @@ import type { IngressDomainStatus } from '@dormice/shared';
  */
 export function detectPublicIp(statuses: IngressDomainStatus[]): string | null {
   const host = window.location.hostname;
+  if (host.startsWith('[') && host.endsWith(']')) return host.slice(1, -1);
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return host;
   const here = statuses.find(
     (status) => status.domain === host && status.probe.dnsAddresses.length > 0,
@@ -17,4 +18,8 @@ export function detectPublicIp(statuses: IngressDomainStatus[]): string | null {
     (status) => status.probe.tlsOk && status.probe.dnsAddresses.length > 0,
   );
   return (here ?? ready)?.probe.dnsAddresses[0] ?? null;
+}
+
+export function dnsRecordType(publicIp: string | null): 'A' | 'AAAA' {
+  return publicIp?.includes(':') ? 'AAAA' : 'A';
 }

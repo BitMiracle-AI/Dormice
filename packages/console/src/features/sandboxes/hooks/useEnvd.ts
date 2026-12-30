@@ -66,6 +66,7 @@ export function useDirectory(
       return listDir(auth, path);
     },
     enabled: enabled && auth !== undefined,
+    // A passive refetch would wake a frozen sandbox (WAKING_READ).
     retry: false,
     ...WAKING_READ,
   });

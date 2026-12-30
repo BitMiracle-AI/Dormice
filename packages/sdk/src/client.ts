@@ -633,7 +633,7 @@ export class Dormice {
     id: string,
     patch: { name?: string; expiresAt?: string | null; disabled?: boolean },
   ): Promise<UpdateApiKeyResponse> {
-    const data = await this.rpc('updateApiKey', { id, ...patch });
+    const data = await this.rpc('updateApiKey', { ...patch, id });
     return updateApiKeyResponseSchema.parse(data);
   }
 

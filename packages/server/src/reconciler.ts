@@ -1,16 +1,18 @@
 import type { SandboxState } from '@dormice/shared';
+import type { ArchiveStore } from './archive/store';
 import type { Db } from './db/db';
 import {
   deleteSandbox,
   findById,
   listSandboxes,
   overwriteState,
+  setArchivePending,
 } from './db/ledger';
 import type { SandboxRow } from './db/schema';
 import type { WatcherTable } from './e2b/watcher-table';
 import type { ContainerState, Executor } from './executor/executor';
 import type { KeyedQueue } from './keyed-queue';
-import { recordShellDeath } from './lifecycle';
+import { clearArchiveCopy, isCreating, recordShellDeath } from './lifecycle';
 
 export interface ReconcileResult {
   /** Rows whose state was corrected to what reality actually shows. */
@@ -42,7 +44,10 @@ export interface ReconcileOptions {
    * exited shells are left to the runtime passes.
    */
   priorSuspects?: ReadonlySet<string>;
-  archiver?: { hasLiveRestore(sandboxId: string): boolean };
+  archiver?: {
+    hasLiveRestore(sandboxId: string): boolean;
+    currentStore?(): ArchiveStore | null;
+  };
   watchers?: WatcherTable;
   /**
    * Called once per row/orphan/disk considered — the watchdog's evidence
@@ -115,10 +120,10 @@ const LEDGER_STATE: Record<ContainerState, SandboxState> = {
  * it goes, for the same reason: a row that landed while the list ran makes
  * it no orphan.
  *
- * Orphan destruction takes two strikes at runtime: a container or disk
- * whose acquire is still in flight has no row yet, and killing it would
- * sabotage the very request creating it. Whatever is still unowned on two
- * consecutive passes (a pass interval apart) is genuinely unreachable.
+ * Native and E2B creates own their new IDs from before the first disk
+ * operation until the ledger insert. Unclaimed orphans still take two
+ * strikes at runtime, with the final ledger read covering a create that
+ * committed while this pass listed resources.
  * `priorSuspects` carries the first strikes between runs; omitting it (at
  * startup, when nothing can be in flight) destroys orphans immediately.
  * Startup also leaves exited shells alone: a backlog of them is minutes of
@@ -242,6 +247,30 @@ export async function reconcile(
       });
       continue;
     }
+    if (row.archivePending) {
+      // No remote deletion without the local copy. A failed cleanup keeps
+      // its ledger owner until a later pass or an explicit destroy.
+      await attempt(row.id, () =>
+        locks.tryRun(row.name, async () => {
+          const fresh = findById(db, row.id);
+          if (
+            !fresh?.archivePending ||
+            fresh.state === 'archived' ||
+            fresh.state === 'restoring'
+          )
+            return;
+          if (!disks.has(row.id))
+            throw new Error(
+              `archive cleanup deferred: no local disk for ${row.id}`,
+            );
+          await clearArchiveCopy(
+            db,
+            row.id,
+            archiver?.currentStore?.() ?? null,
+          );
+        }),
+      );
+    }
     const healthy =
       observed === undefined
         ? row.state === 'stopped' && disks.has(row.id)
@@ -251,6 +280,7 @@ export async function reconcile(
     await repairUnderLock(row, async (current) => {
       if (current === null) {
         if (!disks.has(row.id)) {
+          if (findById(db, row.id)?.archivePending) return;
           watchers?.disposeSandbox(row.id);
           deleteSandbox(db, row.id);
           result.deletedRows += 1;
@@ -295,6 +325,7 @@ export async function reconcile(
   for (const sandboxId of containers.keys()) {
     onProgress?.();
     owners.add(sandboxId);
+    if (isCreating(executor, sandboxId)) continue;
     if (priorSuspects === undefined || priorSuspects.has(sandboxId)) {
       await attempt(sandboxId, async () => {
         if (findById(db, sandboxId) !== undefined) return;
@@ -308,7 +339,7 @@ export async function reconcile(
 
   for (const sandboxId of disks) {
     onProgress?.();
-    if (owners.has(sandboxId)) continue;
+    if (owners.has(sandboxId) || isCreating(executor, sandboxId)) continue;
     if (priorSuspects === undefined || priorSuspects.has(sandboxId)) {
       await attempt(sandboxId, async () => {
         if (findById(db, sandboxId) !== undefined) return;

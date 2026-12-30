@@ -23,10 +23,11 @@ import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { m } from '@/paraglide/messages';
 import { useSetIngress } from '../hooks/useIngress';
+import { dnsRecordType } from '../lib/publicIp';
 import { DnsRecordGuide } from './DnsRecordGuide';
 
 /**
- * 绑定就是"照抄一条 A 记录":弹窗把要填的记录值(本机公网 IP)直接给
+ * 绑定就是"照抄一条 地址记录":弹窗把要填的记录值(本机公网 IP)直接给
  * 出来带复制按钮,用户不用猜。wire 是集合语义 — 提交的是已绑清单加
  * 这一个;失败留在弹窗里就地报错,成功关窗回列表看进度。
  */
@@ -91,7 +92,10 @@ export function BindDomainDialog({
             <DnsRecordGuide
               intro={m.domains_bind_step1()}
               rows={[
-                { label: m.domains_record_type(), value: 'A' },
+                {
+                  label: m.domains_record_type(),
+                  value: dnsRecordType(publicIp),
+                },
                 publicIp
                   ? {
                       label: m.domains_record_value(),

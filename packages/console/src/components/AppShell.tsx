@@ -1,8 +1,10 @@
 import { Outlet } from '@tanstack/react-router';
-import type { CSSProperties } from 'react';
+import { type CSSProperties, useEffect } from 'react';
 import { AppSidebar } from '@/components/AppSidebar';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { UpgradeNotice } from '@/features/settings/components/UpgradeNotice';
+import { redirectToLogin } from '@/lib/api';
+import { onSessionCleared } from '@/lib/session';
 
 /**
  * 登录后的应用外壳:侧边栏 + 页面内容。顶栏 2026-07-16 用户拍板删除:
@@ -12,6 +14,7 @@ import { UpgradeNotice } from '@/features/settings/components/UpgradeNotice';
  * — 外壳是"人到场"的单一挂点,检查纪律见 useUpgrade.ts。
  */
 export function AppShell() {
+  useEffect(() => onSessionCleared(redirectToLogin), []);
   return (
     // 外壳锁定视口高度,滚动只发生在内容区(openasi 版式,2026-07-16):
     // 表格页因此能"表格占满剩余高度框内滚、分页钉底"。侧栏 15rem

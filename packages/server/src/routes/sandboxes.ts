@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import {
   acquireRequestSchema,
   acquireResponseSchema,
@@ -68,6 +67,8 @@ import { findTemplate, resolveImage } from '../db/templates';
 import type { WatcherTable } from '../e2b/watcher-table';
 import { startExecHeartbeat } from '../exec-heartbeat';
 import {
+  ContainerNotMeasurableError,
+  DiskFullError,
   type Executor,
   FileNotFoundError,
   FileTooLargeError,
@@ -76,7 +77,12 @@ import {
 import { resolveBucketSeconds, resolveWindow } from '../history';
 import { httpError } from '../http-error';
 import type { KeyedQueue } from '../keyed-queue';
-import { destroySandbox, rebuildSandbox, wakeSandbox } from '../lifecycle';
+import {
+  destroySandbox,
+  provisionSandbox,
+  rebuildSandbox,
+  wakeSandbox,
+} from '../lifecycle';
 import { ArchiveDisabledError, archiveBehind, resolvePolicy } from '../policy';
 import { resolveSpec } from '../spec';
 
@@ -238,31 +244,25 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     // free space and the host's CPU and memory, which the gateway places
     // by and the operator watches through getHostMetrics.
 
-    // Reality first, ledger second: bring the container up, then record
-    // it. If create fails, no row was written — the next acquire retries
-    // from a clean slate.
-    //
-    // UUID, never an autoincrement (ids must survive sharding); its
-    // alphabet is safe everywhere an id will land — Docker names, file
-    // names, DNS labels.
-    const id = randomUUID();
-    // The override's pinned knobs travel; absent knobs stay absent so the
-    // executor's live default (resources()) is the single fallback — and
-    // the row stores NULL, keeping the sandbox on the fleet-wide knob.
-    await executor.create(id, { image: resolveImage(db, template), ...spec });
-    return {
-      status: 'ready',
-      created: true,
-      row: createSandbox(db, {
-        id,
-        name,
-        nodeId: config.DORMICE_NODE_ID,
-        policy,
-        template,
-        metadata,
-        spec,
-      }),
-    };
+    // The executor and the row use the same overrides. Absent knobs
+    // continue to follow the live fleet defaults.
+    const row = await provisionSandbox(
+      db,
+      executor,
+      template,
+      { image: resolveImage(db, template), ...spec },
+      (id) =>
+        createSandbox(db, {
+          id,
+          name,
+          nodeId: config.DORMICE_NODE_ID,
+          policy,
+          template,
+          metadata,
+          spec,
+        }),
+    );
+    return { status: 'ready', created: true, row };
   }
 
   // Shared by every verb that uses an existing sandbox (exec, file ops):
@@ -488,8 +488,9 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
               sandboxId: row.id,
               sample: { timestamp: new Date().toISOString(), ...m },
             };
-          } catch {
-            return null;
+          } catch (error) {
+            if (error instanceof ContainerNotMeasurableError) return null;
+            throw error;
           }
         }),
       );
@@ -584,6 +585,7 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
     if (error instanceof FileNotFoundError) throw httpError(404, error.message);
     if (error instanceof NotAFileError) throw httpError(400, error.message);
     if (error instanceof FileTooLargeError) throw httpError(413, error.message);
+    if (error instanceof DiskFullError) throw httpError(507, error.message);
     throw error;
   }
 
@@ -928,22 +930,21 @@ export const sandboxRoutes: FastifyPluginAsyncZod<
         },
       },
     },
-    async (request, reply) => {
+    async (request) => {
       const { name, template } = request.body;
-      // Same placement as acquire's template check — needs no row, so it
-      // answers 400 before the slot; an unknown template is the caller's
-      // mistake, never silently ignored. null needs no check: detaching to
-      // the base image is always legal.
-      if (template !== null && !findTemplate(db, template)) {
-        return reply.code(400).send({
-          message: `unknown template '${template}' — register it first`,
-        });
-      }
       // updateSpec's manners: inside the slot so a concurrent destroy
       // cannot delete the row between check and write. A pure ledger write
       // — no container work, no wake, no touch; the next cold wake
       // converges the shell (lifecycle.ts).
       const row = await locks.run(name, async () => {
+        // A bundle can remove the target while this request is queued.
+        // Validate here, in the same synchronous turn as the ledger write.
+        if (template !== null && !findTemplate(db, template)) {
+          throw httpError(
+            400,
+            `unknown template '${template}' — register it first`,
+          );
+        }
         const existing = findByName(db, name);
         if (!existing) {
           // Not a creator: an unknown key is a typo, same manners as rebuild.

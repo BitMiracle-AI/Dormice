@@ -50,6 +50,8 @@ export interface AskOptions {
   method?: 'GET' | 'POST';
   /** The fleet token as the native Bearer (default) or as E2B's x-api-key. */
   credential?: 'bearer' | 'x-api-key';
+  /** E2B list filters have an SDK-specific encoding. Preserve the originating client. */
+  userAgent?: string;
   /** LOOKUP_TIMEOUT_MS by default — a ledger read; longer for a verb that reads containers (merge.ts). */
   timeoutMs?: number;
 }
@@ -105,6 +107,7 @@ export function httpAsk(token: string): AskVerb {
             ? { 'x-api-key': `e2b_${token}` }
             : { authorization: `Bearer ${token}` }),
           ...(method === 'POST' ? { 'content-type': 'application/json' } : {}),
+          ...(options.userAgent ? { 'user-agent': options.userAgent } : {}),
         },
         body: method === 'POST' ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(options.timeoutMs ?? LOOKUP_TIMEOUT_MS),

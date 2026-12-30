@@ -2,6 +2,14 @@ import type { Db } from './db/db';
 import { touch } from './db/ledger';
 import type { SandboxRow } from './db/schema';
 
+// The freeze policy can change while an operation holds its original
+// timer. The scanner checks these live handles independently of cadence.
+const active = new WeakMap<Db, Map<string, Set<NodeJS.Timeout>>>();
+
+export function hasExecHeartbeat(db: Db, sandboxId: string): boolean {
+  return active.get(db)?.has(sandboxId) ?? false;
+}
+
 /**
  * Keeps a sandbox's idle clock fresh while it is in use — an exec, a file
  * stream, an attached process stream, a proxied connection — so the
@@ -21,23 +29,30 @@ export function startExecHeartbeat(
   db: Db,
   row: Pick<SandboxRow, 'id' | 'freezeAfterSeconds'>,
 ): () => void {
+  const byId = active.get(db) ?? new Map<string, Set<NodeJS.Timeout>>();
+  active.set(db, byId);
+  const timers = byId.get(row.id) ?? new Set<NodeJS.Timeout>();
+  byId.set(row.id, timers);
   const intervalMs = Math.min((row.freezeAfterSeconds * 1000) / 2, 10_000);
   const timer = setInterval(() => {
     try {
       touch(db, row.id);
     } catch {
-      clearInterval(timer);
+      stop();
     }
   }, intervalMs);
+  timers.add(timer);
   let ended = false;
-  return () => {
+  function stop() {
+    clearInterval(timer);
+    if (timers.delete(timer) && timers.size === 0) byId.delete(row.id);
     if (ended) return;
     ended = true;
-    clearInterval(timer);
     try {
       touch(db, row.id);
     } catch {
       // Released mid-use.
     }
-  };
+  }
+  return stop;
 }

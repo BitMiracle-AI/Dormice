@@ -122,6 +122,8 @@ describe('templates on the gateway', () => {
     const refused = await rpc(app, '/removeTemplate', { name: 'py' });
     expect(refused.statusCode).toBe(409);
     expect(refused.json().message).toContain('alice, bob on node b');
+    expect(refused.json().message).toContain('updateTemplate');
+    expect(refused.json().message).toContain('template: null');
     expect(refused.json().message).not.toContain('node c');
     expect((await rpc(app, '/listTemplates')).json().templates).toHaveLength(1);
     expect(readConfigVersion(db)).toBe(version);
@@ -150,6 +152,47 @@ describe('templates on the gateway', () => {
       removed: false,
     });
     expect(readConfigVersion(db)).toBe(version + 1);
+  });
+
+  it('blocks new references while a removal is asking a node and after the template is gone', async () => {
+    let release!: () => void;
+    const query = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started!: () => void;
+    const asked = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const askVerb: AskVerb = async (_node, _verb, _body, schema) => {
+      started();
+      await query;
+      return {
+        kind: 'answer',
+        value: schema.parse({ sandboxNames: [] }),
+        headers: new Headers(),
+      };
+    };
+    const { app, fleet } = testGateway({}, { askVerb });
+    fleet.checkIn(checkInOf('a', 'http://127.0.0.1:8080'));
+    await rpc(app, '/registerTemplate', { name: 'py', image: 'img' });
+    const removal = rpc(app, '/removeTemplate', { name: 'py' });
+    await asked;
+    const body = { name: 'a', template: 'py' };
+    expect((await rpc(app, '/updateTemplate', body)).statusCode).toBe(400);
+    expect((await rpc(app, '/acquireSandbox', body)).statusCode).toBe(400);
+    expect(
+      (
+        await rpc(
+          app,
+          '/e2b/api/sandboxes',
+          { templateID: 'py' },
+          { 'x-api-key': TEST_TOKEN },
+        )
+      ).statusCode,
+    ).toBe(404);
+    release();
+    expect((await removal).statusCode).toBe(200);
+    expect((await rpc(app, '/updateTemplate', body)).statusCode).toBe(400);
   });
 
   it('with no node at all a removal needs nobody', async () => {

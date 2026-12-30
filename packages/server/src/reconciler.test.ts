@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_LIFECYCLE_POLICY } from '@dormice/shared';
 import { describe, expect, it } from 'vitest';
+import { MemStore } from './archive/mem-store';
+import { objectKey } from './archive/store';
 import { type Db, migrateDb, openDb } from './db/db';
 import { createSandbox, findByName, transition } from './db/ledger';
 import type { SandboxRow } from './db/schema';
@@ -342,6 +344,19 @@ describe('startup reconcile', () => {
     expect(findByName(db, 'alice')?.state).toBe('archived');
     expect(executor.stateOf(row.id)).toBeUndefined();
     expect(await executor.listDisks()).not.toContain(row.id);
+    // The object is the only whole copy left; the revert must not touch it,
+    // even when a store is configured and reconciliation runs again.
+    const removed: string[] = [];
+    const store = new MemStore();
+    store.delete = async (key) => {
+      removed.push(key);
+    };
+    await reconcile(db, executor, locks, {
+      priorSuspects: new Set(),
+      archiver: { hasLiveRestore: () => false, currentStore: () => store },
+    });
+    expect(removed).toEqual([]);
+    expect(findByName(db, 'alice')?.archivePending).toBe(false);
   });
 
   it('leaves a restoring row with a live task untouched', async () => {

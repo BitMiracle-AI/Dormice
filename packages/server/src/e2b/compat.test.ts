@@ -281,6 +281,13 @@ describe('E2B control plane', () => {
 
   it('creates a fresh sandbox per call — E2B semantics, no key given', async () => {
     const t = testApp();
+    const mounted = await control(t, 'POST', '/sandboxes', {
+      volumeMounts: [{ path: '/work', name: 'reports' }],
+    });
+    expect(mounted.statusCode).toBe(501);
+    expect((await t.executor.listContainers()).size).toBe(0);
+    expect(await t.executor.listDisks()).toHaveLength(0);
+    expect((await control(t, 'GET', '/v2/sandboxes')).json()).toHaveLength(0);
     const first = await createSandbox(t);
     const second = await createSandbox(t);
     expect(first.sandboxID).not.toBe(second.sandboxID);
@@ -433,6 +440,41 @@ describe('E2B control plane', () => {
     expect(info.json().state).toBe('running');
     const fresh = findById(t.db, sandboxID);
     expect(Date.parse(fresh?.deadlineAt ?? '')).toBeGreaterThan(Date.now());
+
+    for (const scannerFirst of [false, true]) {
+      const { sandboxID: id } = await createSandbox(t, {
+        autoPause: true,
+        autoPauseMemory: false,
+      });
+      await t.executor.writeFiles(id, [
+        { path: 'kept', content: Buffer.from('yes') },
+      ]);
+      const process = await t.executor.execStream(id, {
+        command: 'sleep 20',
+        timeoutSeconds: 30,
+        onStdout: () => {},
+        onStderr: () => {},
+      });
+      setDeadline(t.db, id, {
+        deadlineAt: new Date(Date.now() - 1000).toISOString(),
+        onDeadline: 'pause',
+      });
+      if (scannerFirst) {
+        await freezeSandbox(t.db, t.executor, id);
+        const sweep = await scanOnce(t.db, t.executor, t.locks, new Date());
+        expect(sweep.stopped).toBe(1);
+        expect(findById(t.db, id)?.state).toBe('stopped');
+      }
+      const connected = await control(
+        t,
+        'POST',
+        `/sandboxes/${id}/connect`,
+        {},
+      );
+      expect(connected.statusCode).toBe(201);
+      expect((await process.wait()).exitCode).toBe(137);
+      expect((await t.executor.readFile(id, 'kept')).toString()).toBe('yes');
+    }
   });
 
   it('refuses by name a create that asks for what would silently be missing; what the SDK sends by default passes', async () => {
@@ -459,7 +501,6 @@ describe('E2B control plane', () => {
         { network: { allowPublicTraffic: false } },
         'network.allowPublicTraffic: false',
       ],
-      [{ volumeMounts: [{ name: 'data', path: '/data' }] }, 'volumeMounts'],
     ] as const) {
       const res = await control(t, 'POST', '/sandboxes', {
         ...defaults,
@@ -658,11 +699,25 @@ describe('E2B control plane', () => {
   it('metrics slices the sampled history by start/end (unix seconds)', async () => {
     const t = testApp();
     const { sandboxID } = await createSandbox(t);
+    // Date this sandbox back two hours. The default E2B window includes
+    // samples older than the native one-hour window.
+    t.db
+      .update(sandboxes)
+      .set({ createdAt: new Date(Date.now() - 7200_000).toISOString() })
+      .run();
+    await sampleOnce(
+      t.db,
+      t.executor,
+      new Date(Date.now() - 5400_000),
+      tickOpts(),
+    );
     // Three sampler ticks 30s apart, in the recent past.
     const t0 = Date.now() - 120_000;
     for (let i = 0; i < 3; i += 1) {
       await sampleOnce(t.db, t.executor, new Date(t0 + i * 30_000), tickOpts());
     }
+    const lifetime = await control(t, 'GET', `/sandboxes/${sandboxID}/metrics`);
+    expect(lifetime.json()).toHaveLength(4);
     // A window around the middle tick: exactly that sample, ISO and unix
     // spellings agreeing.
     const start = Math.floor((t0 + 15_000) / 1000);
@@ -1072,11 +1127,15 @@ describe('E2B envd surface', () => {
       payload: content,
     });
     expect(up.statusCode).toBe(200);
-    const get = (range?: string) =>
+    const get = (range?: string, ifRange?: string) =>
       t.app.inject({
         method: 'GET',
         url: '/e2b/envd/files?path=range.txt&username=user',
-        headers: { ...envdHeaders(t, sandboxID), ...(range ? { range } : {}) },
+        headers: {
+          ...envdHeaders(t, sandboxID),
+          ...(range ? { range } : {}),
+          ...(ifRange ? { 'if-range': ifRange } : {}),
+        },
       });
 
     // The plain 200 now advertises ranges — the player's cue to even try.
@@ -1087,7 +1146,11 @@ describe('E2B envd surface', () => {
       'content-range',
     );
 
-    const slice = await get('bytes=2-5');
+    const stale = await get('bytes=3-', 'Thu, 01 Jan 1970 00:00:00 GMT');
+    expect(stale.statusCode).toBe(200);
+    expect(stale.body).toBe(content);
+    expect((await get('bytes=30-', '"old-etag"')).statusCode).toBe(200);
+    const slice = await get('bytes=2-5', String(full.headers['last-modified']));
     expect(slice.statusCode).toBe(206);
     expect(slice.body).toBe('2345');
     expect(slice.headers['content-range']).toBe('bytes 2-5/20');
@@ -1452,6 +1515,26 @@ describe('E2B envd surface', () => {
       code: 'unauthenticated',
       message: "invalid username: 'nobody'",
     });
+
+    const watcher = await t.app.inject({
+      method: 'POST',
+      url: '/e2b/envd/filesystem.Filesystem/CreateWatcher',
+      headers: { ...envdHeaders(t, sandboxID), ...basic('nobody') },
+      payload: { path: '.' },
+    });
+    expect(watcher.statusCode).toBe(401);
+    const watch = await t.app.inject({
+      method: 'POST',
+      url: '/e2b/envd/filesystem.Filesystem/WatchDir',
+      headers: {
+        ...envdHeaders(t, sandboxID),
+        ...basic('nobody'),
+        'content-type': 'application/connect+json',
+      },
+      payload: enveloped({ path: '.' }),
+    });
+    expect(parseEnvelopes(watch.rawPayload)).toEqual(frames);
+    expect(t.watchers.count(sandboxID)).toBe(0);
 
     // Files face: username in the query, vetted the same way.
     const filesRefused = await t.app.inject({
@@ -1997,13 +2080,14 @@ describe('E2B envd surface', () => {
     const t = testApp();
     const { sandboxID } = await createSandbox(t);
     const operationId = '11111111-1111-4111-8111-111111111111';
-    const create = (path: string, recursive = false) =>
+    const create = (path: string, recursive = false, user = 'user') =>
       t.app.inject({
         method: 'POST',
         url: '/e2b/envd/filesystem.Filesystem/CreateWatcher',
         headers: {
           ...envdHeaders(t, sandboxID),
           'x-dormice-watcher-operation-id': operationId,
+          authorization: `Basic ${Buffer.from(`${user}:`).toString('base64')}`,
         },
         payload: { path, recursive },
       });
@@ -2015,6 +2099,7 @@ describe('E2B envd surface', () => {
     expect(replay.json()).toEqual(first.json());
     expect(t.watchers.count(sandboxID)).toBe(1);
 
+    expect((await create('/home/user', false, 'root')).statusCode).toBe(409);
     const conflict = await create('/home/user/other');
     expect(conflict.statusCode).toBe(409);
     expect(conflict.json().code).toBe('already_exists');
@@ -2888,7 +2973,7 @@ describe('signed file URLs at the daemon root', () => {
 
     // root exists: a root-signed download passes the vet (the fake has no
     // permission model — root's real powers are the docker e2e's business).
-    await putFile(t, sandboxID, 'rooted.txt', 'root readable\n');
+    await putFile(t, sandboxID, '/root/rooted.txt', 'root readable\n');
     const rootSig = sdkSignature({
       path: 'rooted.txt',
       operation: 'read',
@@ -3943,6 +4028,32 @@ describe('E2B surface vs the archiver', () => {
     expect(stat.statusCode).toBe(200);
     expect(t.executor.stateOf(sandboxID)).toBe('running');
     expect(findById(t.db, sandboxID)?.state).toBe('active');
+
+    // A pause cannot be acknowledged and then erased by an in-flight restore.
+    const awake = findById(t.db, sandboxID);
+    if (!awake) throw new Error('missing restored row');
+    for (const seconds of [1, 2, 3]) {
+      await scanOnce(
+        t.db,
+        t.executor,
+        t.locks,
+        new Date(Date.parse(awake.lastActiveAt) + seconds * 1000),
+        t.archiver,
+      );
+    }
+    const archived = findById(t.db, sandboxID);
+    if (!archived) throw new Error('missing archived row');
+    t.archiver.beginRestore(archived);
+    const paused = await control(
+      t,
+      'POST',
+      `/sandboxes/${sandboxID}/pause`,
+      {},
+    );
+    expect(paused.statusCode).toBe(204);
+    await t.archiver.restoreJoin(sandboxID);
+    expect(t.executor.stateOf(sandboxID)).toBe('paused');
+    expect(findById(t.db, sandboxID)?.pausedByUser).toBe(true);
   });
 
   it('with the archive store gone, both faces refuse an archived sandbox in words and leave it archived', async () => {

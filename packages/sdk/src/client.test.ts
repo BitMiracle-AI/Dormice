@@ -492,9 +492,9 @@ describe('API keys over real HTTP', () => {
     await opens(keyed);
 
     // Park it: the credential dies on the next request, reversibly.
-    const parked = await gatewayClient.updateApiKey(apiKey.id, {
-      disabled: true,
-    });
+    // A caller can pass an object with extra fields through structural typing.
+    const patch = { disabled: true, id: 'stale-id' };
+    const parked = await gatewayClient.updateApiKey(apiKey.id, patch);
     expect(parked.apiKey.disabledAt).not.toBeNull();
     await expect(keyed.acquireSandbox('keyed-user')).rejects.toMatchObject({
       status: 401,

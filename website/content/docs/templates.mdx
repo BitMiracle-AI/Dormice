@@ -99,6 +99,16 @@ place is invisible to it — upgrade by registering a new tag
 
 ## Remove a template
 
+Move each dependent sandbox to another registered template, or detach
+it with `null` to use the fleet's base image. Both options keep its ID
+and disk. The new image takes effect on the next cold wake.
+
+```ts
+await client.updateTemplate('user-42', null);
+```
+
+After moving or detaching all dependents, remove the registration.
+
 ```sh
 dor template rm my-agent-env
 ```

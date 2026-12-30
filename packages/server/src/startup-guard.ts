@@ -39,6 +39,10 @@ import type { ContainerState } from './executor/executor';
  * review, on the stand-in executor: three stopped sandboxes gone in two
  * boots).
  *
+ * - Two populated sides still have to agree on an identity. A ledger
+ *   consisting entirely of archived or restoring rows may face its own
+ *   interrupted cleanup, even when no row requires a local disk.
+ *
  * Returns the refusal message, or null when the pairing looks sane.
  */
 export function startupGuard(input: {
@@ -78,5 +82,16 @@ export function startupGuard(input: {
     );
   }
 
+  if (found.size > 0) {
+    if (claimed.length === 0) {
+      // Only known residue is recoverable. Do not sweep an unrelated
+      // fleet merely because one old restore also left a disk behind.
+      if (strangers.length > 0) {
+        return 'refusing to start: local resources do not belong to the archived or restoring sandboxes in this ledger. Check DORMICE_DB_PATH and DORMICE_DATA_DIR before reconciliation.';
+      }
+    } else if (!claimed.some((row) => found.has(row.id))) {
+      return 'refusing to start: no local sandbox ID in the ledger matches a container or disk on this host. Check DORMICE_DB_PATH, DORMICE_DATA_DIR and the Docker socket before reconciliation.';
+    }
+  }
   return null;
 }

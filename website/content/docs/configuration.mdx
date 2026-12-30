@@ -146,7 +146,9 @@ is a fleet setting.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `DORMICE_SCAN_INTERVAL_SECONDS` | `60` | The pause between passes of each of the daemon's two lifecycle loops, which run independently: the idle scanner — each sweep moves an idle sandbox down at most one state, see [Sandbox lifecycle](/docs/lifecycle) — and the reconciler, which squares the daemon's records with Docker's. At most `86400` (a day). |
+| `DORMICE_METRICS_SAMPLE_INTERVAL_SECONDS` | `30` | Seconds between measurements of the host and measurable sandboxes. |
+| `DORMICE_METRICS_RETENTION_HOURS` | `168` | Hours to retain per-sandbox samples. Host readings have a separate 30-day retention period. |
+| `DORMICE_SCAN_INTERVAL_SECONDS` | `60` | Seconds between passes of each independent [lifecycle](/docs/lifecycle) loop. Cooling and deadline enforcement continue while the archive loop uploads one disk at a time and the reconciler checks Docker. At most `86400` (a day). |
 | `DORMICE_RECLAIM_TIMEOUT_SECONDS` | `45` | Upper bound on the memory-reclaim step of a freeze. Hitting it is expected on stubborn workloads, not a failure. At most `86400` (a day). |
 
 ## Client-side variables

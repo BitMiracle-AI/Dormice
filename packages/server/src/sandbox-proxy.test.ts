@@ -1,11 +1,16 @@
 import { createHash } from 'node:crypto';
+import { mkdtempSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSandboxHost } from '@dormice/shared';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from './app';
+import { Archiver } from './archive/archiver';
+import { MemStore } from './archive/mem-store';
 import { loadConfig } from './config';
 import { migrateDb, openDb } from './db/db';
 import { findById } from './db/ledger';
@@ -14,6 +19,7 @@ import { getOrCreateSigningSecret } from './db/secrets';
 import { mintEnvdToken } from './e2b/protocol';
 import { FakeExecutor } from './executor/fake';
 import { KeyedQueue } from './keyed-queue';
+import { freezeSandbox, stopSandbox } from './lifecycle';
 import { scanOnce } from './scanner';
 import { configureNode } from './testing';
 
@@ -47,14 +53,28 @@ describe('sandbox port proxy', () => {
     });
     const executor = new FakeExecutor();
     const locks = new KeyedQueue();
-    const app = buildApp({ config, db, executor, locks, logger: false });
+    const archiver = new Archiver({
+      db,
+      executor,
+      locks,
+      store: new MemStore(),
+      tmpDir: mkdtempSync(join(tmpdir(), 'dormice-proxy-')),
+    });
+    const app = buildApp({
+      config,
+      db,
+      executor,
+      locks,
+      logger: false,
+      archiver,
+    });
     await app.listen({ port: 0, host: '127.0.0.1' });
     cleanups.push(() => app.close());
     const address = app.server.address();
     if (address === null || typeof address === 'string') {
       throw new Error('no port');
     }
-    return { app, db, executor, locks, port: address.port };
+    return { app, db, executor, locks, archiver, port: address.port };
   }
 
   /** Raw request with an explicit Host header (fetch refuses to set one). */
@@ -269,6 +289,25 @@ describe('sandbox port proxy', () => {
     const res = await rawGet(t.port, '/warm', `3000-${sandboxId}.${DOMAIN}`);
     expect(res.status).toBe(200);
     expect(t.executor.stateOf(sandboxId)).toBe('running');
+
+    const native = await t.app.inject({
+      method: 'POST',
+      url: '/acquireSandbox',
+      headers: { authorization: `Bearer ${TOKEN}` },
+      payload: { name: 'resident' },
+    });
+    const id = native.json().sandbox.id;
+    await freezeSandbox(t.db, t.executor, id);
+    const stopped = await stopSandbox(t.db, t.executor, id);
+    await t.archiver.archive(stopped);
+    // Archived is not a wake: a restore is minutes of S3 and a request
+    // that would outlive its client. Traffic is told the archive's name,
+    // and acquire is the way back (the frozen sandbox above is the cheap
+    // case traffic does bring back).
+    const archived = await rawGet(t.port, '/restored', `3000-${id}.${DOMAIN}`);
+    expect(archived.status).toBe(502);
+    expect(JSON.parse(archived.body).message).toContain('is archived');
+    expect(findById(t.db, id)?.state).toBe('archived');
   });
 
   it('carves /files on the envd port out of the proxy — browser-direct upload, end to end', async () => {

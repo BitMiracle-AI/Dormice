@@ -18,13 +18,18 @@ import {
 } from '../db/ledger';
 import { bucketSamples, querySandboxSamples } from '../db/metrics';
 import type { SandboxRow } from '../db/schema';
-import { archiveEnabled, readRuntimeSettings } from '../db/settings';
+import {
+  archiveEnabled,
+  type NodeSettings,
+  readRuntimeSettings,
+} from '../db/settings';
 import { findTemplate, resolveImage } from '../db/templates';
 import { resolveBucketSeconds, resolveWindow } from '../history';
 import { statusOf } from '../http-error';
 import {
   destroySandbox,
   freezeSandbox,
+  provisionSandbox,
   stopSandbox,
   wakeSandbox,
 } from '../lifecycle';
@@ -72,18 +77,23 @@ const createBodySchema = z
     metadata: z.record(z.string(), z.string()).optional(),
     envVars: z.record(z.string(), z.string()).optional(),
     autoPause: z.boolean().optional(),
+    autoPauseMemory: z.boolean().optional(),
+    // The client exposes a mount map but sends an array of mount descriptors.
+    volumeMounts: z
+      .array(z.object({ path: z.string(), name: z.string() }))
+      .optional(),
   })
   .loose();
 
 /**
  * What a create asked for that this layer cannot give, by the SDK option's
  * name — or null. Tolerating an option we do not act on is right while the
- * caller loses nothing by it; these four are the ones that take something
+ * caller loses nothing by it; these three are the ones that take something
  * away when ignored, without a word: a sandbox asked to have no internet
  * access, or to reach only some hosts, had all of it; a preview URL asked
- * to be closed to the public was open; and files written under a volume
- * mount that was never mounted went with the container's layer at the
- * next cold start (found by review, 2026-11-17). Refused instead, by name.
+ * to be closed to the public was open (found by review, 2026-11-17).
+ * Refused instead, by name; volumeMounts has its own 501 in the create
+ * route (a feature this executor does not have, not a bad request).
  * The SDK's defaults — allow_internet_access true, no network block — ask
  * for nothing and pass.
  */
@@ -96,9 +106,6 @@ function unservedOption(body: Record<string, unknown>): string | null {
   }
   if (network.allowPublicTraffic === false) {
     return 'network.allowPublicTraffic: false';
-  }
-  if (Array.isArray(body.volumeMounts) && body.volumeMounts.length > 0) {
-    return 'volumeMounts';
   }
   return null;
 }
@@ -216,12 +223,15 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
   }
 
   /** What getInfo and list answer with. */
-  function infoView(row: SandboxRow, state: 'running' | 'paused') {
+  function infoView(
+    row: SandboxRow,
+    state: 'running' | 'paused',
+    { sandboxDefaults, sandboxDomain }: NodeSettings,
+  ) {
     // The ledger's live knobs, not the env seeds — CPU/memory apply at
     // each container launch, so the current values are what a sandbox
     // actually runs (or will run) with; the domain rides the same read.
     // Resolved per sandbox: a pinned spec wins, NULL follows the defaults.
-    const { sandboxDefaults, sandboxDomain } = readRuntimeSettings(db);
     const spec = resolveSpec(row, sandboxDefaults);
     return {
       sandboxID: row.id,
@@ -279,6 +289,24 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
     }
   }
 
+  // A connect may beat the scanner to an expired filesystem-only pause.
+  // Drop in-memory work before extending the deadline in that case too.
+  async function resume(row: SandboxRow): Promise<SandboxRow> {
+    if (
+      row.onDeadline === 'pause' &&
+      !row.autoPauseMemory &&
+      row.deadlineAt !== null &&
+      Date.parse(row.deadlineAt) <= Date.now()
+    ) {
+      if (row.state === 'active')
+        row = await freezeSandbox(db, executor, row.id);
+      if (row.state === 'frozen') {
+        row = await stopSandbox(db, executor, row.id, watchers);
+      }
+    }
+    return wakeSandbox(db, executor, row, watchers);
+  }
+
   // Two spellings of one route: e2b ≤ 2.50 creates on /sandboxes, and
   // from 2.51 on /v2/sandboxes — the same body less the SDK's own
   // defaults, which this handler has always supplied (the timeout, kill
@@ -290,6 +318,15 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
       { schema: { body: createBodySchema } },
       async (request, reply) => {
         const body = request.body;
+        // Refuse before a new disk or an idempotent wake can be mistaken
+        // for a mount: a volume the caller asked for is a feature this
+        // executor does not have, not a bad request.
+        if (body.volumeMounts?.length) {
+          throw apiError(
+            501,
+            'volumeMounts requires persistent volumes, which this executor does not support',
+          );
+        }
         const unserved = unservedOption(body);
         if (unserved !== null) {
           throw apiError(
@@ -344,7 +381,7 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
             // E2B clothes. Stored metadata/envs stay (same principle as the
             // native policy's "override applies at creation only"); the
             // deadline is extended like a connect.
-            const awake = await wakeSandbox(db, executor, existing, watchers);
+            const awake = await resume(existing);
             extendDeadline(awake, timeoutSeconds);
             return touch(db, awake.id);
           }
@@ -364,37 +401,41 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
             );
           }
 
-          const id = randomUUID();
-          await executor.create(id, {
-            image: resolveImage(db, template),
-          });
-          return createSandbox(db, {
-            id,
-            name,
-            nodeId: config.DORMICE_NODE_ID,
-            policy: resolvePolicy(
-              undefined,
-              readRuntimeSettings(db).defaultPolicy,
-              archiveEnabled(db),
-            ),
+          return provisionSandbox(
+            db,
+            executor,
             template,
-            metadata:
-              body.metadata && Object.keys(body.metadata).length > 0
-                ? JSON.stringify(body.metadata)
-                : null,
-            e2b: {
-              envs:
-                body.envVars && Object.keys(body.envVars).length > 0
-                  ? JSON.stringify(body.envVars)
-                  : null,
-              deadlineAt: new Date(
-                Date.now() + timeoutSeconds * 1000,
-              ).toISOString(),
-              // Faithful default: E2B kills at the deadline unless the caller
-              // opted into pause (lifecycle.onTimeout='pause' on the wire).
-              onDeadline: body.autoPause ? 'pause' : 'kill',
-            },
-          });
+            { image: resolveImage(db, template) },
+            (id) =>
+              createSandbox(db, {
+                id,
+                name,
+                nodeId: config.DORMICE_NODE_ID,
+                policy: resolvePolicy(
+                  undefined,
+                  readRuntimeSettings(db).defaultPolicy,
+                  archiveEnabled(db),
+                ),
+                template,
+                metadata:
+                  body.metadata && Object.keys(body.metadata).length > 0
+                    ? JSON.stringify(body.metadata)
+                    : null,
+                e2b: {
+                  envs:
+                    body.envVars && Object.keys(body.envVars).length > 0
+                      ? JSON.stringify(body.envVars)
+                      : null,
+                  deadlineAt: new Date(
+                    Date.now() + timeoutSeconds * 1000,
+                  ).toISOString(),
+                  // Faithful default: E2B kills at the deadline unless the caller
+                  // opted into pause (lifecycle.onTimeout='pause' on the wire).
+                  onDeadline: body.autoPause ? 'pause' : 'kill',
+                  autoPauseMemory: body.autoPauseMemory,
+                },
+              }),
+          );
         });
         return reply.code(201).send(sessionView(row));
       },
@@ -417,7 +458,7 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
           if (!fresh || e2bView(fresh, new Date()) === 'dead') {
             throw notFound(id);
           }
-          const awake = await wakeSandbox(db, executor, fresh, watchers);
+          const awake = await resume(fresh);
           extendDeadline(
             awake,
             request.body?.timeout ?? DEFAULT_TIMEOUT_SECONDS,
@@ -434,7 +475,7 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
   app.get('/sandboxes/:id', async (request) => {
     const { id } = request.params as { id: string };
     const { row, state } = findLive(id);
-    return infoView(row, state);
+    return infoView(row, state, readRuntimeSettings(db));
   });
 
   // The SDK sends start/end (unix seconds) to slice a metrics history, and
@@ -487,9 +528,11 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
 
       const now = new Date();
       const { startIso, endIso, startMs, endMs } = resolveWindow(
-        start === undefined ? undefined : new Date(start * 1000).toISOString(),
+        start === undefined
+          ? row.createdAt
+          : new Date(start * 1000).toISOString(),
         end === undefined ? undefined : new Date(end * 1000).toISOString(),
-        3600_000,
+        0, // E2B always has a start, even when the caller omits it.
         now,
       );
       const rows = querySandboxSamples(db, row.id, startIso, endIso);
@@ -609,9 +652,18 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
         // The SDK reads a 409 as "already paused" and answers false.
         throw apiError(409, 'sandbox is already paused');
       }
+      // The restore finishes under the same key. Wait outside it so the
+      // completion cannot undo a pause we have already acknowledged.
+      if (before.row.state === 'restoring') {
+        await joinRestore(archiver, before.row, restoreFailed);
+      }
       await locks.run(before.row.name, async () => {
-        const fresh = findById(db, id);
-        if (!fresh) throw notFound(id);
+        const { row: fresh, state } = findLive(id);
+        if (state === 'paused')
+          throw apiError(409, 'sandbox is already paused');
+        if (fresh.state === 'restoring') {
+          throw apiError(503, 'sandbox restore is in progress');
+        }
         let current = fresh;
         if (current.state === 'active') {
           current = await freezeSandbox(db, executor, current.id);
@@ -699,7 +751,8 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bDeps> = async (
         // absence is what means "no next page".
         reply.header('x-next-token', encodeListCursor(last));
       }
-      return page.map((item) => infoView(item.row, item.state));
+      const settings = readRuntimeSettings(db);
+      return page.map((item) => infoView(item.row, item.state, settings));
     },
   );
 };

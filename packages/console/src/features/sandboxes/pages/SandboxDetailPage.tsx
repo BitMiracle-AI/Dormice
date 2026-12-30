@@ -1,10 +1,11 @@
+import type { Sandbox } from '@dormice/shared';
 import {
   Link,
   useBlocker,
   useNavigate,
   useParams,
 } from '@tanstack/react-router';
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
   AlertDialog,
@@ -77,39 +78,6 @@ export function SandboxDetailPage() {
       </AlertDescription>
     </Alert>
   );
-  const [selected, setSelected] = useState<EnvdEntry | null>(null);
-  const isMobile = useIsMobile();
-
-  // The edit area holds text that is not in the sandbox yet (the preview
-  // pane says so), and the step waiting on the operator's answer. One
-  // question stands before every way of taking the open file out of the
-  // editor: opening another file, renaming it (or a directory above it),
-  // leaving the page, closing the tab. Each of those used to
-  // drop the edit without a word — clicking another file was, in effect,
-  // the discard gesture. Gone with the sandbox itself: its panes are, and
-  // a question nobody can see must not hold the page.
-  const [dirty, setDirty] = useState(false);
-  const unsaved = dirty && sandbox !== undefined;
-  const [waiting, setWaiting] = useState<(() => void) | null>(null);
-  const leave = (then: () => void) => {
-    if (unsaved) setWaiting(() => then);
-    else then();
-  };
-  const blocker = useBlocker({
-    shouldBlockFn: () => unsaved,
-    enableBeforeUnload: () => unsaved,
-    withResolver: true,
-  });
-  const stay = () => {
-    setWaiting(null);
-    blocker.reset?.();
-  };
-  const discard = () => {
-    setWaiting(null);
-    if (waiting) waiting();
-    else blocker.proceed?.();
-  };
-
   if (!sandbox) {
     if (!isSuccess) return null;
     if (silentNote) return <div className="p-4 md:p-6">{silentNote}</div>;
@@ -132,6 +100,55 @@ export function SandboxDetailPage() {
       </Empty>
     );
   }
+
+  // 选中文件和窗格状态都属于这个 ID。同名重建时一起清空。
+  return (
+    <SandboxWorkbench
+      key={sandbox.id}
+      sandbox={sandbox}
+      silentNote={silentNote}
+    />
+  );
+}
+
+function SandboxWorkbench({
+  sandbox,
+  silentNote,
+}: {
+  sandbox: Sandbox;
+  silentNote: ReactNode;
+}) {
+  const navigate = useNavigate({ from: '/sandboxes/$name' });
+  const [selected, setSelected] = useState<EnvdEntry | null>(null);
+  const isMobile = useIsMobile();
+
+  // The edit area holds text that is not in the sandbox yet (the preview
+  // pane says so), and the step waiting on the operator's answer. One
+  // question stands before every way of taking the open file out of the
+  // editor: opening another file, renaming it (or a directory above it),
+  // leaving the page, closing the tab. Each of those used to
+  // drop the edit without a word — clicking another file was, in effect,
+  // the discard gesture.
+  const [dirty, setDirty] = useState(false);
+  const [waiting, setWaiting] = useState<(() => void) | null>(null);
+  const leave = (then: () => void) => {
+    if (dirty) setWaiting(() => then);
+    else then();
+  };
+  const blocker = useBlocker({
+    shouldBlockFn: () => dirty,
+    enableBeforeUnload: () => dirty,
+    withResolver: true,
+  });
+  const stay = () => {
+    setWaiting(null);
+    blocker.reset?.();
+  };
+  const discard = () => {
+    setWaiting(null);
+    if (waiting) waiting();
+    else blocker.proceed?.();
+  };
 
   const header = (
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-3">
@@ -195,8 +212,7 @@ export function SandboxDetailPage() {
     // 窄屏:普通纵向滚动流,窗格装进定高框(它们全是 h-full flex-col,
     // 装进什么高度都成立),右栏卡片自然流淌。
     return (
-      // key=id:同名沙箱销毁重建是新的一世,选中/解锁等窗格状态全部重置。
-      <div key={sandbox.id} className="flex w-full flex-col gap-3 p-4">
+      <div className="flex w-full flex-col gap-3 p-4">
         {header}
         {silentNote}
         {restore}
@@ -228,10 +244,7 @@ export function SandboxDetailPage() {
   }
 
   return (
-    <div
-      key={sandbox.id}
-      className="flex h-full min-h-0 w-full flex-col gap-3 p-4"
-    >
+    <div className="flex h-full min-h-0 w-full flex-col gap-3 p-4">
       {header}
       {silentNote}
       {restore}

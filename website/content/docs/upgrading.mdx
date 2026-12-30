@@ -83,6 +83,10 @@ systemd — is listed with its reason; run the installer on it by hand.
   install is appended with its default, and on the move to a gateway the
   fleet knobs the daemon's env used to hold are copied into
   `/etc/dormice/gateway.env` and commented out where they were.
+  Omitted `DORMICE_INGRESS_FILE` settings remain unset. Health checks
+  use `DORMICE_PORT` and `DORMICE_GATEWAY_PORT` from the service files.
+  If an installer-built base image is missing, the installer rebuilds
+  its saved date tag. Restore custom images on the host before upgrading.
 - **The databases and every disk.** Everything under `/var/lib/dormice`
   and `/var/lib/dormice-gateway` stays; schema migrations run
   automatically when the new processes boot — there is no manual

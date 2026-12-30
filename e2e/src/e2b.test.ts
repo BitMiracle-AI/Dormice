@@ -42,7 +42,13 @@ const throughProxy = (
 
 describe('official e2b SDK through the gateway', () => {
   it('creates a sandbox and runs a command', async () => {
-    const sbx = await Sandbox.create(connection());
+    await expect(
+      Sandbox.create({
+        ...connection(),
+        volumeMounts: { '/data': 'project-files' },
+      }),
+    ).rejects.toThrow(/501:.*volumeMounts/);
+    const sbx = await Sandbox.create({ ...connection(), volumeMounts: {} });
     try {
       expect(sbx.sandboxId).toBeTruthy();
       const result = await sbx.commands.run('echo hello-dormice');
@@ -255,9 +261,13 @@ describe('official e2b SDK through the gateway', () => {
   });
 
   it('reports info, appears in list, and can be found by metadata', async () => {
+    const filters = {
+      run: 'metadata-lookup',
+      'team name': '蓝/green & 100% + %2F',
+    };
     const sbx = await Sandbox.create({
       ...connection(),
-      metadata: { suite: 'e2b-e2e', run: 'metadata-lookup' },
+      metadata: { suite: 'e2b-e2e', ...filters },
     });
     try {
       expect(await sbx.isRunning()).toBe(true);
@@ -265,11 +275,14 @@ describe('official e2b SDK through the gateway', () => {
       expect(info.state).toBe('running');
       expect(info.metadata).toMatchObject({ run: 'metadata-lookup' });
 
-      const found = await Sandbox.list({
-        ...connection(),
-        query: { metadata: { run: 'metadata-lookup' } },
-      }).nextItems();
-      expect(found.map((s) => s.sandboxId)).toContain(sbx.sandboxId);
+      for (const apiUrl of [connection().apiUrl, `${door()}/e2b/api`]) {
+        const server = { ...connection(), apiUrl };
+        const found = await Sandbox.list({
+          ...server,
+          query: { metadata: filters },
+        }).nextItems();
+        expect(found.map((s) => s.sandboxId)).toContain(sbx.sandboxId);
+      }
     } finally {
       await sbx.kill();
     }
@@ -566,22 +579,33 @@ describe('official e2b SDK through the gateway', () => {
     try {
       const events: Array<{ name: string; type: string }> = [];
       const handle = await sbx.files.watchDir(
-        '/home/user',
+        '.',
         (event) => {
           events.push({ name: event.name, type: event.type });
         },
-        { recursive: true, timeoutMs: 30_000 },
+        { recursive: true, timeoutMs: 30_000, user: 'root' },
       );
-      await sbx.files.write('watched.txt', 'hello');
+      const root = { user: 'root' };
+      const written = await sbx.files.write('watched.txt', 'hello', root);
+      expect(written.path).toBe('/root/watched.txt');
+      expect(await sbx.files.read('watched.txt', root)).toBe('hello');
+      expect(await sbx.files.exists('/home/user/watched.txt')).toBe(false);
       await until(() =>
         events.some((e) => e.name === 'watched.txt' && e.type === 'create'),
       );
       // Recursive: a change deep in the tree arrives with its relative path.
-      await sbx.files.makeDir('nested');
-      await sbx.files.write('nested/deep.txt', 'deeper');
+      await sbx.files.makeDir('nested', root);
+      await sbx.files.write('nested/deep.txt', 'deeper', root);
       await until(() =>
         events.some((e) => e.name === 'nested/deep.txt' && e.type === 'create'),
       );
+      const renamed = await sbx.files.rename('watched.txt', 'moved.txt', root);
+      expect(renamed.path).toBe('/root/moved.txt');
+      expect(
+        (await sbx.files.list('.', root)).map((entry) => entry.name),
+      ).toContain('moved.txt');
+      await sbx.files.remove('moved.txt', root);
+      expect(await sbx.files.exists('moved.txt', root)).toBe(false);
       await handle.stop();
     } finally {
       await sbx.kill();
@@ -778,7 +802,9 @@ describe('official e2b SDK through the gateway', () => {
   it('refuses an unregistered template name with the 404 the SDK can read', async () => {
     await expect(
       Sandbox.create('never-registered', connection()),
-    ).rejects.toThrow(/404: template 'never-registered' not found/);
+    ).rejects.toThrow(
+      /404: template 'never-registered' is unavailable or being removed/,
+    );
   });
 });
 

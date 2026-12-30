@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { ROOTFS_LIMIT_GB, type ShellExitCause } from '@dormice/shared';
 import { type ArchiveStore, objectKey } from './archive/store';
 import type { Db } from './db/db';
 import {
   deleteSandbox,
   findById,
+  setArchivePending,
   setPausedByUser,
   transition,
   writeShellDeath,
@@ -11,9 +13,10 @@ import {
 import { deleteSandboxMetricsSamples } from './db/metrics';
 import type { SandboxRow } from './db/schema';
 import { readRuntimeSettings } from './db/settings';
-import { resolveImage } from './db/templates';
+import { findTemplate, resolveImage } from './db/templates';
 import type { WatcherTable } from './e2b/watcher-table';
-import type { Executor, ShellExit } from './executor/executor';
+import type { CreateOptions, Executor, ShellExit } from './executor/executor';
+import { httpError } from './http-error';
 import { resolveSpec, shellSpecOf } from './spec';
 
 /**
@@ -36,6 +39,44 @@ import { resolveSpec, shellSpecOf } from './spec';
  * bounded SQLite history nobody queried, replaced by the daemon's own
  * structured log in journald.
  */
+const creating = new WeakMap<Executor, Set<string>>();
+
+/**
+ * A new disk can be visible for many reconciliation passes before its row.
+ * Keep its ID reserved through the ledger insert for both native and E2B calls.
+ */
+export async function provisionSandbox(
+  db: Db,
+  executor: Executor,
+  template: string | null,
+  options: CreateOptions,
+  record: (id: string) => SandboxRow,
+): Promise<SandboxRow> {
+  const ids = creating.get(executor) ?? new Set<string>();
+  creating.set(executor, ids);
+  const id = randomUUID();
+  ids.add(id);
+  try {
+    await executor.create(id, options);
+    if (template && !findTemplate(db, template)) {
+      // The template went away during an image pull on a direct node call.
+      // This ID has never been published and has no owner to preserve.
+      await executor.destroy(id);
+      throw httpError(
+        409,
+        `template '${template}' was removed during creation`,
+      );
+    }
+    return record(id);
+  } finally {
+    ids.delete(id);
+  }
+}
+
+export function isCreating(executor: Executor, id: string): boolean {
+  return creating.get(executor)?.has(id) ?? false;
+}
+
 export async function freezeSandbox(
   db: Db,
   executor: Executor,
@@ -54,6 +95,21 @@ export async function stopSandbox(
   await executor.stop(sandboxId);
   watchers?.disposeSandbox(sandboxId);
   return transition(db, sandboxId, 'stopped');
+}
+
+/** The caller holds the sandbox slot, so a newer archive cannot reuse
+ * the same key until this delete has completed. */
+export async function clearArchiveCopy(
+  db: Db,
+  id: string,
+  store: ArchiveStore | null,
+): Promise<void> {
+  if (!store)
+    throw new Error(
+      `archive cleanup pending for ${id} but no store is configured`,
+    );
+  await store.delete(objectKey(id));
+  setArchivePending(db, id, false);
 }
 
 /**
@@ -91,6 +147,8 @@ export async function destroySandbox(
     deleteSandboxMetricsSamples(db, sandboxId);
     return;
   }
+  // Forgetting the row also forgets how to finish cleanup. Do it first.
+  if (row?.archivePending) await clearArchiveCopy(db, sandboxId, store);
   await executor.destroy(sandboxId);
   watchers?.disposeSandbox(sandboxId);
   deleteSandbox(db, sandboxId);

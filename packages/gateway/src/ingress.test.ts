@@ -136,14 +136,23 @@ describe('Ingress refusals and rollback', () => {
   it('restores the previous file when the reload fails', async () => {
     const { ingress, filePath } = testIngress();
     await ingress.setDomains(['good.example.com']);
+    const applied: string[] = [];
     const { ingress: failing } = testIngress({
       filePath,
-      runCommand: async () => ({ ok: false, stderr: 'adapting config: no' }),
+      runCommand: async () => {
+        applied.push(readFileSync(filePath, 'utf8'));
+        return applied.length === 1
+          ? { ok: false, stderr: 'reload response lost' }
+          : { ok: true, stderr: '' };
+      },
     });
     await expect(failing.setDomains(['bad.example.com'])).rejects.toThrow(
-      /adapting config: no/,
+      /reload response lost/,
     );
-    expect(readFileSync(filePath, 'utf8')).toContain('good.example.com');
+    expect(applied).toHaveLength(2);
+    expect(applied[0]).toContain('bad.example.com');
+    expect(applied[1]).toContain('good.example.com');
+    expect(readFileSync(filePath, 'utf8')).toBe(applied[1]);
   });
 
   it('removes the file it just created when the first-ever reload fails', async () => {
@@ -151,7 +160,7 @@ describe('Ingress refusals and rollback', () => {
       runCommand: async () => ({ ok: false, stderr: 'caddy not running' }),
     });
     await expect(ingress.setDomains(['x.example.com'])).rejects.toThrow(
-      /caddy not running/,
+      /caddy not running.*reloading it failed/,
     );
     expect(existsSync(filePath)).toBe(false);
   });

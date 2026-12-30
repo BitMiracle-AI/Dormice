@@ -58,6 +58,7 @@ export interface CreateSandboxInput {
     envs: string | null;
     deadlineAt: string;
     onDeadline: 'kill' | 'pause';
+    autoPauseMemory?: boolean;
   };
 }
 
@@ -85,7 +86,9 @@ export function createSandbox(db: Db, input: CreateSandboxInput): SandboxRow {
     envs: input.e2b?.envs ?? null,
     deadlineAt: input.e2b?.deadlineAt ?? null,
     onDeadline: input.e2b?.onDeadline ?? null,
+    autoPauseMemory: input.e2b?.autoPauseMemory ?? true,
     pausedByUser: false,
+    archivePending: false,
   };
   db.insert(sandboxes).values(row).run();
   return row;
@@ -386,4 +389,22 @@ export function transition(db: Db, id: string, to: SandboxState): SandboxRow {
   }
   db.update(sandboxes).set({ state: to }).where(eq(sandboxes.id, id)).run();
   return { ...row, state: to };
+}
+
+/** Keep the original store pinned until the upload or cleanup is settled. */
+export function setArchivePending(db: Db, id: string, pending: boolean): void {
+  db.update(sandboxes)
+    .set({ archivePending: pending })
+    .where(eq(sandboxes.id, id))
+    .run();
+}
+
+export function countPendingArchives(db: Db): number {
+  return (
+    db
+      .select({ n: count() })
+      .from(sandboxes)
+      .where(eq(sandboxes.archivePending, true))
+      .get()?.n ?? 0
+  );
 }

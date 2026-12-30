@@ -5,7 +5,8 @@
 // everything testable lives there.
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { Command } from 'commander';
+import { MAX_EXEC_TIMEOUT_SECONDS } from '@dormice/sdk';
+import { Command, InvalidArgumentError } from 'commander';
 import {
   apikeyCreate,
   apikeyDisable,
@@ -15,6 +16,7 @@ import {
   clientFromEnv,
   parseLabels,
   pullSavedMessage,
+  sandboxAcquire,
   sandboxDestroy,
   sandboxExec,
   sandboxLs,
@@ -27,6 +29,14 @@ import {
   templateRm,
 } from './commands';
 import { realDoctorContext, runDoctor } from './doctor';
+
+// A consumer such as head can finish before exec or pull has drained.
+// Keep the command's exit status and let the other stream finish writing.
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EPIPE') throw error;
+  });
+}
 
 const program = new Command('dor').description(
   'Command-line tool for a Dormice daemon (also installed as `dormice`)',
@@ -47,6 +57,14 @@ program
 const sandbox = program
   .command('sandbox')
   .description('Inspect and manage sandboxes');
+
+sandbox
+  .command('acquire')
+  .description('Create a sandbox or wake the one already using this name')
+  .argument('<name>', 'the sandbox name to acquire')
+  .action(async (name: string) => {
+    console.log(await sandboxAcquire(clientFromEnv(process.env), name));
+  });
 
 sandbox
   .command('ls')
@@ -76,7 +94,19 @@ sandbox
   .option(
     '-t, --timeout <seconds>',
     'kill the command after this many seconds',
-    (value: string) => Number(value),
+    (value: string) => {
+      const seconds = Number(value);
+      if (
+        !/^\d+$/.test(value) ||
+        seconds < 1 ||
+        seconds > MAX_EXEC_TIMEOUT_SECONDS
+      ) {
+        throw new InvalidArgumentError(
+          `Expected an integer from 1 to ${MAX_EXEC_TIMEOUT_SECONDS} seconds.`,
+        );
+      }
+      return seconds;
+    },
   )
   .action(async (name: string, command: string, opts: { timeout?: number }) => {
     const result = await sandboxExec(

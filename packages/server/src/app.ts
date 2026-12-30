@@ -142,9 +142,11 @@ export function buildApp({
   // wildcard host's arbitrary path. Mounted unconditionally: the domain is
   // a live setting of the copy, so the proxy must already be in the path
   // when a bundle sets one — with no domain in force, matches() is
-  // constantly false. app.inject() bypasses the factory, so the proxy is
-  // exercised over real sockets only.
-  const proxy = createSandboxProxy({ db, executor, locks, watchers });
+  // constantly false and the upgrade hook destroys non-matching sockets
+  // exactly as stock Fastify (which never handles upgrades) would.
+  // app.inject() bypasses the factory, so the proxy is exercised over real
+  // sockets only.
+  const proxy = createSandboxProxy({ db, executor, locks, watchers, archiver });
   const serverFactory: FastifyServerFactory = (handler) => {
     const server = http.createServer(
       {

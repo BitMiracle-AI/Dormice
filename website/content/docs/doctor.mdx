@@ -7,9 +7,21 @@ description: Read-only host checks, one by one — what each verifies and what f
 daemon?** Every check encodes a fact measured on real hardware — a pit
 someone actually fell into — not a hypothesis.
 
+Doctor checks the environment of the process that starts it. It does
+not read service files on its own. In a shell with permission to read the
+installer's files, load them in a subshell so the settings stay local to
+the check. Only source files you trust.
+
 ```sh
-dor doctor           # every check, including probes that start a real container
-dor doctor --quick   # skip the container probes
+(
+  set -ea
+  . /etc/dormice/env
+  if [ -f /etc/dormice/gateway.env ]; then
+    . /etc/dormice/gateway.env
+  fi
+  set +a
+  dor doctor
+)
 ```
 
 Doctor judges the configuration it is run with — the `DORMICE_*`

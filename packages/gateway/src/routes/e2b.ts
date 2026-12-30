@@ -6,6 +6,9 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import type { AskVerb } from '../ask';
 import { mergePages } from '../cursor';
+import type { Db } from '../db/db';
+import { readSettings } from '../db/settings';
+import type { TemplateClaims } from '../db/templates';
 import { forwarded, RETRY_FINDS_IT } from '../errors';
 import type { Finder } from '../find';
 import type { Fleet, NodeState } from '../fleet';
@@ -24,6 +27,8 @@ import { forwardDestroy } from './destroy';
 import { refuse, verdict } from './verdict';
 
 export interface E2bRoutesOptions {
+  db: Db;
+  templates: TemplateClaims;
   fleet: Fleet;
   finder: Finder;
   locks: KeyedQueue;
@@ -59,7 +64,7 @@ const e2bListItemSchema = z
  */
 export const e2bControlRoutes: FastifyPluginAsyncZod<E2bRoutesOptions> = async (
   app,
-  { fleet, finder, locks, knobs, token, isCredential, ask },
+  { db, templates, fleet, finder, locks, knobs, token, isCredential, ask },
 ) => {
   app.addContentTypeParser(
     'application/json',
@@ -134,48 +139,69 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bRoutesOptions> = async (
     app.post(url, async (request, reply) => {
       const body = request.body as Buffer | undefined;
       const parsed = parseJson(body) as
-        | { metadata?: { name?: unknown } }
+        | { templateID?: unknown; metadata?: { name?: unknown } }
         | undefined;
-      if (parsed?.metadata?.name !== undefined) {
-        // Judged by the wire's own rule before any node is asked (native.ts
-        // nameOf has why); the node's stricter E2B pattern still answers its
-        // own 400, relayed as it came.
-        const judged = sandboxNameSchema.safeParse(parsed.metadata.name);
-        if (!judged.success) {
-          return send(
-            reply,
-            400,
-            `invalid metadata.name: ${judged.error.issues[0]?.message ?? 'refused by the wire'}`,
-          );
-        }
-        const name = judged.data;
-        return locks.run(name, async () => {
-          // A client that left while waiting for the slot asks nobody
-          // (native.ts acquire has why).
-          if (clientGone(reply)) return reply;
-          // Confirmed with the cached node first (find.ts byName has why):
-          // the daemon's create builds what it does not find.
-          const found = verdict(
-            await finder.byName(name, { confirm: true }),
-            `sandbox "${name}"`,
-          );
-          if (found.kind === 'refuse') {
-            return refuse(reply, found, (message) => ({
-              code: found.status,
-              message,
-            }));
-          }
-          if (found.kind === 'node') {
-            return create(request, reply, found.node, name, body, false);
-          }
-          const target = placeOrRefuse(reply);
-          if (target === null) return reply;
-          return create(request, reply, target, name, body, true);
-        });
+      // A template named for this create may be removed while it is on its
+      // way to the node: the claim keeps the reference alive until the
+      // answer, so the removal either waits or never happens (templates.ts).
+      const template = parsed?.templateID;
+      const release =
+        typeof template === 'string' &&
+        template !== 'base' &&
+        template !== readSettings(db).baseImage
+          ? templates.claim(template)
+          : undefined;
+      if (release === null) {
+        return send(
+          reply,
+          404,
+          `template '${template}' is unavailable or being removed`,
+        );
       }
-      const target = placeOrRefuse(reply);
-      if (target === null) return reply;
-      return create(request, reply, target, null, body, true);
+      try {
+        if (parsed?.metadata?.name !== undefined) {
+          // Judged by the wire's own rule before any node is asked (native.ts
+          // nameOf has why); the node's stricter E2B pattern still answers its
+          // own 400, relayed as it came.
+          const judged = sandboxNameSchema.safeParse(parsed.metadata.name);
+          if (!judged.success) {
+            return send(
+              reply,
+              400,
+              `invalid metadata.name: ${judged.error.issues[0]?.message ?? 'refused by the wire'}`,
+            );
+          }
+          const name = judged.data;
+          return await locks.run(name, async () => {
+            // A client that left while waiting for the slot asks nobody
+            // (native.ts acquire has why).
+            if (clientGone(reply)) return reply;
+            // Confirmed with the cached node first (find.ts byName has why):
+            // the daemon's create builds what it does not find.
+            const found = verdict(
+              await finder.byName(name, { confirm: true }),
+              `sandbox "${name}"`,
+            );
+            if (found.kind === 'refuse') {
+              return refuse(reply, found, (message) => ({
+                code: found.status,
+                message,
+              }));
+            }
+            if (found.kind === 'node') {
+              return create(request, reply, found.node, name, body, false);
+            }
+            const target = placeOrRefuse(reply);
+            if (target === null) return reply;
+            return create(request, reply, target, name, body, true);
+          });
+        }
+        const target = placeOrRefuse(reply);
+        if (target === null) return reply;
+        return await create(request, reply, target, null, body, true);
+      } finally {
+        release?.();
+      }
     });
 
   // The list across nodes: every askable node is asked what it holds
@@ -211,7 +237,11 @@ export const e2bControlRoutes: FastifyPluginAsyncZod<E2bRoutesOptions> = async (
     const { answers, silent } = await askEach(fleet, ask, {
       verb: `e2b/api/v2/sandboxes?${query.toString()}`,
       schema: z.array(e2bListItemSchema),
-      options: { method: 'GET', credential: 'x-api-key' },
+      options: {
+        method: 'GET',
+        credential: 'x-api-key',
+        userAgent: request.headers['user-agent'],
+      },
     });
     if (silent.length > 0) {
       reply.header('retry-after', String(RETRY_AFTER_SECONDS));

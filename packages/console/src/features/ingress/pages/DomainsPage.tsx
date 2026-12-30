@@ -32,14 +32,14 @@ import { m } from '@/paraglide/messages';
 import { BindDomainDialog } from '../components/BindDomainDialog';
 import { SandboxDomainCard } from '../components/SandboxDomainCard';
 import { useIngress, useSetIngress } from '../hooks/useIngress';
-import { detectPublicIp } from '../lib/publicIp';
+import { detectPublicIp, dnsRecordType } from '../lib/publicIp';
 
 /**
  * 每个域名此刻的收敛阶段,从两个探测推出来:绿 = 事实成立,黄 = 还没
  * 成立(等待中,不是故障),红 = 有明确的错处。探测是 daemon 请求时现
  * 测的,不是缓存 — 没收敛的域名每 5s 轮询,页面上的进度是真的。
  *
- * dns-mismatch 是诊断价值最高的一档:A 记录指到了别的 IP 时,证书永
+ * dns-mismatch 是诊断价值最高的一档:地址记录指到了别的 IP 时,证书永
  * 远签不出来 — 没有这一档它会假装成"签发中"无限转圈。只在确知本机
  * 公网 IP 时才敢下这个判断,拿不到就退回"签发中",不装懂。
  */
@@ -98,9 +98,12 @@ function describeProbe(
     case 'issuing':
       return m.domains_probe_issuing({ addresses });
     case 'waiting-dns':
-      return m.domains_probe_waiting_dns();
+      return m.domains_probe_waiting_dns({
+        recordType: dnsRecordType(publicIp),
+      });
     case 'dns-mismatch':
       return m.domains_probe_dns_mismatch({
+        recordType: dnsRecordType(publicIp),
         addresses,
         publicIp: publicIp ?? '',
       });

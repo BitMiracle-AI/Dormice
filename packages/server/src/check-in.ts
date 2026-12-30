@@ -8,7 +8,7 @@ import {
   type SelfUpgrade,
 } from '@dormice/shared';
 import type { Db } from './db/db';
-import { countSandboxesByState } from './db/ledger';
+import { countPendingArchives, countSandboxesByState } from './db/ledger';
 import type { Executor } from './executor/executor';
 import { type CpuSampler, readHostReading } from './host-metrics';
 import type { SwapControl } from './swap';
@@ -28,16 +28,22 @@ export async function readNodeReading(
   dataDir: string,
   executor: Executor,
   swap?: SwapControl,
-  /** The two lifecycle loops' health (heartbeat.ts), so failing passes show in listNodes; the daemon always passes it. */
+  /** Lifecycle health (heartbeat.ts), so failing passes show in listNodes. */
   lifecycle?: LifecycleHealth,
 ): Promise<NodeReading> {
+  const host = await readHostReading(cpu, dataDir);
+  const sandboxDisks = await executor.diskUsage();
+  const managedSwap =
+    swap === undefined ? null : { activeGb: (await swap.status()).activeGb };
+  // No await between these reads: a completed upload moves its ownership
+  // from pendingArchives to the archived census in one database transaction.
   const { byState, total } = countSandboxesByState(db);
   return {
-    ...(await readHostReading(cpu, dataDir)),
+    ...host,
     sandboxes: { total, byState },
-    sandboxDisks: await executor.diskUsage(),
-    managedSwap:
-      swap === undefined ? null : { activeGb: (await swap.status()).activeGb },
+    pendingArchives: countPendingArchives(db),
+    sandboxDisks,
+    managedSwap,
     ...(lifecycle === undefined ? {} : { lifecycle }),
   };
 }

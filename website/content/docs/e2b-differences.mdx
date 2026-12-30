@@ -22,9 +22,9 @@ daemon:
 | `pause()` / resume | explicit pause — a paused sandbox is not ended by its timeout; `connect` revives it, files intact |
 | `commands.run` | live streaming (`onStdout` / `onStderr`), background + `connect` / `disconnect`, `sendStdin`, `kill`, `list`, per-command `envs`, `user: 'root'`; a non-zero exit raises the SDK's own `CommandExitError` |
 | `pty.*` | `create` / `sendInput` / `resize` / `kill` — a real interactive bash |
-| `files` read / write | text or bytes, streamed, no artificial size cap — the disk quota is the cap |
+| `files` read / write | streamed text or bytes up to the disk quota. A transfer can run for more than an hour. The executor stops a transfer after an hour without progress. |
 | `uploadUrl()` / `downloadUrl()` | signed URLs: expiry enforced, a tampered signature is a 401; CORS-open, so a browser can POST/GET them directly — with a sandbox domain configured, E2B's `49983-<sandboxId>.<domain>/files` form works too |
-| Range requests on downloads | single-range `Range: bytes=…` gets a `206` with `content-range`; downloads advertise `accept-ranges: bytes` — so `<video>` streams and seeks instead of downloading the whole file, and interrupted downloads resume |
+| Range requests on downloads | single-range `Range: bytes=…` gets a `206` with `content-range`; downloads advertise `accept-ranges: bytes` — so `<video>` streams and seeks instead of downloading the whole file, and interrupted downloads resume. A stale or unsupported `If-Range` validator restarts with the full file (200). |
 | `files.list` / `exists` / `makeDir` / `rename` / `remove` | typed errors match the SDK's expectations |
 | `files.watchDir` | streamed events, and the polling watcher API the Python sync SDK uses; failed cleanup stays daemon-owned until it converges |
 | `getHost(port)` | port proxy with wake-on-traffic (configure a sandbox domain in the console) |
@@ -38,6 +38,9 @@ daemon:
   `Sandbox.create('name')` resolves it. The hosted product's build
   pipeline (`e2b template build`) is not implemented — see
   [Templates](/docs/templates).
+- **Filesystem-only pause.** With `onTimeout: { action: 'pause', keepMemory: false }`,
+  expiry stops the sandbox. Reconnecting starts a new shell on the same
+  disk, even if the background scanner has yet to run.
 - **Freezing keeps processes.** A frozen sandbox's processes suspend
   and resume mid-flight — any touch wakes the sandbox in ~50 ms.
 - **A stream its client stops reading is closed after five minutes.** A
@@ -71,10 +74,14 @@ daemon:
 - **`metadata.name`** turns `Sandbox.create` into Dormice's
   idempotent acquire — see
   [Using the official E2B SDKs](/docs/e2b-sdks).
+- **File paths and watches follow the selected user.** The default
+  account resolves relative paths under `/home/user`. With `user: 'root'`
+  the base is `/root`, outside the persistent sandbox disk. Absolute
+  paths are unchanged.
 - **Replay-safe polling watches are opt-in.** `CreateWatcher` accepts the
   Dormice extension header `x-dormice-watcher-operation-id` with a UUID.
-  Within one sandbox, reusing it with the same normalized path and
-  `recursive` value returns the original watcher ID; changing either is a
+  Within one sandbox, reusing it with the same user, normalized path and
+  `recursive` value returns the original watcher ID. Changing any of them yields a
   `409`. The binding lives as long as its watcher, then for a bounded
   five-minute replay window. The header is outside the protobuf message,
   so official SDKs remain wire-compatible and keep their native behavior.
@@ -89,8 +96,11 @@ daemon:
 
 ## Not implemented
 
-Answered with an honest `unimplemented` on the wire, never silently
-swallowed:
+The sandbox create API rejects nonempty `volumeMounts` with HTTP 501.
+The executor has no persistent-volume support. An empty mount map
+creates a sandbox normally.
+
+The following envd operations report `unimplemented`:
 
 - `Process/StreamInput` (the JS SDK never calls it — `sendStdin` covers
   the real path)

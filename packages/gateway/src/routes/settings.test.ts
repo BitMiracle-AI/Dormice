@@ -355,6 +355,26 @@ describe('updateSettings: the S3 archive store', () => {
     expect((await settingsOf(h.app)).s3?.bucket).toBe('seed-bucket');
   });
 
+  it('checks for ownership acquired during a successful probe and pending cleanup before a clear', async () => {
+    const h = testGateway(S3_ENV, {
+      probeS3: async () => {
+        reporting(h, 'a', { archived: 1 });
+      },
+    });
+    reporting(h, 'a');
+    const result = await rpc(h.app, '/updateSettings', { s3: S3_PATCH });
+    expect(result.statusCode).toBe(400);
+    expect(result.json().message).toContain('during the probe');
+    expect((await settingsOf(h.app)).s3?.bucket).toBe('seed-bucket');
+    const node = reporting(h, 'a');
+    if (!node.reading) throw new Error('missing reading');
+    node.reading.pendingArchives = 1;
+    expect((await rpc(h.app, '/updateSettings', { s3: null })).statusCode).toBe(
+      400,
+    );
+    expect((await settingsOf(h.app)).s3?.bucket).toBe('seed-bucket');
+  });
+
   it('a node that has never reported makes the count unknown: 503 with Retry-After, not a guess', async () => {
     const h = testGateway(S3_ENV);
     reporting(h, 'b', { archived: 0 });

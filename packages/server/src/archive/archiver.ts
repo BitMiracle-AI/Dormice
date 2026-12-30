@@ -1,13 +1,13 @@
 import { mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Db } from '../db/db';
-import { findById, touch, transition } from '../db/ledger';
+import { findById, setArchivePending, touch, transition } from '../db/ledger';
 import type { SandboxRow } from '../db/schema';
 import { resolveImage } from '../db/templates';
 import type { WatcherTable } from '../e2b/watcher-table';
 import type { Executor } from '../executor/executor';
 import type { KeyedQueue } from '../keyed-queue';
-import { awaken } from '../lifecycle';
+import { awaken, clearArchiveCopy } from '../lifecycle';
 import { shellSpecOf } from '../spec';
 import { type ArchiveStore, objectKey } from './store';
 
@@ -59,7 +59,7 @@ function clampPercent(fraction: number): number {
  * Pulses onPulse while the file at filePath keeps growing — sampled, not
  * evented, because the writer (tar) offers no progress hooks and a growing
  * output file IS its progress. Only actual growth pulses: a wedged writer
- * goes silent, and the cooling loop's watchdog hears exactly that. A file not
+ * goes silent, and the archive loop's watchdog hears exactly that. A file not
  * born yet is no growth either. stop() ends the sampling for good: a stat
  * already in flight when it is called delivers nothing — clearing the
  * interval alone let that last sample pulse after stop() whenever the
@@ -182,8 +182,7 @@ export class Archiver {
    * includes the shell (the next restore then rebuilds from the
    * template's current image).
    *
-   * onPulse is the cooling loop's watchdog's ear: the scanner awaits this
-   * whole transfer inside a cooling pass, and one big disk over a slow uplink
+   * onPulse feeds the archive loop's watchdog. A disk on a slow uplink
    * can legitimately outlast the watchdog's stall limit. Pulses carry real
    * progress only — tar's output growing, upload parts landing — so a
    * genuinely stuck transfer still goes silent and gets bitten.
@@ -195,6 +194,9 @@ export class Archiver {
       );
     }
     const store = this.requireStore();
+    // Pin the target before the first await. A crash after PUT but before
+    // publication leaves a local disk and a durable cleanup obligation.
+    setArchivePending(this.db, row.id, true);
     const startedAt = Date.now();
     const tmp = path.join(this.tmpDir, `${row.id}.archive.tar.zst`);
     await mkdir(this.tmpDir, { recursive: true });
@@ -206,7 +208,10 @@ export class Archiver {
         growth?.stop();
       }
       await store.put(objectKey(row.id), tmp, onPulse);
-      transition(this.db, row.id, 'archived');
+      this.db.transaction(() => {
+        transition(this.db, row.id, 'archived');
+        setArchivePending(this.db, row.id, false);
+      });
       await this.executor.destroy(row.id);
     } finally {
       await rm(tmp, { force: true });
@@ -336,16 +341,25 @@ export class Archiver {
         await this.watchers?.reapDeferred(sandboxId);
         // The ledger side of every wake: without its lifting of the pause
         // mark, an autoPause-archived row would restore into a
-        // logically-paused sandbox no one can reach.
-        awaken(this.db, fresh);
-        touch(this.db, sandboxId);
+        // logically-paused sandbox no one can reach. The pending archive
+        // copy is marked in the same transaction: a crash after this point
+        // leaves a durable cleanup obligation the reconciler finishes.
+        this.db.transaction(() => {
+          awaken(this.db, fresh);
+          setArchivePending(this.db, sandboxId, true);
+          touch(this.db, sandboxId);
+        });
         this.log(`restored ${sandboxId} (${name}): disk back from S3, active`);
+        // Keep the name slot through deletion. Otherwise a later archive
+        // could overwrite this key just before the old delete arrives.
+        try {
+          await clearArchiveCopy(this.db, sandboxId, store);
+        } catch (error) {
+          this.log(
+            `archive cleanup pending for ${sandboxId}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
       });
-      // The object's job is done — the disk is local again, so from here
-      // "an object exists" means "the row is archived", and destroy never
-      // has to chase stale copies. Best effort: a leaked object costs
-      // pennies, failing a finished restore over cleanup costs a wake.
-      await store.delete(objectKey(sandboxId)).catch(() => {});
     } catch (err) {
       this.log(
         `restore of ${sandboxId} failed: ${err instanceof Error ? err.message : String(err)}`,

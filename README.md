@@ -29,7 +29,8 @@ The installer is idempotent — re-running it upgrades the code and repairs
 drift, and never rotates your API token. It ends by running `dor doctor`,
 a battery of read-only checks — some of them boot a real gVisor
 container — that decides whether the install actually succeeded;
-`dor doctor` can be re-run on its own at any time.
+`dor doctor` can be re-run on its own at any time. For a manual
+check, [load the service environment first](website/content/docs/doctor.mdx).
 
 A second machine joins the same fleet with one more command
 (`--role node --gateway http://<first machine>:80`, the token in the
@@ -68,7 +69,7 @@ await client.destroySandbox('my-agent'); // destroy — the only verb that loses
 
 The wire is plain HTTP RPC (`POST /acquireSandbox`, `POST /execCommand`, …),
 so `curl` works where the SDK doesn't reach, and the `dor` CLI covers the
-operator side: `dor sandbox ls / exec / push / pull / rebuild / destroy`,
+operator side: `dor sandbox acquire / ls / exec / push / pull / meta / rebuild / destroy`,
 plus `dor doctor`. The full native surface is documented in
 [`packages/sdk`](packages/sdk/README.md), and runnable versions of these
 flows live in [`examples/`](examples/).
