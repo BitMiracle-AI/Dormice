@@ -11,7 +11,16 @@
 Description=Dormice daemon (agent sandbox node)
 Wants=network-online.target
 After=network-online.target docker.service dormice-gateway.service
-Requires=docker.service
+# No Requires=docker.service on purpose (2026-12-31, found by the
+# supervisor's drill on a real host): systemd's Requires propagates a stop
+# or restart to this unit and never starts it back when docker returns, so
+# every dockerd restart — the supervisor's own rescue of a hung dockerd,
+# an operator's `systemctl restart docker` — left the node down. The
+# daemon is crash-only and does not need systemd to stop it when docker
+# blinks: it keeps serving, its docker calls time out and recover when
+# dockerd answers again, and a daemon that itself boots while docker is
+# down fatal-exits and Restart=always retries every 3 s until it is back.
+# After= is the ordering that matters at boot.
 
 [Service]
 ExecStart=/usr/local/bin/node /opt/dormice/packages/server/dist/main.js
