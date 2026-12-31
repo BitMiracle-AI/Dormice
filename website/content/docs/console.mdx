@@ -53,6 +53,17 @@ free" is ending, and a full data disk is the real capacity ceiling.
 Usage bars turn amber at 75% and red at 90%; a host without swap gets an
 amber warning pointing at `dor doctor`.
 
+A **maintenance window** is how a host action happens without dropping
+sandboxes mid-flight: the row menu's *Enter maintenance* puts the node
+into draining — the gateway stops placing new sandboxes there and the
+node stops the shells it holds (their disks stay) — and the node reads
+*quiesced* once nothing is left running. That is when the operator does
+the host action by hand over ssh (a `reboot`, a Docker upgrade); the
+console only gives the window, it never reboots the machine for you.
+*Exit maintenance* resumes placement and sandboxes wake on demand. A
+host that reports `/var/run/reboot-required` gets a *Reboot required*
+badge beside its name.
+
 ## Sandboxes
 
 The live list — every sandbox with its state and live CPU, memory, and
