@@ -487,11 +487,12 @@ if command -v perl >/dev/null; then
   perl -c "$NEEDRESTART_CONF" >/dev/null 2>&1 \
     || die "$NEEDRESTART_CONF does not parse (perl -c) — fix or remove it, then re-run"
 fi
-apt_held=$(apt-mark showhold 2>/dev/null || true)
+# Padded on both ends so `*" $pkg "*` matches the first and last line too.
+apt_held=" $(apt-mark showhold 2>/dev/null | tr '\n' ' ')"
 held_now=''
 for pkg in containerd.io docker-ce docker-ce-cli; do
   dpkg -s "$pkg" >/dev/null 2>&1 || continue
-  case "$(printf '%s\n' "$apt_held" | tr '\n' ' ')" in
+  case "$apt_held" in
     *" $pkg "*) ;;
     *)
       apt-mark hold "$pkg" >/dev/null
