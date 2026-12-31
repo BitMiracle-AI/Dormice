@@ -82,7 +82,7 @@ describe('the check-in as the configuration pull', () => {
       baseImage: null,
       registryAddress: null,
     });
-    expect(config.node).toEqual({ swapGb: 0 });
+    expect(config.node).toEqual({ swapGb: 0, draining: false });
     expect(config.templates).toMatchObject([{ name: 'py', image: 'img-a' }]);
   });
 
@@ -175,14 +175,71 @@ describe('updateNodeSettings', () => {
     expect(readConfigVersion(db)).toBe(2);
 
     const b = await checkIn(app, 'b', { configVersion: 1 });
-    expect(b.config?.node).toEqual({ swapGb: 16 });
+    expect(b.config?.node).toEqual({ swapGb: 16, draining: false });
     const c = await checkIn(app, 'c', { configVersion: 1 });
-    expect(c.config?.node).toEqual({ swapGb: 0 });
+    expect(c.config?.node).toEqual({ swapGb: 0, draining: false });
     // A shrink is stored as written: the node's reconcile is what defers it.
     expect(
       (await rpc(app, '/updateNodeSettings', { id: 'b', swapGb: 0 })).json()
         .node.swapGb,
     ).toBe(0);
     expect(readConfigVersion(db)).toBe(3);
+  });
+});
+
+describe('setNodeMaintenance', () => {
+  it('404 for an unknown node; stores the flag on the row, counts the version up, and the node hears of it at its next check-in', async () => {
+    const { app, db } = testGateway();
+    const unknown = await rpc(app, '/setNodeMaintenance', {
+      id: 'ghost',
+      draining: true,
+    });
+    expect(unknown.statusCode).toBe(404);
+
+    await checkIn(app, 'b', { configVersion: 1 });
+    await checkIn(app, 'c', { configVersion: 1 });
+    const res = await rpc(app, '/setNodeMaintenance', {
+      id: 'b',
+      draining: true,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().node).toMatchObject({ id: 'b', draining: true });
+    expect(readConfigVersion(db)).toBe(2);
+    expect((await nodes(app)).find((n) => n.id === 'b')?.draining).toBe(true);
+    expect((await nodes(app)).find((n) => n.id === 'c')?.draining).toBe(false);
+
+    const b = await checkIn(app, 'b', { configVersion: 1 });
+    expect(b.config?.node).toEqual({ swapGb: 0, draining: true });
+    const c = await checkIn(app, 'c', { configVersion: 1 });
+    expect(c.config?.node).toEqual({ swapGb: 0, draining: false });
+
+    // Leaving maintenance is the same verb, false.
+    const back = await rpc(app, '/setNodeMaintenance', {
+      id: 'b',
+      draining: false,
+    });
+    expect(back.json().node.draining).toBe(false);
+    const after = await checkIn(app, 'b', { configVersion: 2 });
+    expect(after.configVersion).toBe(3);
+    expect(after.config?.node).toEqual({ swapGb: 0, draining: false });
+  });
+
+  it('does not need a reading: a node that has never checked in can be put into maintenance, and the flag outlives a gateway restart', async () => {
+    const { app, fleet, db } = testGateway();
+    fleet.checkIn(checkInOf('b', 'http://10.0.0.7:80'));
+    const row = fleet.get('b');
+    if (!row) throw new Error('no node b');
+    row.reading = null;
+    row.lastCheckInAt = null;
+    row.intervalSeconds = null;
+    const res = await rpc(app, '/setNodeMaintenance', {
+      id: 'b',
+      draining: true,
+    });
+    expect(res.statusCode).toBe(200);
+    // The row is the truth a restarted gateway loads: same flag, new process.
+    const { Fleet } = await import('../fleet');
+    expect(new Fleet(db).get('b')?.draining).toBe(true);
+    expect((await nodes(app)).find((n) => n.id === 'b')?.draining).toBe(true);
   });
 });

@@ -1,10 +1,12 @@
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { loadConfig } from './config';
 import { type Db, migrateDb, openDb } from './db/db';
 import { nodes } from './db/schema';
+import { ensureSettings } from './db/settings';
 import { Fleet, type NodeState } from './fleet';
 import { type PlacementKnobs, pick, refusalMessage } from './placement';
-import { checkInOf, type reading } from './testing';
+import { checkInOf, type reading, TEST_TOKEN } from './testing';
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url));
 const NOW = new Date('2026-09-14T12:00:00.000Z');
@@ -166,6 +168,33 @@ describe('pick', () => {
       stale: 'has not checked in for 31s',
       new: 'has never checked in',
     });
+  });
+
+  it('a node draining for maintenance refuses first, whatever its reading; another node still takes the sandbox, and leaving maintenance restores it', () => {
+    const { db: handle, fleet: f } = fleet();
+    // setDraining bumps the configuration version, which needs the seeded row.
+    ensureSettings(
+      handle,
+      loadConfig({
+        DORMICE_API_TOKEN: TEST_TOKEN,
+        DORMICE_GATEWAY_DB_PATH: ':memory:',
+      }),
+    );
+    const a = node(f, 'a', { active: 1 });
+    expect(f.setDraining('a', true)).toBe(true);
+    expect(pick([a], KNOBS, NOW)).toEqual({
+      node: null,
+      refused: [{ nodeId: 'a', reason: 'draining for maintenance' }],
+    });
+    const b = node(f, 'b', { active: 50 });
+    const spread = pick([a, b], KNOBS, NOW);
+    expect(spread.node?.id).toBe('b');
+    expect(spread.refused).toEqual([
+      { nodeId: 'a', reason: 'draining for maintenance' },
+    ]);
+    expect(f.setDraining('a', false)).toBe(true);
+    expect(pick([a], KNOBS, NOW).node?.id).toBe('a');
+    expect(f.setDraining('ghost', true)).toBe(false);
   });
 
   it('when every node refuses, each refusal names the node and its reason for the 503; no node at all says so', () => {

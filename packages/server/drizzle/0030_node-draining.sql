@@ -1,0 +1,1 @@
+ALTER TABLE `runtime_settings` ADD `draining` integer DEFAULT false NOT NULL;

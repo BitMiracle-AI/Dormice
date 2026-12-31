@@ -12,18 +12,30 @@ import { Archiver } from './archive/archiver';
 import { MemStore } from './archive/mem-store';
 import { objectKey } from './archive/store';
 import { type Db, migrateDb, openDb } from './db/db';
-import { createSandbox, findByName, setDeadline, touch } from './db/ledger';
+import {
+  createSandbox,
+  findByName,
+  setDeadline,
+  touch,
+  transition,
+} from './db/ledger';
 import type { SandboxRow } from './db/schema';
+import { startExecHeartbeat } from './exec-heartbeat';
 import { FakeExecutor } from './executor/fake';
 import { KeyedQueue } from './keyed-queue';
 import { destroySandbox } from './lifecycle';
 import { scanOnce } from './scanner';
+import { configureNode } from './testing';
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url));
 
 function setup() {
   const db = openDb(':memory:');
   migrateDb(db, MIGRATIONS);
+  // The cooling loop reads the configuration copy (draining): a node
+  // never scans without one — main.ts applies the first bundle before it
+  // listens — so the suite's node has its copy from the start.
+  configureNode(db);
   return { db, executor: new FakeExecutor(), locks: new KeyedQueue() };
 }
 
@@ -278,6 +290,7 @@ describe('idle scanner vs the per-key queue', () => {
     }
     const db = openDb(':memory:');
     migrateDb(db, MIGRATIONS);
+    configureNode(db);
     const executor = new SlowFreezeExecutor();
     const locks = new KeyedQueue();
     const first = await seed(db, executor, 'first');
@@ -639,5 +652,81 @@ describe('E2B deadline rule', () => {
       failures: [],
     });
     expect(findByName(db, 'parked')?.state).toBe('frozen');
+  });
+});
+
+describe('the maintenance window (draining)', () => {
+  it('stops every active and frozen sandbox on one sweep — an exec heartbeat does not hold it back — and the rows stay stopped after the window closes', async () => {
+    const { db, executor, locks } = setup();
+    const active = await seed(db, executor, 'active-one');
+    // A sandbox that is already frozen: freeze fast, never stop.
+    const freezing = await seed(db, executor, 'frozen-one', {
+      freezeAfterSeconds: 1,
+      stopAfterSeconds: null,
+      archiveAfterSeconds: null,
+    });
+    await scanOnce(db, executor, locks, after(freezing, 2));
+    expect(findByName(db, 'frozen-one')?.state).toBe('frozen');
+    expect(findByName(db, 'active-one')?.state).toBe('active');
+
+    // An exec in flight does not hold the drain stop back: the operator
+    // asked for a quiet node, and the disk survives the stop.
+    const heartbeat = startExecHeartbeat(db, active);
+    configureNode(db, { draining: true });
+    const sweep = await scanOnce(db, executor, locks, after(active, 3));
+    heartbeat();
+    expect(sweep.failures).toEqual([]);
+    expect(sweep.stopped).toBe(2);
+    expect(sweep.frozen).toBe(0);
+    expect(findByName(db, 'active-one')?.state).toBe('stopped');
+    expect(findByName(db, 'frozen-one')?.state).toBe('stopped');
+    expect(executor.stateOf(active.id)).toBeUndefined();
+
+    // One sweep is enough: the next finds nothing to do.
+    const again = await scanOnce(db, executor, locks, after(active, 4));
+    expect(again.stopped).toBe(0);
+
+    // Leaving maintenance wakes nothing by itself; stopped rows stay so.
+    configureNode(db, { draining: false });
+    const closed = await scanOnce(db, executor, locks, after(active, 5));
+    expect(closed.stopped).toBe(0);
+    expect(findByName(db, 'active-one')?.state).toBe('stopped');
+  });
+
+  it('a kill deadline still wins over the drain stop', async () => {
+    const { db, executor, locks } = setup();
+    const dying = await seed(db, executor, 'dying');
+    setDeadline(db, dying.id, {
+      deadlineAt: after(dying, 100).toISOString(),
+      onDeadline: 'kill',
+    });
+    configureNode(db, { draining: true });
+    const sweep = await scanOnce(db, executor, locks, after(dying, 101));
+    expect(sweep.expiredKilled).toBe(1);
+    expect(sweep.stopped).toBe(0);
+    expect(findByName(db, 'dying')).toBeUndefined();
+  });
+
+  it('leaves a row mid-restore alone; once the restore lands it active the next sweep stops it', async () => {
+    const { db, executor, locks } = setup();
+    const row = await seed(db, executor, 'restoring-one');
+    for (const state of [
+      'frozen',
+      'stopped',
+      'archived',
+      'restoring',
+    ] as const) {
+      transition(db, row.id, state);
+    }
+    configureNode(db, { draining: true });
+    const sweep = await scanOnce(db, executor, locks, after(row, 1));
+    expect(sweep.stopped).toBe(0);
+    expect(sweep.failures).toEqual([]);
+    expect(findByName(db, 'restoring-one')?.state).toBe('restoring');
+
+    transition(db, row.id, 'active');
+    const next = await scanOnce(db, executor, locks, after(row, 2));
+    expect(next.stopped).toBe(1);
+    expect(findByName(db, 'restoring-one')?.state).toBe('stopped');
   });
 });

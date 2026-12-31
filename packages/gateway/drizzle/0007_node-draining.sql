@@ -1,0 +1,1 @@
+ALTER TABLE `nodes` ADD `draining` integer DEFAULT false NOT NULL;

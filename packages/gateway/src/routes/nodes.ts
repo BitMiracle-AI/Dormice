@@ -7,6 +7,8 @@ import {
   type NodeView,
   removeNodeRequestSchema,
   removeNodeResponseSchema,
+  setNodeMaintenanceRequestSchema,
+  setNodeMaintenanceResponseSchema,
   updateNodeSettingsRequestSchema,
   updateNodeSettingsResponseSchema,
 } from '@dormice/shared';
@@ -238,6 +240,34 @@ export const nodeRoutes: FastifyPluginAsyncZod<NodeRoutesOptions> = async (
   );
 
   app.post(
+    '/setNodeMaintenance',
+    {
+      schema: {
+        body: setNodeMaintenanceRequestSchema,
+        response: { 200: setNodeMaintenanceResponseSchema },
+      },
+    },
+    async (request) => {
+      const { id, draining } = request.body;
+      const node = fleet.get(id);
+      if (node === undefined) {
+        throw httpError(
+          404,
+          `no node with id '${id}' — listNodes shows which exist`,
+        );
+      }
+      fleet.setDraining(id, draining);
+      request.log.info(
+        { nodeId: id, draining },
+        draining
+          ? 'the node enters maintenance: placement skips it from now on, and its bundle tells it to stop the shells it holds'
+          : 'the node leaves maintenance: placement may choose it again, and its sandboxes wake on demand',
+      );
+      return { node: view(node, new Date()) };
+    },
+  );
+
+  app.post(
     '/removeNode',
     {
       schema: {
@@ -292,6 +322,7 @@ function view(node: NodeState, now: Date): NodeView {
     endpoint: node.endpoint,
     addedAt: node.addedAt,
     swapGb: node.swapGb,
+    draining: node.draining,
     configVersion: node.configVersion,
     lastCheckInAt: node.lastCheckInAt?.toISOString() ?? null,
     intervalSeconds: node.intervalSeconds,

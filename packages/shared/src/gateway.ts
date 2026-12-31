@@ -214,6 +214,14 @@ export const nodeConfigBundleSchema = z.object({
   node: z.object({
     /** This node's managed-swap target, GiB (updateNodeSettings). */
     swapGb: z.number().int().nonnegative(),
+    /**
+     * Maintenance window (setNodeMaintenance): true while the operator has
+     * taken this node out of service — no new sandbox is placed or woken
+     * there, and the node stops the shells it holds. Default false so a
+     * bundle from a gateway on an older build still parses (a rolling
+     * upgrade takes the gateway first).
+     */
+    draining: z.boolean().default(false),
   }),
   templates: z.array(templateSchema),
 });
@@ -250,6 +258,14 @@ export const nodeViewSchema = z.object({
   addedAt: z.iso.datetime(),
   /** The node's own setting: managed swap on its data disk, GiB (updateNodeSettings). */
   swapGb: z.number().int().nonnegative(),
+  /**
+   * Maintenance window (setNodeMaintenance): while true the gateway places
+   * no new sandbox here, and the node refuses new work and stops the
+   * shells it holds. "Quiesced" is derived, never stored: draining and
+   * the last reading's active + frozen + restoring is zero
+   * (nodeReadingSchema.sandboxes.byState).
+   */
+  draining: z.boolean(),
   /** The configuration version the node last reported it runs; null until it has said (or before it pulls one). */
   configVersion: z.number().int().nullable(),
   /** ISO 8601 UTC — the last check-in taken, kept across gateway restarts; null only for a node that has never checked in. */
@@ -321,6 +337,33 @@ export const updateNodeSettingsResponseSchema = z.object({
 
 export type UpdateNodeSettingsResponse = z.infer<
   typeof updateNodeSettingsResponseSchema
+>;
+
+/**
+ * setNodeMaintenance — the maintenance window: take a node out of service
+ * (draining: true) so it receives no new sandbox and stops the shells it
+ * holds, or put it back (draining: false) so its sandboxes wake on demand
+ * again. What the operator does while the node is quiesced — a reboot, a
+ * docker upgrade — is done by hand on the host, not through the gateway.
+ * Like every node setting the flag lives on the node's row and reaches the
+ * node with its next configuration bundle (≤ one check-in). 404 for an
+ * unknown id.
+ */
+export const setNodeMaintenanceRequestSchema = z.object({
+  id: z.string().min(1),
+  draining: z.boolean(),
+});
+
+export type SetNodeMaintenanceRequest = z.infer<
+  typeof setNodeMaintenanceRequestSchema
+>;
+
+export const setNodeMaintenanceResponseSchema = z.object({
+  node: nodeViewSchema,
+});
+
+export type SetNodeMaintenanceResponse = z.infer<
+  typeof setNodeMaintenanceResponseSchema
 >;
 
 /**
@@ -466,6 +509,7 @@ export const GATEWAY_ONLY_VERBS = [
   'setIngress',
   'listNodes',
   'updateNodeSettings',
+  'setNodeMaintenance',
   'removeNode',
   'getFleetMetrics',
   'getFleetStateHistory',

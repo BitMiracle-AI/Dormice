@@ -12,7 +12,7 @@ import {
 } from './db/ledger';
 import { deleteSandboxMetricsSamples } from './db/metrics';
 import type { SandboxRow } from './db/schema';
-import { readRuntimeSettings } from './db/settings';
+import { readDraining, readRuntimeSettings } from './db/settings';
 import { findTemplate, resolveImage } from './db/templates';
 import type { WatcherTable } from './e2b/watcher-table';
 import type { CreateOptions, Executor, ShellExit } from './executor/executor';
@@ -42,6 +42,24 @@ import { resolveSpec, shellSpecOf } from './spec';
 const creating = new WeakMap<Executor, Set<string>>();
 
 /**
+ * The maintenance window's one gate (setNodeMaintenance at the gateway;
+ * the flag rides the bundle to runtime_settings.draining). While the node
+ * is draining nothing new is born or woken here — the cooling loop is
+ * stopping the shells it holds (scanner.ts), and a wake would race the
+ * window the operator is waiting on. The same refusal at every entry that
+ * starts a sandbox: native acquire, E2B create/resume, envd wake and the
+ * sandbox-domain proxy all pass through one of these three functions.
+ */
+function refuseWhileDraining(db: Db): void {
+  if (readDraining(db)) {
+    throw httpError(
+      503,
+      'this node is draining for maintenance — try again after the maintenance window',
+    );
+  }
+}
+
+/**
  * A new disk can be visible for many reconciliation passes before its row.
  * Keep its ID reserved through the ledger insert for both native and E2B calls.
  */
@@ -52,6 +70,7 @@ export async function provisionSandbox(
   options: CreateOptions,
   record: (id: string) => SandboxRow,
 ): Promise<SandboxRow> {
+  refuseWhileDraining(db);
   const ids = creating.get(executor) ?? new Set<string>();
   creating.set(executor, ids);
   const id = randomUUID();
@@ -213,6 +232,7 @@ export async function rebuildSandbox(
   row: SandboxRow,
   watchers?: WatcherTable,
 ): Promise<SandboxRow> {
+  refuseWhileDraining(db);
   await executor.removeContainer(row.id);
   watchers?.disposeSandbox(row.id);
   if (row.state === 'stopped') {
@@ -263,6 +283,9 @@ export async function wakeSandbox(
   row: SandboxRow,
   watchers?: WatcherTable,
 ): Promise<SandboxRow> {
+  // Refused in every state: draining refuses new work — the sandbox a
+  // caller would wake is one the cooling loop is about to stop anyway.
+  refuseWhileDraining(db);
   switch (row.state) {
     case 'active': {
       // The ledger says running; reality may have moved since the last

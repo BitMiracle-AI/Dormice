@@ -82,6 +82,15 @@ export const nodes = sqliteTable('nodes', {
    * none.
    */
   upgradeToldBuild: text('upgrade_told_build'),
+  /**
+   * Maintenance window (setNodeMaintenance): 1 while the operator has
+   * taken this node out of service. Placement skips a draining node, and
+   * the node itself refuses new work and stops the shells it holds (the
+   * flag rides the configuration bundle). On the row, not in memory: a
+   * reboot mid-maintenance is the one action this window exists for, and
+   * the gateway that comes back must still know the node is drained.
+   */
+  draining: integer('draining', { mode: 'boolean' }).notNull().default(false),
 });
 
 export type NodeRow = typeof nodes.$inferSelect;

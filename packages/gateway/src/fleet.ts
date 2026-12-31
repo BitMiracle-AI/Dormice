@@ -37,6 +37,8 @@ export interface NodeState {
   readonly addedAt: string;
   /** The node's own setting, from its row: managed swap on its data disk, GiB. */
   swapGb: number;
+  /** Maintenance window, from its row (setNodeMaintenance): while true placement skips this node and the bundle tells it to drain. */
+  draining: boolean;
   /** The configuration version the node last reported running; null before it has said. */
   configVersion: number | null;
   /** The last check-in taken; null for a row that has never checked in (the import pre-creates one). */
@@ -239,6 +241,7 @@ export class Fleet {
       endpoint: row.endpoint,
       addedAt: row.addedAt,
       swapGb: row.swapGb,
+      draining: row.draining,
       configVersion: row.configVersion,
       lastCheckInAt:
         row.lastCheckInAt === null ? null : new Date(row.lastCheckInAt),
@@ -361,6 +364,7 @@ export class Fleet {
         endpoint: report.endpoint,
         addedAt,
         swapGb: 0,
+        draining: false,
         configVersion: null,
         lastCheckInAt: null,
         intervalSeconds: null,
@@ -472,6 +476,23 @@ export class Fleet {
       bumpConfigVersion(tx);
     });
     node.swapGb = swapGb;
+    return true;
+  }
+
+  /**
+   * The maintenance window flag (setNodeMaintenance): written to the row
+   * and counted as a configuration change in the same transaction, like
+   * setSwapGb — the node learns it from the next bundle, placement from
+   * the row at once. Answers false for an unknown id.
+   */
+  setDraining(id: string, draining: boolean): boolean {
+    const node = this.members.get(id);
+    if (node === undefined) return false;
+    this.db.transaction((tx) => {
+      tx.update(nodes).set({ draining }).where(eq(nodes.id, id)).run();
+      bumpConfigVersion(tx);
+    });
+    node.draining = draining;
     return true;
   }
 

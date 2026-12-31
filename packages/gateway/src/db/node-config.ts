@@ -13,7 +13,7 @@ import { listTemplates } from './templates';
  */
 export function readNodeConfig(
   db: Db,
-  node: { swapGb: number },
+  node: { swapGb: number; draining: boolean },
 ): NodeConfigBundle {
   const { version, settings, s3 } = readSettingsForBundle(db);
   return {
@@ -28,7 +28,7 @@ export function readNodeConfig(
       baseImage: settings.baseImage,
       registryAddress: settings.registryAddress,
     },
-    node: { swapGb: node.swapGb },
+    node: { swapGb: node.swapGb, draining: node.draining },
     templates: listTemplates(db),
   };
 }

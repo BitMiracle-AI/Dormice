@@ -50,6 +50,13 @@
       "when": 1789553929327,
       "tag": "0006_fleet-upgrade-told-build",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1798706029245,
+      "tag": "0007_node-draining",
+      "breakpoints": true
     }
   ]
 }

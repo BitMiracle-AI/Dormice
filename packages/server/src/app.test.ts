@@ -2432,3 +2432,49 @@ describe('the upgrade verbs on a node', () => {
     expect(own.json().message).toMatch(/one-click upgrade unavailable/);
   });
 });
+
+describe('the maintenance window (draining) on a node', () => {
+  it('refuses new sandboxes, wakes and rebuilds with 503 while draining; the cooling loop stops the shells; leaving maintenance wakes on demand', async () => {
+    const { app, db, executor, locks } = testApp();
+    const created = (await acquire(app, { name: 'alice' })).json();
+    const id = created.sandbox.id;
+    // The bundle arrives from the gateway (setNodeMaintenance): draining.
+    configureNode(db, { draining: true });
+
+    // A new name is refused at the birth, before anything exists.
+    const fresh = await acquire(app, { name: 'bob' });
+    expect(fresh.statusCode).toBe(503);
+    expect(fresh.json().message).toMatch(
+      /this node is draining for maintenance — try again after the maintenance window/,
+    );
+    expect(findById(db, created.sandbox.id) !== undefined).toBe(true);
+
+    // Waking the active sandbox is refused too, and so is a rebuild.
+    const wake = await acquire(app, { name: 'alice' });
+    expect(wake.statusCode).toBe(503);
+    expect(wake.json().message).toMatch(/draining for maintenance/);
+    const rebuild = await rpc(app, '/rebuildSandbox', { name: 'alice' });
+    expect(rebuild.statusCode).toBe(503);
+    expect(rebuild.json().message).toMatch(/draining for maintenance/);
+
+    // The cooling loop stops the shells the node holds; the disk survives.
+    const sweep = await scanOnce(
+      db,
+      executor,
+      locks,
+      after(created.sandbox.lastActiveAt, 1),
+    );
+    expect(sweep.stopped).toBe(1);
+    expect(findById(db, id)?.state).toBe('stopped');
+
+    // Still refused while draining, whatever the state.
+    expect((await acquire(app, { name: 'alice' })).statusCode).toBe(503);
+
+    // Leaving maintenance: the same name wakes its disk on demand.
+    configureNode(db, { draining: false });
+    const back = await acquire(app, { name: 'alice' });
+    expect(back.statusCode).toBe(200);
+    expect(back.json().sandbox.id).toBe(id);
+    expect(executor.stateOf(id)).toBe('running');
+  });
+});

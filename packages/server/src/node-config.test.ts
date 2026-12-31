@@ -9,6 +9,7 @@ import {
   archiveEnabled,
   NoConfigError,
   readConfigVersion,
+  readDraining,
   readNodeConfig,
   readRuntimeSettings,
   readS3Settings,
@@ -103,6 +104,20 @@ describe('the copy in the ledger', () => {
     expect(archiveEnabled(db)).toBe(true);
     expect(readSwapTarget(db)).toBe(16);
     expect(findTemplate(db, 'py')?.image).toBe('img-py');
+  });
+
+  it('draining rides the bundle: written to the copy, read back by the pure reader, off by default', () => {
+    const db = ledger();
+    expect(() => readDraining(db)).toThrow(NoConfigError);
+    applyNodeConfig(db, testBundle({}, 1));
+    expect(readDraining(db)).toBe(false);
+    expect(readNodeConfig(db).node).toEqual({ swapGb: 0, draining: false });
+    applyNodeConfig(db, testBundle({ draining: true }, 2));
+    expect(readDraining(db)).toBe(true);
+    expect(readNodeConfig(db).node).toEqual({ swapGb: 0, draining: true });
+    // Leaving maintenance: the same flag, the other way.
+    applyNodeConfig(db, testBundle({ draining: false }, 3));
+    expect(readDraining(db)).toBe(false);
   });
 
   it('the next bundle replaces everything: a store cleared, a template gone, a knob moved', () => {

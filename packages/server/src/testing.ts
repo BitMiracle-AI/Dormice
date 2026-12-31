@@ -34,6 +34,8 @@ export interface TestConfig {
   baseImage?: string | null;
   registryAddress?: string | null;
   swapGb?: number;
+  /** Maintenance window (setNodeMaintenance): true = the node refuses new work and stops its shells. */
+  draining?: boolean;
   /** Replaces the whole template list; timestamps are stamped now. */
   templates?: Array<{ name: string; image: string }>;
 }
@@ -74,7 +76,7 @@ export function testBundle(
       baseImage: over.baseImage ?? null,
       registryAddress: over.registryAddress ?? null,
     },
-    node: { swapGb: over.swapGb ?? 0 },
+    node: { swapGb: over.swapGb ?? 0, draining: over.draining ?? false },
     templates: (over.templates ?? []).map((t) => ({
       ...t,
       createdAt: stamp,
@@ -126,7 +128,10 @@ export function configureNode(db: Db, over: TestConfig = {}): NodeConfigBundle {
                 ? over.registryAddress
                 : current.settings.registryAddress,
           },
-          node: { swapGb: over.swapGb ?? current.node.swapGb },
+          node: {
+            swapGb: over.swapGb ?? current.node.swapGb,
+            draining: over.draining ?? current.node.draining,
+          },
           templates:
             over.templates !== undefined ? fresh.templates : current.templates,
         };

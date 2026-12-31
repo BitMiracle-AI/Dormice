@@ -16,6 +16,7 @@ import { FakeExecutor } from './executor/fake';
 import { Heartbeat, type HeartbeatOptions } from './heartbeat';
 import { KeyedQueue } from './keyed-queue';
 import { freezeSandbox, stopSandbox } from './lifecycle';
+import { configureNode } from './testing';
 
 /**
  * The lifecycle loops, staged on the 2026-10-09 Beijing incident: the
@@ -29,6 +30,10 @@ const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url));
 function setup() {
   const db = openDb(':memory:');
   migrateDb(db, MIGRATIONS);
+  // The cooling loop reads the configuration copy (draining); a node
+  // never scans without one (main.ts applies the first bundle before it
+  // listens), so the suite's node has its copy from the start.
+  configureNode(db);
   return { db, executor: new FakeExecutor(), locks: new KeyedQueue() };
 }
 

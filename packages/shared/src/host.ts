@@ -34,6 +34,15 @@ export const hostReadingSchema = z.object({
       usedBytes: z.number(),
     })
     .nullable(),
+  /**
+   * Whether the host says it must be rebooted to finish an update —
+   * /var/run/reboot-required exists (written by Ubuntu's needrestart and
+   * by the package manager after a kernel or libc upgrade). The operator
+   * decides what to do about it; the maintenance window (draining) is
+   * where that happens. Optional on the wire for sandboxDisks' reason: a
+   * node on a build before this field reports without it.
+   */
+  rebootRequired: z.boolean().optional(),
 });
 
 export type HostReading = z.infer<typeof hostReadingSchema>;

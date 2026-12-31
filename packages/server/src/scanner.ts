@@ -2,6 +2,7 @@ import type { Archiver } from './archive/archiver';
 import type { Db } from './db/db';
 import { findById, listSandboxes } from './db/ledger';
 import type { SandboxRow } from './db/schema';
+import { readDraining } from './db/settings';
 import { e2bView } from './e2b/view';
 import type { WatcherTable } from './e2b/watcher-table';
 import { hasExecHeartbeat } from './exec-heartbeat';
@@ -165,10 +166,22 @@ export async function coolOnce(
     expiredKilled: 0,
     failures: [],
   };
+  // Maintenance window: while the node drains, every shell it holds is
+  // due 'stop' — the operator is waiting for a quiesced host to reboot or
+  // upgrade. Read once to skip the sweep's rows, and again inside each
+  // slot: the flag can flip (bundle applied) at any moment, and leaving
+  // maintenance must win over a stale snapshot.
+  const draining = readDraining(db);
   for (const row of rows) {
     onProgress?.();
     const due = dueTransition(row, now);
-    if (dueDeadline(row, now) === null && (due === null || due === 'archive')) {
+    const drainDue =
+      draining && (row.state === 'active' || row.state === 'frozen');
+    if (
+      dueDeadline(row, now) === null &&
+      !drainDue &&
+      (due === null || due === 'archive')
+    ) {
       continue;
     }
     try {
@@ -189,6 +202,22 @@ export async function coolOnce(
             watchers,
           );
           result.expiredKilled += 1;
+          return;
+        }
+        // The maintenance window outranks idle cooling and a deadline
+        // pause: a shell still holding memory or processes goes all the way
+        // to stopped, on the deadline 'stop' arm's path (the executor's
+        // stop wants the container paused, hence freeze first). A row mid-
+        // restore is left alone — it becomes active (or archived) and the
+        // next sweep stops it. An exec heartbeat does not hold it back: the
+        // operator asked for a quiet node, and the disk survives the stop.
+        if (readDraining(db)) {
+          if (fresh.state === 'active' || fresh.state === 'frozen') {
+            if (fresh.state === 'active')
+              await freezeSandbox(db, executor, fresh.id);
+            await stopSandbox(db, executor, fresh.id, watchers);
+            result.stopped += 1;
+          }
           return;
         }
         if (deadline === 'stop') {

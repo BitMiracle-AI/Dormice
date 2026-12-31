@@ -69,6 +69,7 @@ export async function applyConfig(
       templates: bundle.templates.length,
       pidsLimit: bundle.settings.pidsLimit,
       swapGb: bundle.node.swapGb,
+      draining: bundle.node.draining,
       archive: bundle.settings.s3 === null ? 'off' : bundle.settings.s3.bucket,
       sandboxDomain: bundle.settings.sandboxDomain,
     },

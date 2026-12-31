@@ -260,6 +260,14 @@ export const runtimeSettings = sqliteTable('runtime_settings', {
   /** This node's managed-swap target, GiB (swap.ts) — its own row at the gateway (updateNodeSettings); 0 = manage none. */
   swapGb: integer('swap_gb').notNull().default(0),
   /**
+   * Maintenance window (shared nodeConfigBundleSchema.node.draining):
+   * while true the node refuses new sandboxes and wakes (lifecycle.ts) and
+   * the cooling loop stops the shells it holds (scanner.ts). The one
+   * non-constructor host action — a reboot, a docker upgrade — happens
+   * between quiesced and leaving maintenance.
+   */
+  draining: integer('draining', { mode: 'boolean' }).notNull().default(false),
+  /**
    * The S3 archive store and the sandbox domain. In a copy the two
    * decider columns (s3Endpoint, sandboxDomain) are two-state: a value,
    * or NULL = off. Rows from before the move used '' for off and NULL for

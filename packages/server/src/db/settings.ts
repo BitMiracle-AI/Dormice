@@ -117,6 +117,7 @@ export function applyNodeConfig(
     defaultStopAfterSeconds: settings.defaultPolicy.stopAfterSeconds,
     defaultArchiveAfterSeconds: settings.defaultPolicy.archiveAfterSeconds,
     swapGb: node.swapGb,
+    draining: node.draining,
     s3Endpoint: settings.s3?.endpoint ?? null,
     s3Bucket: settings.s3?.bucket ?? null,
     s3AccessKeyId: settings.s3?.accessKeyId ?? null,
@@ -162,7 +163,7 @@ export function readNodeConfig(db: Db): NodeConfigBundle {
       baseImage: view.baseImage,
       registryAddress: view.registryAddress,
     },
-    node: { swapGb: row.swapGb },
+    node: { swapGb: row.swapGb, draining: row.draining },
     templates: db.select().from(templates).orderBy(templates.name).all(),
   };
 }
@@ -217,6 +218,16 @@ function toView(row: RuntimeSettingsRow): NodeSettings {
  */
 export function readSwapTarget(db: Db): number {
   return readRow(db).swapGb;
+}
+
+/**
+ * Whether the node is in its maintenance window (setNodeMaintenance at the
+ * gateway; the flag rides the configuration bundle). Read fresh at each
+ * use site like every knob: lifecycle.ts refuses new sandboxes and wakes
+ * while it is true, scanner.ts stops the shells the node holds.
+ */
+export function readDraining(db: Db): boolean {
+  return readRow(db).draining;
 }
 
 /**

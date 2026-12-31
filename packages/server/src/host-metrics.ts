@@ -1,4 +1,4 @@
-import { readFile, statfs } from 'node:fs/promises';
+import { access, readFile, statfs } from 'node:fs/promises';
 import os from 'node:os';
 import type { NodeReading } from '@dormice/shared';
 
@@ -180,7 +180,26 @@ export async function readHostReading(
       cpuCount: os.cpus().length,
       cpuUsedPct: cpu.sample(),
       ...memory,
+      rebootRequired: await readRebootRequired(),
     },
     dataDisk: disk ? { path: dataDir, ...disk } : null,
   };
+}
+
+/**
+ * Whether the host says it must be rebooted to finish an update:
+ * /var/run/reboot-required is the flag Ubuntu's needrestart and the
+ * package manager leave behind after a kernel or libc upgrade. A
+ * platform without the file (non-Linux, a box long since rebooted) says
+ * false, and an unreadable /var/run is "no flag" — this reading must
+ * never fail a check-in.
+ */
+async function readRebootRequired(): Promise<boolean> {
+  if (process.platform !== 'linux') return false;
+  try {
+    await access('/var/run/reboot-required');
+    return true;
+  } catch {
+    return false;
+  }
 }

@@ -79,6 +79,12 @@ export function pick(
   for (const node of nodes) {
     const refuse = (reason: string) =>
       refused.push({ nodeId: node.id, reason });
+    // Maintenance window first: a draining node is out of service by the
+    // operator's word, whatever its reading says.
+    if (node.draining) {
+      refuse('draining for maintenance');
+      continue;
+    }
     const down = downReason(node, now);
     if (down !== null) {
       refuse(down);
