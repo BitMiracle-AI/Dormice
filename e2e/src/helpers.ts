@@ -80,11 +80,18 @@ export interface ListedNode {
   reachable: boolean;
   configVersion: number | null;
   swapGb: number;
+  draining: boolean;
   lastCheckInAt: string | null;
   build: { commit: string } | null;
   reading: {
     sandboxes: {
-      byState: { active: number; archived: number; restoring: number };
+      byState: {
+        active: number;
+        frozen: number;
+        stopped: number;
+        archived: number;
+        restoring: number;
+      };
     };
   } | null;
   placedSinceCheckIn: number;

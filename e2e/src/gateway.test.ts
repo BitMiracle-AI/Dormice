@@ -497,6 +497,94 @@ describe.skipIf(skip)('the gateway in front of two daemons', () => {
     }
   });
 
+  it('the maintenance window: draining refuses placement, stops the shells the node holds, resumes when it leaves', async () => {
+    const maintenance = (id: string, draining: boolean) =>
+      rpc('/setNodeMaintenance', { id, draining });
+    const nodeB = () =>
+      nodes().find((n) => n.id === 'node-b')?.endpoint as string;
+
+    // A live shell on node-b, born there directly so placement is not in play.
+    const born = await direct('node-b').acquireSandbox('gw-drain');
+    expect(born.status).toBe('ready');
+    try {
+      // Both nodes drain: a new name has nowhere to go, and the 503 names
+      // the maintenance on each node.
+      expect((await maintenance('node-b', true)).status).toBe(200);
+      const setB = await maintenance('node-c', true);
+      expect(setB.status).toBe(200);
+      expect(
+        (await listNodes())
+          .filter((n) => n.draining)
+          .map((n) => n.id)
+          .sort(),
+      ).toEqual(['node-b', 'node-c']);
+      const refused = await rpc('/acquireSandbox', { name: 'gw-drain-new' });
+      expect(refused.status).toBe(503);
+      expect(message(refused)).toContain('node-b: draining for maintenance');
+      expect(message(refused)).toContain('node-c: draining for maintenance');
+
+      // node-c leaves; a new name is placed there and never on the draining node.
+      expect((await maintenance('node-c', false)).status).toBe(200);
+      const placed = await viaGateway().acquireSandbox('gw-drain-new');
+      expect(placed.sandbox.nodeId).toBe('node-c');
+
+      // node-b's copy carries the flag on its next check-in: first every
+      // node reports the version that has it, then the cooling sweep stops
+      // the shell node-b held (the disk stays) and the reading shows it
+      // stopped with nothing left to stop — active + frozen + restoring is 0.
+      await configSettled(gateway(), token());
+      await until(async () => {
+        const node = (await listNodes()).find((n) => n.id === 'node-b');
+        const byState = node?.reading?.sandboxes.byState;
+        return byState !== undefined &&
+          byState.stopped >= 1 &&
+          byState.active + byState.frozen + byState.restoring === 0
+          ? true
+          : undefined;
+      }, 20_000);
+
+      // Direct work on the draining node is refused: a new name and the held
+      // name alike — the shell stays stopped until the node leaves.
+      const fresh = await rpc(
+        '/acquireSandbox',
+        { name: 'gw-drain-other' },
+        token(),
+        nodeB(),
+      );
+      expect(fresh.status).toBe(503);
+      expect(message(fresh)).toContain('this node is draining for maintenance');
+      const wake = await rpc(
+        '/acquireSandbox',
+        { name: 'gw-drain' },
+        token(),
+        nodeB(),
+      );
+      expect(wake.status).toBe(503);
+      expect(message(wake)).toContain('this node is draining for maintenance');
+
+      // Leaving maintenance: the same name wakes again (cold start from stopped).
+      expect((await maintenance('node-b', false)).status).toBe(200);
+      const back = await until(async () => {
+        try {
+          return await direct('node-b').acquireSandbox('gw-drain');
+        } catch (error) {
+          if (status(error) === 503) return undefined;
+          throw error;
+        }
+      }, 20_000);
+      expect(back.sandbox.id).toBe(born.sandbox.id);
+    } finally {
+      await maintenance('node-b', false).catch(() => undefined);
+      await maintenance('node-c', false).catch(() => undefined);
+      await viaGateway()
+        .destroySandbox('gw-drain')
+        .catch(() => undefined);
+      await viaGateway()
+        .destroySandbox('gw-drain-new')
+        .catch(() => undefined);
+    }
+  });
+
   it('getFleetMetrics sums both nodes from their check-ins without asking them; getFleetStateHistory grows a point per sampler tick with a peak', async () => {
     // The sum is of the nodes' last check-ins, a beat behind the nodes
     // themselves: waited for, not read once.
