@@ -19,7 +19,8 @@ import {
  * The five signals are the ones whose absence cost hours:
  *
  * - the units that must be active (dormice always; the gateway, the
- *   registry, caddy and containerd where their units exist),
+ *   registry, the supervisor, caddy and containerd where their units
+ *   exist),
  * - the daemon's (and the gateway's) open /healthz — liveness, and the
  *   lifecycle loops' own report: failed passes, sandboxes that failed
  *   their move, and a loop that has not completed a pass in 15 minutes
@@ -33,7 +34,10 @@ import {
  *   is invisible to the daemon's own /healthz,
  * - disk usage on every filesystem the install touches (root, the data
  *   dir, the gateway's data dir) — 2026-09-12: the root disk filled and
- *   took the daemon down with it.
+ *   took the daemon down with it,
+ * - /var/run/reboot-required — a kernel or libc6 update waits for a
+ *   reboot; the operator does it inside a maintenance window
+ *   (setNodeMaintenance), the probe says it until the reboot clears it.
  *
  * Delivery: each problem is a line on stderr (the journal, since the
  * timer runs this unit), and when DORMICE_ALERT_WEBHOOK is set the same
@@ -342,7 +346,12 @@ export async function runProbe(ctx: ProbeContext): Promise<ProbeOutcome> {
   if (gateway !== null && gateway !== 'active') {
     add('unit:dormice-gateway', `unit dormice-gateway is ${gateway}`);
   }
-  for (const unit of ['dormice-registry', 'caddy', 'containerd']) {
+  for (const unit of [
+    'dormice-registry',
+    'dormice-supervisor',
+    'caddy',
+    'containerd',
+  ]) {
     const state = await unitState(ctx, unit);
     if (state !== null && state !== 'active') {
       add(`unit:${unit}`, `unit ${unit} is ${state}`);
@@ -432,6 +441,30 @@ export async function runProbe(ctx: ProbeContext): Promise<ProbeOutcome> {
   );
   if (!docker.ok) {
     add('dockerd', `dockerd is not answering: ${firstLine(docker.stderr)}`);
+  }
+
+  // /var/run/reboot-required: the package manager (needrestart on Ubuntu)
+  // leaves this after a kernel or libc6 upgrade; .pkgs lists which
+  // packages wait for the reboot. The operator reboots inside a
+  // maintenance window (setNodeMaintenance) — the probe names it every
+  // six hours until the reboot clears the file.
+  const rebootRequired = await ctx.readTextFile('/var/run/reboot-required');
+  if (rebootRequired !== undefined) {
+    const pkgsText = await ctx.readTextFile('/var/run/reboot-required.pkgs');
+    const pkgs = [
+      ...new Set(
+        (pkgsText ?? '')
+          .split('\n')
+          .map((line) => line.trim())
+          .filter((line) => line !== ''),
+      ),
+    ];
+    add(
+      'reboot-required',
+      pkgs.length > 0
+        ? `reboot required (${pkgs.join(', ')})`
+        : 'reboot required (/var/run/reboot-required is present)',
+    );
   }
 
   // Disk usage on every filesystem the install touches, once per device.

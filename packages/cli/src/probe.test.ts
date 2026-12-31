@@ -35,6 +35,7 @@ interface HostOptions {
   daemonEnteredUs?: number;
   env?: Record<string, string | undefined>;
   state?: string;
+  files?: Record<string, string | undefined>;
   webhookOk?: boolean;
 }
 
@@ -44,6 +45,7 @@ function fakeHost(opts: HostOptions = {}) {
     dormice: 'active',
     'dormice-gateway': 'active',
     'dormice-registry': 'active',
+    'dormice-supervisor': 'active',
     caddy: 'active',
     containerd: 'active',
     ...opts.units,
@@ -101,7 +103,12 @@ function fakeHost(opts: HostOptions = {}) {
         dev: 1,
       },
     uptimeSeconds: () => opts.uptime ?? 10_000,
-    readTextFile: async () => (state.text === '' ? undefined : state.text),
+    readTextFile: async (p) => {
+      if (p === '/run/dormice-probe/state.json') {
+        return state.text === '' ? undefined : state.text;
+      }
+      return opts.files?.[p];
+    },
     writeTextFile: async (_p, text) => {
       state.text = text;
     },
@@ -133,6 +140,7 @@ describe('dor probe', () => {
         dormice: undefined,
         'dormice-gateway': undefined,
         'dormice-registry': undefined,
+        'dormice-supervisor': undefined,
         caddy: undefined,
         containerd: undefined,
       },
@@ -252,6 +260,39 @@ describe('dor probe', () => {
     expect(out.breaches.find((b) => b.code === 'dockerd')?.message).toContain(
       'Cannot connect',
     );
+  });
+
+  it('a failed supervisor unit is named like the others', async () => {
+    const { ctx } = fakeHost({
+      units: { 'dormice-supervisor': 'failed' },
+    });
+    const out = await runProbe(ctx);
+    expect(out.breaches.map((b) => b.code)).toEqual([
+      'unit:dormice-supervisor',
+    ]);
+    expect(out.breaches[0]?.message).toBe('unit dormice-supervisor is failed');
+  });
+
+  it('reboot-required is a breach naming the waiting packages, and clears when the file is gone', async () => {
+    const { ctx } = fakeHost({
+      files: {
+        '/var/run/reboot-required': '*\n',
+        '/var/run/reboot-required.pkgs': 'libc6\nlibssl3\n',
+      },
+    });
+    const out = await runProbe(ctx);
+    expect(out.breaches.map((b) => b.code)).toEqual(['reboot-required']);
+    expect(out.breaches[0]?.message).toBe('reboot required (libc6, libssl3)');
+
+    const bare = await runProbe(
+      fakeHost({ files: { '/var/run/reboot-required': '*\n' } }).ctx,
+    );
+    expect(bare.breaches[0]?.message).toBe(
+      'reboot required (/var/run/reboot-required is present)',
+    );
+
+    const rebooted = await runProbe(fakeHost().ctx);
+    expect(rebooted.breaches).toEqual([]);
   });
 
   it('a filesystem at 85% or more is a breach, counted once per device', async () => {
