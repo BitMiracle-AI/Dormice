@@ -117,6 +117,10 @@ function buildExecutor(cfg: Config, log: (msg: string) => void): Executor {
       password: cfg.DORMICE_API_TOKEN,
     },
     dataDir: cfg.DORMICE_DATA_DIR,
+    // The operator's read-only mounts (default /etc/dormice/mounts.json,
+    // absent = none): a machine-local file — its paths name this host's
+    // bundles, so it is the node's, not the fleet's.
+    mountsFile: cfg.DORMICE_MOUNTS_FILE,
     resources,
     pidsLimit,
     reclaimTimeoutSeconds: cfg.DORMICE_RECLAIM_TIMEOUT_SECONDS,

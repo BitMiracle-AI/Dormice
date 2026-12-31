@@ -105,6 +105,17 @@ const envSchema = z.object({
   /** Sandbox disk images and their mount points live here (docker executor only). */
   DORMICE_DATA_DIR: z.string().default('/var/lib/dormice'),
   /**
+   * Operator-configured read-only directory mounts for every new sandbox
+   * shell, one per subject bundle: a JSON file of
+   * `{"source": "<host path>", "target": "<container path>"}` entries,
+   * each resolved and bound `:ro` at the shell's birth
+   * (executor/mounts.ts has the rules and why). A machine-local file —
+   * the paths name this host's bundles, so it is the node's, not the
+   * fleet's. The default install never creates it, and a missing file
+   * means "none configured": sandboxes boot exactly as they always have.
+   */
+  DORMICE_MOUNTS_FILE: z.string().default('/etc/dormice/mounts.json'),
+  /**
    * Upper bound on a freeze's memory.reclaim write (executor/docker.ts
    * reclaimMemory) — a SIGKILL deadline on the writer, so a Node timer
    * too, and capped like the intervals (MAX_TIMER_SECONDS): overflowed,

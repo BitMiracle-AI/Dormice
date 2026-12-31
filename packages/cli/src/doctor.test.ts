@@ -87,6 +87,10 @@ function fakeHost(
       '# Managed by Dormice — setIngress rewrites this file.\n\n:80 {\n\treverse_proxy 127.0.0.1:3676\n}\n',
     '/etc/docker/certs.d/10.0.0.5:5000/ca.crt':
       '-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----\n',
+    // Present and empty: the healthy shape of the read-only mounts file.
+    // Absent (the default install) is equally valid, and exercised on its
+    // own below.
+    '/etc/dormice/mounts.json': '[]',
     ...overrides.files,
   };
   const commands: Record<string, RunResult> = {
@@ -926,6 +930,114 @@ describe('the S3 archive checks', () => {
     expect(results.zstd).toMatchObject({
       status: 'fail',
       fix: 'apt-get install -y zstd',
+    });
+  });
+});
+
+describe('the read-only mounts check', () => {
+  const MOUNTS_FILE = '/etc/dormice/mounts.json';
+
+  it('skips when the file does not exist — none configured is the default install', async () => {
+    const { results } = await runDoctor(
+      fakeHost({ files: { [MOUNTS_FILE]: undefined } }),
+    );
+    expect(results['read-only-mounts']).toMatchObject({
+      status: 'skip',
+      detail: expect.stringContaining('does not exist'),
+    });
+  });
+
+  it('passes entry by entry when every source resolves to a readable directory', async () => {
+    const { results } = await runDoctor(
+      fakeHost({
+        files: {
+          [MOUNTS_FILE]: JSON.stringify([
+            { source: '/srv/bundles/math/current', target: '/opt/blocks/math' },
+            {
+              source: '/srv/bundles/physics/current',
+              target: '/opt/blocks/physics',
+            },
+          ]),
+        },
+        commands: {
+          'realpath -e -- /srv/bundles/math/current': ok(
+            '/srv/bundles/math/v1\n',
+          ),
+          'test -d /srv/bundles/math/v1': ok(''),
+          'test -r /srv/bundles/math/v1': ok(''),
+          'realpath -e -- /srv/bundles/physics/current': ok(
+            '/srv/bundles/physics/v3\n',
+          ),
+          'test -d /srv/bundles/physics/v3': ok(''),
+          'test -r /srv/bundles/physics/v3': ok(''),
+        },
+      }),
+    );
+    expect(results['read-only-mounts']).toMatchObject({
+      status: 'pass',
+      detail: expect.stringContaining('2 mounts resolve and are readable'),
+    });
+    expect(results['read-only-mounts']?.detail).toContain('/opt/blocks/math');
+  });
+
+  it('fails malformed JSON, naming the file', async () => {
+    const { results } = await runDoctor(
+      fakeHost({ files: { [MOUNTS_FILE]: '[{ "source": ' } }),
+    );
+    expect(results['read-only-mounts']).toMatchObject({
+      status: 'fail',
+      detail: expect.stringContaining('not valid JSON'),
+      fix: expect.stringContaining('fix the file'),
+    });
+  });
+
+  it('fails a source that does not resolve, naming the entry', async () => {
+    const { results } = await runDoctor(
+      fakeHost({
+        files: {
+          [MOUNTS_FILE]: JSON.stringify([
+            { source: '/srv/bundles/gone/current', target: '/opt/blocks/gone' },
+          ]),
+        },
+        commands: {
+          'realpath -e -- /srv/bundles/gone/current': boom(
+            'realpath: /srv/bundles/gone/current: No such file or directory',
+          ),
+        },
+      }),
+    );
+    expect(results['read-only-mounts']).toMatchObject({
+      status: 'fail',
+      detail: expect.stringContaining('entry 1'),
+    });
+    expect(results['read-only-mounts']?.detail).toContain(
+      '/srv/bundles/gone/current',
+    );
+    // The daemon's own refusal is the reason this is a fail, not a warn.
+    expect(results['read-only-mounts']?.fix).toContain(
+      'refuses every sandbox birth',
+    );
+  });
+
+  it('fails a source that resolves to a file, not a directory', async () => {
+    const { results } = await runDoctor(
+      fakeHost({
+        files: {
+          [MOUNTS_FILE]: JSON.stringify([
+            { source: '/srv/bundles/math/current', target: '/opt/blocks/math' },
+          ]),
+        },
+        commands: {
+          'realpath -e -- /srv/bundles/math/current': ok(
+            '/srv/bundles/math/v1.tgz\n',
+          ),
+          'test -d /srv/bundles/math/v1.tgz': boom(''),
+        },
+      }),
+    );
+    expect(results['read-only-mounts']).toMatchObject({
+      status: 'fail',
+      detail: expect.stringContaining('non-directory'),
     });
   });
 });
