@@ -1608,6 +1608,51 @@ describe('the archiver through the app', () => {
     );
   });
 
+  it('refuses to start a restore while the node is draining; leaving maintenance restores on demand', async () => {
+    const { app, db, executor, locks, store, archiver } = archiverTestApp();
+    const created = (
+      await acquire(app, {
+        name: 'alice',
+        policy: {
+          freezeAfterSeconds: 1,
+          stopAfterSeconds: 2,
+          archiveAfterSeconds: 3,
+        },
+      })
+    ).json();
+    const id = created.sandbox.id;
+    const { lastActiveAt } = (await rpc(app, '/listSandboxes')).json()
+      .sandboxes[0];
+    await scanOnce(db, executor, locks, after(lastActiveAt, 1), archiver);
+    await scanOnce(db, executor, locks, after(lastActiveAt, 2), archiver);
+    await scanOnce(db, executor, locks, after(lastActiveAt, 3), archiver);
+    expect((await rpc(app, '/listSandboxes')).json().sandboxes[0].state).toBe(
+      'archived',
+    );
+
+    // The bundle arrives from the gateway: draining. A restore ends in a
+    // started container, so acquire must not begin it — no row move, no
+    // download, no disk, no shell.
+    configureNode(db, { draining: true });
+    const refused = await acquire(app, { name: 'alice' });
+    expect(refused.statusCode).toBe(503);
+    expect(refused.json().message).toMatch(
+      /this node is draining for maintenance — try again after the maintenance window/,
+    );
+    expect((await rpc(app, '/listSandboxes')).json().sandboxes[0].state).toBe(
+      'archived',
+    );
+    expect(store.has(objectKey(id))).toBe(true);
+    expect(executor.stateOf(id)).toBeUndefined();
+    expect(await executor.listDisks()).not.toContain(id);
+
+    // Leaving maintenance: the same name restores on demand, same sandbox.
+    configureNode(db, { draining: false });
+    const ready = await acquireUntilReady(app, 'alice');
+    expect(ready.sandbox.id).toBe(id);
+    expect(ready.sandbox.state).toBe('active');
+  });
+
   it('stores the 7-day archive default when S3 is configured', async () => {
     const { app } = archiverTestApp();
     const res = await acquire(app, { name: 'alice' });

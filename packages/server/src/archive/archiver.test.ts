@@ -29,6 +29,9 @@ const MIGRATIONS = fileURLToPath(new URL('../../drizzle', import.meta.url));
 function setup() {
   const db = openDb(':memory:');
   migrateDb(db, MIGRATIONS);
+  // The node always holds a configuration copy before anything runs (the
+  // daemon does not listen without one); beginRestore reads draining from it.
+  configureNode(db);
   const executor = new FakeExecutor();
   const locks = new KeyedQueue();
   const store = new MemStore();

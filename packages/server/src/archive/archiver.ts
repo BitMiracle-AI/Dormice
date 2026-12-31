@@ -7,7 +7,7 @@ import { resolveImage } from '../db/templates';
 import type { WatcherTable } from '../e2b/watcher-table';
 import type { Executor } from '../executor/executor';
 import type { KeyedQueue } from '../keyed-queue';
-import { awaken, clearArchiveCopy } from '../lifecycle';
+import { awaken, clearArchiveCopy, refuseWhileDraining } from '../lifecycle';
 import { shellSpecOf } from '../spec';
 import { type ArchiveStore, objectKey } from './store';
 
@@ -233,6 +233,11 @@ export class Archiver {
         `sandbox ${row.id} is ${row.state}, expected archived — beginRestore is the move on archived rows`,
       );
     }
+    // A restore ends in a started container, so it is one of the starts the
+    // maintenance window refuses (lifecycle.ts). Joining a restore that is
+    // already running is still allowed — above — because it is finishing a
+    // start that predates the window.
+    refuseWhileDraining(this.db);
     transition(this.db, row.id, 'restoring');
     this.log(`restoring ${row.id} (${row.name}) from S3`);
     // Captured here, kept for the whole task: a settings edit mid-restore

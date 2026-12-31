@@ -48,9 +48,11 @@ const creating = new WeakMap<Executor, Set<string>>();
  * stopping the shells it holds (scanner.ts), and a wake would race the
  * window the operator is waiting on. The same refusal at every entry that
  * starts a sandbox: native acquire, E2B create/resume, envd wake and the
- * sandbox-domain proxy all pass through one of these three functions.
+ * sandbox-domain proxy all pass through one of these three functions, and
+ * an archived sandbox's restore — the one start that does not — is
+ * refused by Archiver.beginRestore through this same function.
  */
-function refuseWhileDraining(db: Db): void {
+export function refuseWhileDraining(db: Db): void {
   if (readDraining(db)) {
     throw httpError(
       503,
