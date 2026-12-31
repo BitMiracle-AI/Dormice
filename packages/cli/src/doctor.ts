@@ -120,6 +120,9 @@ const SYSCTL_FILE = '/etc/sysctl.d/99-dormice.conf';
 // re-reads the file at every sandbox birth and binds each entry `:ro`; a
 // missing file means no mounts are configured.
 const MOUNTS_FILE_DEFAULT = '/etc/dormice/mounts.json';
+const NEEDRESTART_CONF = '/etc/needrestart/conf.d/99-dormice.conf';
+const CONTAINERD_DROPIN =
+  '/etc/systemd/system/containerd.service.d/10-dormice-timeout.conf';
 // Floor, mirrored from install.sh's sysctl block: each running sandbox's
 // shim needs one inotify instance to watch its cgroup for OOM events, and
 // that watch is how Docker's State.OOMKilled gets set at all. The distro
@@ -371,6 +374,60 @@ const CHECKS: DoctorCheck[] = [
       return fail(
         'container stdout logs grow without bound — a long-lived sandbox fills the disk over months',
         `set "log-driver": "json-file", "log-opts": {"max-size": "10m", "max-file": "3"} in ${DAEMON_JSON} and restart docker`,
+      );
+    },
+  },
+  {
+    id: 'host-policy',
+    title: 'host policy (package upgrades never restart the fleet)',
+    needs: ['os-linux'],
+    run: async (ctx) => {
+      // install.sh writes all three (2026-12-25 Beijing: unattended-upgrades
+      // -> needrestart restarted containerd, whose restart exceeded the
+      // default 90-second start timeout and left the gateway answering 503
+      // for two hours forty-five minutes). Read-only: doctor names what is
+      // missing and points at the installer.
+      const missing: string[] = [];
+      const needrestart = await ctx.readTextFile(NEEDRESTART_CONF);
+      if (
+        needrestart === undefined ||
+        !needrestart.includes('qr(^dormice)') ||
+        !needrestart.includes('qr(^containerd)') ||
+        !needrestart.includes('qr(^docker)')
+      ) {
+        missing.push(
+          `${NEEDRESTART_CONF} does not exclude dormice, containerd and docker from needrestart`,
+        );
+      }
+      const holds = await ctx.run('apt-mark', ['showhold']);
+      const held = new Set(
+        holds.stdout
+          .split('\n')
+          .map((line) => line.trim())
+          .filter((line) => line !== ''),
+      );
+      const unheld = ['containerd.io', 'docker-ce', 'docker-ce-cli'].filter(
+        (pkg) => !held.has(pkg),
+      );
+      if (unheld.length > 0) {
+        missing.push(
+          `${unheld.join(', ')} not held by apt-mark — an apt upgrade would restart the container runtime`,
+        );
+      }
+      const dropin = await ctx.readTextFile(CONTAINERD_DROPIN);
+      if (dropin === undefined || !dropin.includes('TimeoutStartSec=600')) {
+        missing.push(
+          `${CONTAINERD_DROPIN} is missing — containerd keeps the 90 s default start timeout`,
+        );
+      }
+      if (missing.length === 0) {
+        return pass(
+          'needrestart excludes the fleet units, the Docker packages are held, containerd start timeout 600 s',
+        );
+      }
+      return fail(
+        missing.join('; '),
+        're-run deploy/install.sh — it writes the needrestart exclusion, the apt holds and the containerd drop-in',
       );
     },
   },

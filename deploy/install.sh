@@ -411,11 +411,15 @@ else
   note "installed dockerd $(docker version --format '{{.Server.Version}}') from $docker_repo"
 fi
 
-# ---- daemon.json: icc off + log rotation -----------------------------------
+# ---- daemon.json: icc off, log rotation, live-restore ----------------------
 # Merged key by key, never overwritten: the operator's registry mirrors and
 # whatever `runsc install` wrote must survive. A daemon.json that exists but
 # is not valid JSON is the operator's to fix — guessing would destroy it.
-log 'Docker daemon.json (icc: false, log rotation)'
+# live-restore: a `systemctl restart docker` (the supervisor bringing back a
+# hung dockerd, an operator in a maintenance window) leaves running
+# containers alone; the daemon's stop/start contract is unaffected — this
+# is only about the containers surviving a dockerd restart themselves.
+log 'Docker daemon.json (icc: false, log rotation, live-restore)'
 if [ -f "$DAEMON_JSON" ] && ! node -e "JSON.parse(require('fs').readFileSync('$DAEMON_JSON','utf8'))" 2>/dev/null; then
   die "$DAEMON_JSON exists but is not valid JSON — fix it by hand, then re-run"
 fi
@@ -427,6 +431,7 @@ let config = {};
 try { config = JSON.parse(fs.readFileSync(path, 'utf8')); } catch {}
 const before = JSON.stringify(config);
 config.icc = false;
+config['live-restore'] = true;
 const rotates = config['log-driver'] === 'local' || config['log-opts']?.['max-size'];
 if (!rotates) {
   config['log-driver'] = 'json-file';
@@ -442,6 +447,87 @@ if [ "$daemon_json_result" = changed ]; then
   systemctl restart docker
 else
   note '[skip] already configured'
+fi
+
+# ---- host policy: package upgrades never restart the fleet's units ----------
+# 2026-12-25 Beijing: unattended-upgrades replaced libc6, needrestart
+# restarted containerd, the restart — thousands of sandbox shims — exceeded
+# systemd's default 90-second start timeout and the unit was killed into
+# failed with nothing ever trying again; the gateway answered 503 for two
+# hours forty-five minutes. Host actions (a reboot, a docker upgrade) have
+# a window of their own — setNodeMaintenance drains the node first — and
+# these settings keep a package upgrade from taking one unasked:
+#   - needrestart never restarts dormice, containerd or docker;
+#   - apt-mark hold on the three Docker packages: `apt upgrade` leaves the
+#     runtime alone until an operator lifts the hold inside the window;
+#   - unattended-upgrades never reboots the host by itself;
+#   - containerd's start timeout is 600 s, not 90: restarting it with
+#     thousands of shims legitimately takes minutes (a real hang still
+#     times out, and dormice-supervisor brings it back).
+log 'host policy (needrestart exclusions, apt holds, containerd timeout)'
+NEEDRESTART_CONF=/etc/needrestart/conf.d/99-dormice.conf
+needrestart_wanted=$(cat <<'NRCONF'
+# Managed by Dormice install.sh — rewritten on every run.
+# Never restart the fleet units when a package upgrade touches a shared library.
+# Per-key assignments on purpose: replacing the whole override_rc table would
+# drop the distribution entries (dbus, gdm, ...).
+$nrconf{override_rc}{qr(^dormice)} = 0;
+$nrconf{override_rc}{qr(^containerd)} = 0;
+$nrconf{override_rc}{qr(^docker)} = 0;
+NRCONF
+)
+if [ "$(cat "$NEEDRESTART_CONF" 2>/dev/null)" = "$needrestart_wanted" ]; then
+  note "[skip] $NEEDRESTART_CONF is in place"
+else
+  install -m 0755 -d /etc/needrestart/conf.d
+  printf '%s\n' "$needrestart_wanted" >"$NEEDRESTART_CONF"
+  note "wrote $NEEDRESTART_CONF (needrestart never restarts dormice/containerd/docker)"
+fi
+if command -v perl >/dev/null; then
+  perl -c "$NEEDRESTART_CONF" >/dev/null 2>&1 \
+    || die "$NEEDRESTART_CONF does not parse (perl -c) — fix or remove it, then re-run"
+fi
+apt_held=$(apt-mark showhold 2>/dev/null || true)
+held_now=''
+for pkg in containerd.io docker-ce docker-ce-cli; do
+  dpkg -s "$pkg" >/dev/null 2>&1 || continue
+  case "$(printf '%s\n' "$apt_held" | tr '\n' ' ')" in
+    *" $pkg "*) ;;
+    *)
+      apt-mark hold "$pkg" >/dev/null
+      held_now="$held_now $pkg" ;;
+  esac
+done
+if [ -n "$held_now" ]; then
+  note "held$held_now (apt upgrade leaves the container runtime alone)"
+else
+  note '[skip] the Docker packages are held'
+fi
+APT_CONF=/etc/apt/apt.conf.d/99dormice
+apt_conf_wanted='// Managed by Dormice install.sh — rewritten on every run.
+// unattended-upgrades never reboots the host: a reboot is an operator
+// action inside a maintenance window (setNodeMaintenance).
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Automatic-Reboot-WithUsers "false";'
+if [ "$(cat "$APT_CONF" 2>/dev/null)" = "$apt_conf_wanted" ]; then
+  note "[skip] $APT_CONF is in place"
+else
+  printf '%s\n' "$apt_conf_wanted" >"$APT_CONF"
+  note "wrote $APT_CONF (unattended-upgrades never reboots the host)"
+fi
+CONTAINERD_DROPIN=/etc/systemd/system/containerd.service.d/10-dormice-timeout.conf
+containerd_dropin_wanted='# Managed by Dormice install.sh — rewritten on every run.
+# Restarting containerd with thousands of sandbox shims takes minutes; the
+# default 90-second start timeout killed it mid-restart on 2026-12-25.
+[Service]
+TimeoutStartSec=600'
+if [ "$(cat "$CONTAINERD_DROPIN" 2>/dev/null)" = "$containerd_dropin_wanted" ]; then
+  note "[skip] $CONTAINERD_DROPIN is in place"
+else
+  install -m 0755 -d /etc/systemd/system/containerd.service.d
+  printf '%s\n' "$containerd_dropin_wanted" >"$CONTAINERD_DROPIN"
+  systemctl daemon-reload
+  note "wrote $CONTAINERD_DROPIN (containerd start timeout 600 s)"
 fi
 
 # ---- gVisor ----------------------------------------------------------------
@@ -1517,6 +1603,7 @@ systemctl stop dormice-probe.timer 2>/dev/null || true
 cp "$INSTALL_DIR/deploy/dormice.service" /etc/systemd/system/dormice.service
 cp "$INSTALL_DIR/deploy/dormice-probe.service" /etc/systemd/system/dormice-probe.service
 cp "$INSTALL_DIR/deploy/dormice-probe.timer" /etc/systemd/system/dormice-probe.timer
+cp "$INSTALL_DIR/deploy/dormice-supervisor.service" /etc/systemd/system/dormice-supervisor.service
 if [ "$ROLE" = gateway ]; then
   cp "$INSTALL_DIR/deploy/dormice-gateway.service" /etc/systemd/system/dormice-gateway.service
   systemctl daemon-reload
@@ -1561,6 +1648,14 @@ else
   systemctl restart dormice
   note 'enabled and (re)started the daemon'
 fi
+# The supervisor (deploy/dormice-supervisor.service, both roles) is started
+# after the daemon and the gateway: it watches units and a hung dockerd and
+# brings back what systemd gave up on — a unit stopped and started by this
+# script is 'inactive' or 'active', never 'failed' it would touch. A re-run
+# restarts it like the others: all crash-only.
+systemctl enable dormice-supervisor >/dev/null 2>&1
+systemctl restart dormice-supervisor
+note 'enabled and (re)started the supervisor (dormice-supervisor.service)'
 
 # ---- verification: the install has not succeeded until doctor says so --------
 log 'verification'

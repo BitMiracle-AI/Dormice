@@ -91,6 +91,11 @@ function fakeHost(
     // Absent (the default install) is equally valid, and exercised on its
     // own below.
     '/etc/dormice/mounts.json': '[]',
+    // host policy: install.sh writes all three (2026-12-25 Beijing).
+    '/etc/needrestart/conf.d/99-dormice.conf':
+      '$nrconf{override_rc}{qr(^dormice)} = 0;\n$nrconf{override_rc}{qr(^containerd)} = 0;\n$nrconf{override_rc}{qr(^docker)} = 0;\n',
+    '/etc/systemd/system/containerd.service.d/10-dormice-timeout.conf':
+      '[Service]\nTimeoutStartSec=600\n',
     ...overrides.files,
   };
   const commands: Record<string, RunResult> = {
@@ -113,6 +118,7 @@ function fakeHost(
     [`docker run --rm --runtime=runsc ${IMAGE} bash -c command -v inotifywait || echo MISSING`]:
       ok('/usr/bin/inotifywait\n'),
     'zstd --version': ok('zstd command line interface v1.5.5\n'),
+    'apt-mark showhold': ok('containerd.io\ndocker-ce\ndocker-ce-cli\n'),
     'caddy version': ok('v2.10.0 h1:fakehash\n'),
     'systemctl is-active caddy': ok('active\n'),
     'curl -sS -o /dev/null -w %{http_code} --cacert /etc/docker/certs.d/10.0.0.5:5000/ca.crt https://10.0.0.5:5000/v2/':
@@ -292,6 +298,42 @@ describe('docker configuration', () => {
     );
     expect(statusOf(results, 'icc-disabled')).toBe('fail');
     expect(statusOf(results, 'log-rotation')).toBe('fail');
+  });
+
+  it('names what is missing: an unheld package, the needrestart exclusion, the containerd drop-in', async () => {
+    const missingHold = await runDoctor(
+      fakeHost({
+        commands: { 'apt-mark showhold': ok('containerd.io\ndocker-ce\n') },
+      }),
+    );
+    expect(missingHold.results['host-policy']).toMatchObject({
+      status: 'fail',
+      detail: expect.stringContaining('docker-ce-cli not held by apt-mark'),
+      fix: expect.stringContaining('deploy/install.sh'),
+    });
+    const noNeedrestart = await runDoctor(
+      fakeHost({
+        files: { '/etc/needrestart/conf.d/99-dormice.conf': undefined },
+      }),
+    );
+    expect(noNeedrestart.results['host-policy']).toMatchObject({
+      status: 'fail',
+      detail: expect.stringContaining(
+        '/etc/needrestart/conf.d/99-dormice.conf',
+      ),
+    });
+    const noDropin = await runDoctor(
+      fakeHost({
+        files: {
+          '/etc/systemd/system/containerd.service.d/10-dormice-timeout.conf':
+            '[Service]\nTimeoutStartSec=90\n',
+        },
+      }),
+    );
+    expect(noDropin.results['host-policy']).toMatchObject({
+      status: 'fail',
+      detail: expect.stringContaining('90 s default start timeout'),
+    });
   });
 
   it('accepts the "local" log driver, which rotates by default', async () => {
