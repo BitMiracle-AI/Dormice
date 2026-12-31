@@ -71,5 +71,20 @@
   "nodes_host_swap_hint": "共 {total} · 冻结的沙箱住在这里",
   "nodes_host_disk_label": "数据盘",
   "nodes_host_disk_missing": "这台主机没有数据目录",
-  "nodes_host_disk_hint": "共 {total} · 剩 {available}"
+  "nodes_host_disk_hint": "共 {total} · 剩 {available}",
+  "nodes_maintenance_draining": "维护中 · 排空({n} 台还在跑)",
+  "nodes_maintenance_quiesced": "维护中 · 已静止",
+  "nodes_maintenance_quiesced_hint": "沙箱都已停壳,可以 ssh 动手了(重启、升级 docker 等)",
+  "nodes_maintenance_offline": "维护中 · 节点离线",
+  "nodes_maintenance_offline_hint": "维护窗口里节点离线是预期的(重启中);回来后仍是维护状态",
+  "nodes_reboot_required": "需要重启",
+  "nodes_reboot_required_hint": "系统要求重启以完成更新(如 libc6);安排一个维护窗口执行",
+  "nodes_menu_maintenance_enter": "进入维护",
+  "nodes_menu_maintenance_exit": "退出维护",
+  "nodes_maintenance_enter_title": "让节点「{id}」进入维护?",
+  "nodes_maintenance_enter_desc": "这台节点停止接收新沙箱,并把它上面正在运行和冻结的沙箱全部停壳(数据盘都保留)。等状态变成「已静止」后,再 ssh 到这台机器做宿主机动作(重启、升级 docker 等);做完回来点「退出维护」,沙箱按需冷唤醒。",
+  "nodes_maintenance_exit_title": "让节点「{id}」退出维护?",
+  "nodes_maintenance_exit_desc": "节点重新接收新沙箱;停掉的沙箱在下次唤醒时冷启动。",
+  "nodes_maintenance_entered": "「{id}」已进入维护:不再落位,存量沙箱将停壳",
+  "nodes_maintenance_left": "「{id}」已退出维护"
 }

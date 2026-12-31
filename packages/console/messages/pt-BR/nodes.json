@@ -71,5 +71,20 @@
   "nodes_host_swap_hint": "Total {total} · sandboxes congelados moram aqui",
   "nodes_host_disk_label": "Disco de dados",
   "nodes_host_disk_missing": "Este host não tem diretório de dados",
-  "nodes_host_disk_hint": "Total {total} · {available} restantes"
+  "nodes_host_disk_hint": "Total {total} · {available} restantes",
+  "nodes_maintenance_draining": "Em manutenção · drenando ({n} ainda em execução)",
+  "nodes_maintenance_quiesced": "Em manutenção · em repouso",
+  "nodes_maintenance_quiesced_hint": "Todas as sandboxes estão paradas — pronto para a ação no host (reinício, atualização do docker, etc.)",
+  "nodes_maintenance_offline": "Em manutenção · nó offline",
+  "nodes_maintenance_offline_hint": "Offline durante a janela de manutenção é esperado (um reinício); ele permanece em manutenção ao voltar",
+  "nodes_reboot_required": "Reinício necessário",
+  "nodes_reboot_required_hint": "O sistema pede um reinício para concluir atualizações (ex.: libc6); faça numa janela de manutenção",
+  "nodes_menu_maintenance_enter": "Entrar em manutenção",
+  "nodes_menu_maintenance_exit": "Sair da manutenção",
+  "nodes_maintenance_enter_title": "Colocar o nó “{id}” em manutenção?",
+  "nodes_maintenance_enter_desc": "Este nó para de aceitar novas sandboxes e para todas as sandboxes em execução e congeladas (os discos são mantidos). Quando aparecer «em repouso», entre por ssh e faça a ação no host (reinício, atualização do docker, etc.); ao terminar, clique em Sair da manutenção — as sandboxes iniciam a frio sob demanda.",
+  "nodes_maintenance_exit_title": "Tirar o nó “{id}” da manutenção?",
+  "nodes_maintenance_exit_desc": "O nó volta a aceitar novas sandboxes; as paradas iniciam a frio no próximo despertar.",
+  "nodes_maintenance_entered": "“{id}” entrou em manutenção: sem novos posicionamentos, as sandboxes existentes serão paradas",
+  "nodes_maintenance_left": "“{id}” saiu da manutenção"
 }

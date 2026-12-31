@@ -71,5 +71,20 @@
   "nodes_host_swap_hint": "Total {total} · les sandbox gelées vivent ici",
   "nodes_host_disk_label": "Disque de données",
   "nodes_host_disk_missing": "Cet hôte n'a pas de répertoire de données",
-  "nodes_host_disk_hint": "Total {total} · {available} restants"
+  "nodes_host_disk_hint": "Total {total} · {available} restants",
+  "nodes_maintenance_draining": "En maintenance · vidage ({n} encore en cours)",
+  "nodes_maintenance_quiesced": "En maintenance · au repos",
+  "nodes_maintenance_quiesced_hint": "Toutes les sandboxes sont arrêtées — prêt pour l'action sur l'hôte (redémarrage, mise à jour de docker, etc.)",
+  "nodes_maintenance_offline": "En maintenance · nœud hors ligne",
+  "nodes_maintenance_offline_hint": "Hors ligne pendant la fenêtre de maintenance est normal (redémarrage) ; il reste en maintenance au retour",
+  "nodes_reboot_required": "Redémarrage requis",
+  "nodes_reboot_required_hint": "Le système demande un redémarrage pour terminer les mises à jour (ex. libc6) ; à faire dans une fenêtre de maintenance",
+  "nodes_menu_maintenance_enter": "Passer en maintenance",
+  "nodes_menu_maintenance_exit": "Sortir de maintenance",
+  "nodes_maintenance_enter_title": "Mettre le nœud « {id} » en maintenance ?",
+  "nodes_maintenance_enter_desc": "Ce nœud refuse les nouvelles sandboxes et arrête toutes les sandboxes en cours et gelées (les disques sont conservés). Une fois « au repos », connectez-vous en ssh pour l'action sur l'hôte (redémarrage, mise à jour de docker, etc.) ; terminé, cliquez Sortir de maintenance — les sandboxes redémarrent à froid à la demande.",
+  "nodes_maintenance_exit_title": "Sortir le nœud « {id} » de maintenance ?",
+  "nodes_maintenance_exit_desc": "Le nœud accepte de nouveau les nouvelles sandboxes ; les sandboxes arrêtées redémarrent à froid au prochain réveil.",
+  "nodes_maintenance_entered": "« {id} » est en maintenance : plus de placement, les sandboxes existantes vont être arrêtées",
+  "nodes_maintenance_left": "« {id} » est sorti de maintenance"
 }

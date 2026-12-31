@@ -71,5 +71,20 @@
   "nodes_host_swap_hint": "전체 {total} · 동결된 샌드박스가 여기에 삽니다",
   "nodes_host_disk_label": "데이터 디스크",
   "nodes_host_disk_missing": "이 호스트에는 데이터 디렉터리가 없습니다",
-  "nodes_host_disk_hint": "전체 {total} · 남음 {available}"
+  "nodes_host_disk_hint": "전체 {total} · 남음 {available}",
+  "nodes_maintenance_draining": "유지보수 중 · 비우는 중({n}대 아직 실행 중)",
+  "nodes_maintenance_quiesced": "유지보수 중 · 정지 완료",
+  "nodes_maintenance_quiesced_hint": "샌드박스가 모두 중지되었습니다 — ssh로 호스트 작업(재부팅, docker 업그레이드 등)을 하세요",
+  "nodes_maintenance_offline": "유지보수 중 · 노드 오프라인",
+  "nodes_maintenance_offline_hint": "유지보수 중 오프라인은 예상된 상태입니다(재부팅 중). 돌아오면 유지보수 상태가 유지됩니다",
+  "nodes_reboot_required": "재부팅 필요",
+  "nodes_reboot_required_hint": "업데이트(예: libc6)를 마치려면 재부팅이 필요합니다. 유지보수 창에서 실행하세요",
+  "nodes_menu_maintenance_enter": "유지보수 시작",
+  "nodes_menu_maintenance_exit": "유지보수 종료",
+  "nodes_maintenance_enter_title": "노드 “{id}”을(를) 유지보수로 전환할까요?",
+  "nodes_maintenance_enter_desc": "이 노드는 새 샌드박스를 받지 않으며 실행 중·동결된 샌드박스를 모두 중지합니다(디스크는 보존). 상태가 「정지 완료」가 되면 ssh로 호스트 작업(재부팅, docker 업그레이드 등)을 하고, 끝나면 「유지보수 종료」를 누르세요. 샌드박스는 필요할 때 콜드 부팅됩니다.",
+  "nodes_maintenance_exit_title": "노드 “{id}”의 유지보수를 종료할까요?",
+  "nodes_maintenance_exit_desc": "노드가 다시 새 샌드박스를 받습니다. 중지된 샌드박스는 다음 기동 시 콜드 부팅됩니다.",
+  "nodes_maintenance_entered": "“{id}”이(가) 유지보수에 들어갔습니다: 새 배치 없음, 기존 샌드박스는 중지됩니다",
+  "nodes_maintenance_left": "“{id}”이(가) 유지보수에서 나왔습니다"
 }

@@ -23,6 +23,7 @@ import type {
   RemoveNodeResponse,
   Sandbox,
   SetIngressResponse,
+  SetNodeMaintenanceResponse,
   Template,
   UpdateNodeSettingsResponse,
   UpdateSettingsRequest,
@@ -217,6 +218,14 @@ export const listNodes = () => rpc<ListNodesResponse>('/listNodes');
 // own data disk. Applied by the node at its next check-in.
 export const updateNodeSettings = (id: string, swapGb: number) =>
   rpc<UpdateNodeSettingsResponse>('/updateNodeSettings', { id, swapGb });
+
+// The maintenance window: draining makes the gateway stop placing sandboxes
+// on the node and the node stop its active/frozen shells (disks kept); the
+// operator does the host action by hand (reboot, docker upgrade) once the
+// node reads quiesced, then flips the flag back. The flag lives on the
+// gateway's nodes row; the node gets it through its next config copy.
+export const setNodeMaintenance = (id: string, draining: boolean) =>
+  rpc<SetNodeMaintenanceResponse>('/setNodeMaintenance', { id, draining });
 
 // The operator's word that a node is gone for good; the gateway refuses it
 // (409) for a node still checking in — the message is relayed as it came.

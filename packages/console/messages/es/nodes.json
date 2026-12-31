@@ -71,5 +71,20 @@
   "nodes_host_swap_hint": "Total {total} · aquí viven los sandboxes congelados",
   "nodes_host_disk_label": "Disco de datos",
   "nodes_host_disk_missing": "Este host no tiene directorio de datos",
-  "nodes_host_disk_hint": "Total {total} · quedan {available}"
+  "nodes_host_disk_hint": "Total {total} · quedan {available}",
+  "nodes_maintenance_draining": "En mantenimiento · vaciando ({n} aún en marcha)",
+  "nodes_maintenance_quiesced": "En mantenimiento · en reposo",
+  "nodes_maintenance_quiesced_hint": "Todas las sandboxes están detenidas — listo para la acción en el host (reinicio, actualización de docker, etc.)",
+  "nodes_maintenance_offline": "En mantenimiento · nodo sin conexión",
+  "nodes_maintenance_offline_hint": "Sin conexión durante la ventana de mantenimiento es lo esperado (un reinicio); sigue en mantenimiento al volver",
+  "nodes_reboot_required": "Reinicio necesario",
+  "nodes_reboot_required_hint": "El sistema pide un reinicio para completar actualizaciones (p. ej. libc6); hazlo en una ventana de mantenimiento",
+  "nodes_menu_maintenance_enter": "Entrar en mantenimiento",
+  "nodes_menu_maintenance_exit": "Salir de mantenimiento",
+  "nodes_maintenance_enter_title": "¿Poner el nodo «{id}» en mantenimiento?",
+  "nodes_maintenance_enter_desc": "Este nodo deja de aceptar nuevas sandboxes y detiene todas las sandboxes en marcha y congeladas (los discos se conservan). Cuando aparezca «en reposo», entra por ssh y haz la acción en el host (reinicio, actualización de docker, etc.); al terminar, pulsa Salir de mantenimiento — las sandboxes arrancan en frío cuando haga falta.",
+  "nodes_maintenance_exit_title": "¿Sacar el nodo «{id}» de mantenimiento?",
+  "nodes_maintenance_exit_desc": "El nodo vuelve a aceptar nuevas sandboxes; las detenidas arrancan en frío en su próximo despertar.",
+  "nodes_maintenance_entered": "«{id}» está en mantenimiento: sin nuevas colocaciones, las sandboxes existentes se detendrán",
+  "nodes_maintenance_left": "«{id}» salió de mantenimiento"
 }

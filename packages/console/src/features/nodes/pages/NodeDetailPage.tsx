@@ -14,7 +14,12 @@ import type { TimelineRangeKey } from '@/features/overview/hooks/useFleetTimelin
 import { useConfig } from '@/features/settings/hooks/useConfig';
 import { formatDateTime } from '@/lib/datetime';
 import { m } from '@/paraglide/messages';
-import { ConfigBadge, ReachableBadge } from '../components/NodeBadges';
+import {
+  ConfigBadge,
+  MaintenanceBadge,
+  ReachableBadge,
+  RebootRequiredBadge,
+} from '../components/NodeBadges';
 import { NodeHealthCard } from '../components/NodeHealthCard';
 import { useNode } from '../hooks/useNodes';
 
@@ -56,9 +61,11 @@ export function NodeDetailPage() {
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <h1 className="font-mono text-xl font-medium">{node.id}</h1>
           <ReachableBadge node={node} />
+          <MaintenanceBadge node={node} />
+          <RebootRequiredBadge node={node} />
         </div>
         <RangeSwitcher range={range} onChange={setRange} />
       </header>

@@ -4,6 +4,7 @@ import {
   Delete02Icon,
   MoreHorizontalIcon,
   SnowIcon,
+  Wrench01Icon,
 } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Link } from '@tanstack/react-router';
@@ -46,7 +47,13 @@ import { formatDateTime } from '@/lib/datetime';
 import { formatBytes, pctOf } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { m } from '@/paraglide/messages';
-import { ConfigBadge, ReachableBadge } from '../components/NodeBadges';
+import { MaintenanceDialog } from '../components/MaintenanceDialog';
+import {
+  ConfigBadge,
+  MaintenanceBadge,
+  ReachableBadge,
+  RebootRequiredBadge,
+} from '../components/NodeBadges';
 import { RemoveNodeDialog } from '../components/RemoveNodeDialog';
 import { SwapDialog } from '../components/SwapDialog';
 import { useGatewayHealth, useNodes } from '../hooks/useNodes';
@@ -235,17 +242,23 @@ function NodeRow({
   return (
     <TableRow>
       <TableCell className="font-mono font-medium">
-        <Link
-          to="/nodes/$id"
-          params={{ id: node.id }}
-          className="hover:underline"
-          title={node.endpoint}
-        >
-          {node.id}
-        </Link>
+        <span className="inline-flex flex-wrap items-center gap-2">
+          <Link
+            to="/nodes/$id"
+            params={{ id: node.id }}
+            className="hover:underline"
+            title={node.endpoint}
+          >
+            {node.id}
+          </Link>
+          <RebootRequiredBadge node={node} />
+        </span>
       </TableCell>
       <TableCell>
-        <ReachableBadge node={node} />
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          <ReachableBadge node={node} />
+          <MaintenanceBadge node={node} />
+        </span>
       </TableCell>
       <TableCell>
         {node.build === null ? (
@@ -326,6 +339,7 @@ function NodeRow({
 function NodeRowMenu({ node }: { node: NodeView }) {
   const [swapOpen, setSwapOpen] = useState(false);
   const [removeOpen, setRemoveOpen] = useState(false);
+  const [maintenanceOpen, setMaintenanceOpen] = useState(false);
   return (
     <>
       <DropdownMenu>
@@ -349,6 +363,15 @@ function NodeRowMenu({ node }: { node: NodeView }) {
             {m.nodes_menu_swap()}
           </DropdownMenuItem>
           <DropdownMenuItem
+            className="font-medium"
+            onClick={() => setMaintenanceOpen(true)}
+          >
+            <HugeiconsIcon icon={Wrench01Icon} strokeWidth={2} />
+            {node.draining
+              ? m.nodes_menu_maintenance_exit()
+              : m.nodes_menu_maintenance_enter()}
+          </DropdownMenuItem>
+          <DropdownMenuItem
             variant="destructive"
             className="font-medium"
             disabled={node.reachable}
@@ -361,6 +384,11 @@ function NodeRowMenu({ node }: { node: NodeView }) {
         </DropdownMenuContent>
       </DropdownMenu>
       <SwapDialog node={node} open={swapOpen} onOpenChange={setSwapOpen} />
+      <MaintenanceDialog
+        node={node}
+        open={maintenanceOpen}
+        onOpenChange={setMaintenanceOpen}
+      />
       <RemoveNodeDialog
         id={node.id}
         open={removeOpen}

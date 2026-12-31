@@ -71,5 +71,20 @@
   "nodes_host_swap_hint": "Total {total} · frozen sandboxes live here",
   "nodes_host_disk_label": "Data disk",
   "nodes_host_disk_missing": "This host has no data directory",
-  "nodes_host_disk_hint": "Total {total} · {available} left"
+  "nodes_host_disk_hint": "Total {total} · {available} left",
+  "nodes_maintenance_draining": "In maintenance · draining ({n} still running)",
+  "nodes_maintenance_quiesced": "In maintenance · quiesced",
+  "nodes_maintenance_quiesced_hint": "All sandboxes are stopped — ready for the host action (reboot, docker upgrade, etc.)",
+  "nodes_maintenance_offline": "In maintenance · node offline",
+  "nodes_maintenance_offline_hint": "Offline during a maintenance window is expected (a reboot); it stays in maintenance when it returns",
+  "nodes_reboot_required": "Reboot required",
+  "nodes_reboot_required_hint": "The system asks for a reboot to finish updates (e.g. libc6); do it in a maintenance window",
+  "nodes_menu_maintenance_enter": "Enter maintenance",
+  "nodes_menu_maintenance_exit": "Exit maintenance",
+  "nodes_maintenance_enter_title": "Put node “{id}” into maintenance?",
+  "nodes_maintenance_enter_desc": "This node stops accepting new sandboxes and stops every running and frozen sandbox on it (disks are kept). Once it reads quiesced, ssh in and do the host action (reboot, docker upgrade, etc.); when done, click Exit maintenance — sandboxes wake on demand.",
+  "nodes_maintenance_exit_title": "Take node “{id}” out of maintenance?",
+  "nodes_maintenance_exit_desc": "The node accepts new sandboxes again; stopped sandboxes cold-boot on their next wake.",
+  "nodes_maintenance_entered": "“{id}” is in maintenance: no new placements, existing sandboxes will be stopped",
+  "nodes_maintenance_left": "“{id}” left maintenance"
 }

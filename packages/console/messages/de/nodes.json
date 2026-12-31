@@ -71,5 +71,20 @@
   "nodes_host_swap_hint": "Gesamt {total} · hier wohnen die eingefrorenen Sandboxes",
   "nodes_host_disk_label": "Datenlaufwerk",
   "nodes_host_disk_missing": "Dieser Host hat kein Datenverzeichnis",
-  "nodes_host_disk_hint": "Gesamt {total} · {available} übrig"
+  "nodes_host_disk_hint": "Gesamt {total} · {available} übrig",
+  "nodes_maintenance_draining": "Wartung · am Leeren ({n} laufen noch)",
+  "nodes_maintenance_quiesced": "Wartung · zur Ruhe gekommen",
+  "nodes_maintenance_quiesced_hint": "Alle Sandboxes sind gestoppt — bereit für die Host-Aktion (Neustart, Docker-Upgrade, usw.)",
+  "nodes_maintenance_offline": "Wartung · Knoten offline",
+  "nodes_maintenance_offline_hint": "Offline im Wartungsfenster ist erwartet (ein Neustart); er bleibt in Wartung, wenn er zurückkommt",
+  "nodes_reboot_required": "Neustart erforderlich",
+  "nodes_reboot_required_hint": "Das System verlangt einen Neustart, um Updates abzuschließen (z. B. libc6); in einem Wartungsfenster ausführen",
+  "nodes_menu_maintenance_enter": "Wartung starten",
+  "nodes_menu_maintenance_exit": "Wartung beenden",
+  "nodes_maintenance_enter_title": "Knoten „{id}“ in Wartung versetzen?",
+  "nodes_maintenance_enter_desc": "Dieser Knoten nimmt keine neuen Sandboxes mehr an und stoppt alle laufenden und eingefrorenen Sandboxes (Datenträger bleiben erhalten). Sobald er „zur Ruhe gekommen“ anzeigt, per ssh die Host-Aktion ausführen (Neustart, Docker-Upgrade, usw.); danach „Wartung beenden“ klicken — Sandboxes starten bei Bedarf kalt.",
+  "nodes_maintenance_exit_title": "Knoten „{id}“ aus der Wartung nehmen?",
+  "nodes_maintenance_exit_desc": "Der Knoten nimmt wieder neue Sandboxes an; gestoppte Sandboxes starten beim nächsten Wecken kalt.",
+  "nodes_maintenance_entered": "„{id}“ ist in Wartung: keine neuen Platzierungen, bestehende Sandboxes werden gestoppt",
+  "nodes_maintenance_left": "„{id}“ hat die Wartung beendet"
 }

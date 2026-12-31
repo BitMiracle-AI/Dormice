@@ -14,6 +14,7 @@ import {
   getHostMetricsHistory,
   listNodes,
   removeNode,
+  setNodeMaintenance,
   updateNodeSettings,
 } from '@/lib/api';
 
@@ -97,6 +98,19 @@ export function useUpdateNodeSettings() {
   return useMutation({
     mutationFn: (args: { id: string; swapGb: number }) =>
       updateNodeSettings(args.id, args.swapGb),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['nodes'] });
+      void queryClient.invalidateQueries({ queryKey: ['config'] });
+    },
+  });
+}
+
+/** The maintenance window: flip the node's draining flag; the config version counts up and the node picks it up on its next check-in. */
+export function useSetNodeMaintenance() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (args: { id: string; draining: boolean }) =>
+      setNodeMaintenance(args.id, args.draining),
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: ['nodes'] });
       void queryClient.invalidateQueries({ queryKey: ['config'] });

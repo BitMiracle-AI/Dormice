@@ -71,5 +71,20 @@
   "nodes_host_swap_hint": "合計 {total} · 凍結中のサンドボックスはここに退避されます",
   "nodes_host_disk_label": "データディスク",
   "nodes_host_disk_missing": "このホストにはデータディレクトリがありません",
-  "nodes_host_disk_hint": "合計 {total} · 残り {available}"
+  "nodes_host_disk_hint": "合計 {total} · 残り {available}",
+  "nodes_maintenance_draining": "メンテナンス中 · 排出中({n} 台がまだ稼働)",
+  "nodes_maintenance_quiesced": "メンテナンス中 · 静止済み",
+  "nodes_maintenance_quiesced_hint": "サンドボックスはすべて停止済み — ssh でホスト作業(再起動、docker アップグレードなど)を行えます",
+  "nodes_maintenance_offline": "メンテナンス中 · ノードオフライン",
+  "nodes_maintenance_offline_hint": "メンテナンス中のオフラインは想定内です(再起動中)。戻ってもメンテナンス状態のままです",
+  "nodes_reboot_required": "再起動が必要",
+  "nodes_reboot_required_hint": "更新(例:libc6)を完了するには再起動が必要です。メンテナンスウィンドウ内で実行してください",
+  "nodes_menu_maintenance_enter": "メンテナンスに入る",
+  "nodes_menu_maintenance_exit": "メンテナンスを終える",
+  "nodes_maintenance_enter_title": "ノード「{id}」をメンテナンスに入れますか?",
+  "nodes_maintenance_enter_desc": "このノードは新しいサンドボックスを受け付けなくなり、実行中・凍結中のサンドボックスをすべて停止します(ディスクは保持)。「静止済み」になったら ssh でホスト作業(再起動、docker アップグレードなど)を行い、終わったら「メンテナンスを終える」をクリックしてください。サンドボックスは必要時にコールド起動します。",
+  "nodes_maintenance_exit_title": "ノード「{id}」のメンテナンスを終えますか?",
+  "nodes_maintenance_exit_desc": "ノードは再び新しいサンドボックスを受け付けます。停止したサンドボックスは次回の起動時にコールド起動します。",
+  "nodes_maintenance_entered": "「{id}」はメンテナンスに入りました:新規配置なし、既存サンドボックスは停止されます",
+  "nodes_maintenance_left": "「{id}」はメンテナンスを終えました"
 }
