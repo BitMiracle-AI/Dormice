@@ -1,0 +1,30 @@
+# Dormice supervisor — the one process that brings back what systemd gave
+# up on (2026-12-25 Beijing: needrestart restarted containerd, the restart
+# exceeded the default 90-second start timeout, the unit went to failed
+# with NRestarts=0 and nothing ever tried again; dockerd then hung on a
+# socket nobody served and the gateway answered 503 for two hours
+# forty-five minutes). Every ten seconds it reads the units and `docker
+# info`; a unit in failed is reset and started again (containerd first),
+# a dockerd that is active but has not answered for three ticks is
+# restarted. It never touches a unit that is inactive — an operator's
+# `systemctl stop`, the maintenance window's own gesture — so it cannot
+# fight a hand on the host.
+#
+# Installed by deploy/install.sh on both roles. After= the runtime units,
+# never Requires=: when containerd and docker are down the supervisor is
+# the thing that has to start them.
+[Unit]
+Description=Dormice supervisor (brings back failed units and a hung dockerd)
+After=containerd.service docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/node /opt/dormice/packages/cli/dist/main.js supervise
+EnvironmentFile=/etc/dormice/env
+Restart=always
+RestartSec=3
+# One process: it acts alone, nothing to fork or parallelize.
+
+[Install]
+WantedBy=multi-user.target

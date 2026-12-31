@@ -30,6 +30,7 @@ import {
 } from './commands';
 import { realDoctorContext, runDoctor } from './doctor';
 import { realProbeContext, runProbe } from './probe';
+import { realSupervisorContext, runSupervisor } from './supervisor';
 
 // A consumer such as head can finish before exec or pull has drained.
 // Keep the command's exit status and let the other stream finish writing.
@@ -65,6 +66,15 @@ program
     for (const b of breaches) console.error(`dormice-probe: ${b.message}`);
     for (const n of notes) console.error(`dormice-probe: ${n}`);
     if (exitCode !== 0) process.exitCode = 1;
+  });
+
+program
+  .command('supervise')
+  .description(
+    'Watch the host every 10 s and bring back what systemd gave up on — failed units and a hung dockerd (what dormice-supervisor.service runs; long-lived)',
+  )
+  .action(async () => {
+    await runSupervisor(realSupervisorContext());
   });
 
 const sandbox = program
