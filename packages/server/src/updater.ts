@@ -91,6 +91,16 @@ export interface UpdaterOptions {
    */
   unavailable?: string;
   run?: RunCommand;
+  /**
+   * Where install.sh records whether this machine is installed with
+   * --mirror cn. The installer rewrites /etc/dormice/install-mirror on
+   * every run (content `cn`, or removed without the flag); apply() reads
+   * it to pass --mirror cn to the next upgrade's install.sh. The mirror
+   * used to be read off the tracked remote's URL (a --mirror cn clone
+   * carries the mirror prefix), which stops saying anything once the
+   * origin is a private remote. Injectable so tests do not touch /etc.
+   */
+  mirrorMarkerPath?: string;
 }
 
 type Check = NonNullable<CheckUpgradeResponse['check']>;
@@ -101,6 +111,7 @@ export class Updater {
   private readonly statusDir: string;
   private readonly unavailable: string | undefined;
   private readonly run: RunCommand;
+  private readonly mirrorMarkerPath: string;
   private cache: { at: number; check: Check } | null = null;
   /** Probed once — every input (executor, checkout, systemd) is boot-stable. */
   private availabilityReason: string | null | undefined;
@@ -111,6 +122,8 @@ export class Updater {
     this.statusDir = options.statusDir;
     this.unavailable = options.unavailable;
     this.run = options.run ?? defaultRun;
+    this.mirrorMarkerPath =
+      options.mirrorMarkerPath ?? '/etc/dormice/install-mirror';
   }
 
   /** The identity baked into the running build — local, never networked. */
@@ -234,8 +247,10 @@ export class Updater {
    * reading. A commit that lands between this fetch and that pull would
    * put the tree one commit past the script — seconds of drift at most,
    * and the node's next check-in reports the tree's build. The mirror
-   * choice is derived from the remote's URL (an install done with
-   * --mirror cn cloned through the mirror prefix), so no separate knob.
+   * choice comes from the marker install.sh leaves on every run
+   * (/etc/dormice/install-mirror); the tracked remote's URL is still
+   * sniffed as a fallback for machines that have not re-run install.sh
+   * since the marker existed.
    */
   async apply(): Promise<void> {
     const reason = await this.availability();
@@ -258,7 +273,7 @@ export class Updater {
       );
     }
     const args = ['--status-dir', this.statusDir];
-    if (await this.remoteUsesMirror()) args.push('--mirror', 'cn');
+    if (await this.usesMirror()) args.push('--mirror', 'cn');
     const logFile = path.join(this.statusDir, 'upgrade.log');
     const command = `exec bash ${quote(script)} ${args.map(quote).join(' ')} >${quote(logFile)} 2>&1`;
     const launch = await this.run('systemd-run', [
@@ -355,6 +370,24 @@ export class Updater {
       return 'systemd-run is not available — one-click upgrade needs a systemd host';
     }
     return null;
+  }
+
+  /**
+   * Whether the next install.sh should run with --mirror cn: the marker
+   * the installer rewrites on every run (/etc/dormice/install-mirror,
+   * content `cn`) is the authoritative answer — a private origin's URL no
+   * longer says how the machine was installed. The URL sniff stays as a
+   * fallback for machines that have not re-run install.sh since the
+   * marker existed.
+   */
+  private async usesMirror(): Promise<boolean> {
+    try {
+      const marker = await readFile(this.mirrorMarkerPath, 'utf8');
+      if (marker.trim() === 'cn') return true;
+    } catch {
+      // No marker (or unreadable): fall through to the URL.
+    }
+    return this.remoteUsesMirror();
   }
 
   /** Whether the tracked remote was cloned through the mainland mirror prefix — its configured URL as written, before any url.insteadOf rewrite git applies when fetching. */

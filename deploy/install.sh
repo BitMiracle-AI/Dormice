@@ -226,6 +226,21 @@ fi
 INVOKER="${SUDO_USER:-${USER:-root}}${SSH_CONNECTION:+ from ${SSH_CONNECTION%% *}}"
 audit "install.sh start: role=$ROLE by=$INVOKER args=[$INVOCATION]"
 
+# ---- the mirror choice, recorded --------------------------------------------
+# Whether this machine is installed through the mainland mirrors is an
+# install-time fact the updater cannot re-derive later: it used to read it
+# off the tracked remote's URL (a --mirror cn clone carries the mirror
+# prefix), which says nothing once the origin is a private remote that
+# does not go through the mirror. Every run rewrites the record — `cn` or
+# removed — and the updater passes --mirror cn to the next upgrade's
+# install.sh from it (packages/server/src/updater.ts usesMirror).
+install -d -m 755 /etc/dormice
+if [ "$MIRROR" = cn ]; then
+  printf 'cn\n' >/etc/dormice/install-mirror
+else
+  rm -f /etc/dormice/install-mirror
+fi
+
 # ---- the fleet flags against the role -----------------------------------------
 # Every flag but --mirror, --swap-gb and --status-dir names this machine's
 # place in the fleet, and each belongs to one role: a node machine's say

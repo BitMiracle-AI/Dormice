@@ -329,6 +329,45 @@ describe('Updater.apply and status', () => {
     expect(calls.at(-1)).toContain("--mirror' 'cn'");
   });
 
+  it('passes --mirror cn when install.sh recorded a cn install, even with a plain origin URL', async () => {
+    // The marker install.sh rewrites on every run is the authoritative
+    // answer once the origin is a private remote whose URL carries no
+    // mirror prefix.
+    const marker = path.join(
+      mkdtempSync(path.join(tmpdir(), 'dormice-marker-')),
+      'install-mirror',
+    );
+    writeFileSync(marker, 'cn\n');
+    const calls: string[] = [];
+    const updater = updaterFor({
+      mirrorMarkerPath: marker,
+      run: async (_file, args) => {
+        calls.push(args.at(-1) ?? '');
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+    await updater.apply();
+    expect(calls.at(-1)).toContain("--mirror' 'cn'");
+  });
+
+  it('does not pass --mirror for a marker that is not cn', async () => {
+    const marker = path.join(
+      mkdtempSync(path.join(tmpdir(), 'dormice-marker-')),
+      'install-mirror',
+    );
+    writeFileSync(marker, 'something-else\n');
+    const calls: string[] = [];
+    const updater = updaterFor({
+      mirrorMarkerPath: marker,
+      run: async (_file, args) => {
+        calls.push(args.at(-1) ?? '');
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+    await updater.apply();
+    expect(calls.at(-1)).not.toContain('--mirror');
+  });
+
   it('maps a refused launch with a live unit to an honest 409', async () => {
     // The refusal wording is systemd 255's, verbatim from the real machine
     // — the adjudication must not depend on it: the unit's liveness is
