@@ -378,7 +378,8 @@ export class Updater {
    * content `cn`) is the authoritative answer — a private origin's URL no
    * longer says how the machine was installed. The URL sniff stays as a
    * fallback for machines that have not re-run install.sh since the
-   * marker existed.
+   * marker existed. A marker holding anything else — stale, hand-edited —
+   * is no marker at all: the URL sniff decides.
    */
   private async usesMirror(): Promise<boolean> {
     try {
