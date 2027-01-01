@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_LIFECYCLE_POLICY, type SandboxState } from '@dormice/shared';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MemStore } from './archive/mem-store';
 import { objectKey } from './archive/store';
 import { type Db, migrateDb, openDb } from './db/db';
@@ -1085,7 +1085,10 @@ const CELLS: readonly Cell[] = [
 
 describe('truth table: ledger × container × disk (RULES/协议.md「对账真值表」)', () => {
   it('covers all five ledger states × four shell shapes × two disk states', () => {
-    expect(CELLS).toHaveLength(5 * 4 * 2);
+    const keys = CELLS.map((c) => `${c.ledger} × ${c.shell} × ${c.disk}`);
+    expect(keys).toHaveLength(5 * 4 * 2);
+    // 40 distinct cells drawn from a 40-cell space: all of it, none twice.
+    expect(new Set(keys).size).toBe(5 * 4 * 2);
   });
 
   for (const cell of CELLS) {
@@ -1140,11 +1143,8 @@ describe('the archivePending crash windows at reconcile', () => {
     await executor.stop(row.id);
     overwriteState(db, row.id, 'stopped');
     setArchivePending(db, row.id, true);
-    const removed: string[] = [];
     const store = new MemStore();
-    store.delete = async (key) => {
-      removed.push(key);
-    };
+    const del = vi.spyOn(store, 'delete');
 
     const result = await reconcile(db, executor, locks, {
       priorSuspects: new Set(),
@@ -1153,7 +1153,8 @@ describe('the archivePending crash windows at reconcile', () => {
     // A cleanup, not a row repair: the stopped row with its disk is the
     // normal shape.
     expect(result).toEqual(NONE);
-    expect(removed).toEqual([objectKey(row.id)]);
+    expect(del).toHaveBeenCalledTimes(1);
+    expect(del).toHaveBeenCalledWith(objectKey(row.id));
     expect(findByName(db, 'alice')).toMatchObject({
       state: 'stopped',
       archivePending: false,
