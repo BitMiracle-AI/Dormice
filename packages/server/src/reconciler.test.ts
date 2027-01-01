@@ -1,10 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_LIFECYCLE_POLICY } from '@dormice/shared';
+import { DEFAULT_LIFECYCLE_POLICY, type SandboxState } from '@dormice/shared';
 import { describe, expect, it } from 'vitest';
 import { MemStore } from './archive/mem-store';
+import { objectKey } from './archive/store';
 import { type Db, migrateDb, openDb } from './db/db';
-import { createSandbox, findByName, transition } from './db/ledger';
+import {
+  createSandbox,
+  findByName,
+  overwriteState,
+  setArchivePending,
+  transition,
+} from './db/ledger';
 import type { SandboxRow } from './db/schema';
 import { WatcherTable } from './e2b/watcher-table';
 import { FakeExecutor } from './executor/fake';
@@ -615,5 +622,570 @@ describe('disk reconcile', () => {
     });
     expect(second).toEqual({ ...NONE, destroyedOrphans: 1 });
     expect(await executor.listDisks()).not.toContain('maybe-in-flight');
+  });
+});
+
+// RULES/协议.md「对账真值表」: a runtime reconcile pass over ledger state ×
+// container shape × disk, one cell per row. The table is the spec — this
+// pins every cell so a change to reconciler.ts either matches it or shows
+// up here first. Healthy cells must come out as NONE: the reconciler
+// touches nothing that already agrees.
+type Shell = 'running' | 'paused' | 'stopped' | 'absent';
+
+interface Cell {
+  ledger: SandboxState;
+  shell: Shell;
+  disk: boolean;
+  after: {
+    /** null = the row is deleted and the name is free again. */
+    ledger: SandboxState | null;
+    shell: Shell;
+    disk: boolean;
+    /** The pass records a death on the row (lastExit, cause oom-killed). */
+    death?: boolean;
+    counts?: Partial<
+      Pick<
+        typeof NONE,
+        'repairedStates' | 'deletedRows' | 'removedShells' | 'archivedSwept'
+      >
+    >;
+  };
+}
+
+const CELLS: readonly Cell[] = [
+  // active
+  {
+    ledger: 'active',
+    shell: 'running',
+    disk: true,
+    after: { ledger: 'active', shell: 'running', disk: true },
+  },
+  // A live shell with no disk is still healthy: the check never looks at
+  // the disk while the container is alive (hole 5 in the section).
+  {
+    ledger: 'active',
+    shell: 'running',
+    disk: false,
+    after: { ledger: 'active', shell: 'running', disk: false },
+  },
+  {
+    ledger: 'active',
+    shell: 'paused',
+    disk: true,
+    after: {
+      ledger: 'frozen',
+      shell: 'paused',
+      disk: true,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'active',
+    shell: 'paused',
+    disk: false,
+    after: {
+      ledger: 'frozen',
+      shell: 'paused',
+      disk: false,
+      counts: { repairedStates: 1 },
+    },
+  },
+  // A death the daemon did not order: state and cause recorded on the row,
+  // the exited shell left for the next pass to remove.
+  {
+    ledger: 'active',
+    shell: 'stopped',
+    disk: true,
+    after: {
+      ledger: 'stopped',
+      shell: 'stopped',
+      disk: true,
+      death: true,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'active',
+    shell: 'stopped',
+    disk: false,
+    after: {
+      ledger: 'stopped',
+      shell: 'stopped',
+      disk: false,
+      death: true,
+      counts: { repairedStates: 1 },
+    },
+  },
+  // Shell gone, disk kept: stopped, never deleted — the disk is the sandbox.
+  {
+    ledger: 'active',
+    shell: 'absent',
+    disk: true,
+    after: {
+      ledger: 'stopped',
+      shell: 'absent',
+      disk: true,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'active',
+    shell: 'absent',
+    disk: false,
+    after: {
+      ledger: null,
+      shell: 'absent',
+      disk: false,
+      counts: { deletedRows: 1 },
+    },
+  },
+  // frozen
+  {
+    ledger: 'frozen',
+    shell: 'running',
+    disk: true,
+    after: {
+      ledger: 'active',
+      shell: 'running',
+      disk: true,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'frozen',
+    shell: 'running',
+    disk: false,
+    after: {
+      ledger: 'active',
+      shell: 'running',
+      disk: false,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'frozen',
+    shell: 'paused',
+    disk: true,
+    after: { ledger: 'frozen', shell: 'paused', disk: true },
+  },
+  {
+    ledger: 'frozen',
+    shell: 'paused',
+    disk: false,
+    after: { ledger: 'frozen', shell: 'paused', disk: false },
+  },
+  {
+    ledger: 'frozen',
+    shell: 'stopped',
+    disk: true,
+    after: {
+      ledger: 'stopped',
+      shell: 'stopped',
+      disk: true,
+      death: true,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'frozen',
+    shell: 'stopped',
+    disk: false,
+    after: {
+      ledger: 'stopped',
+      shell: 'stopped',
+      disk: false,
+      death: true,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'frozen',
+    shell: 'absent',
+    disk: true,
+    after: {
+      ledger: 'stopped',
+      shell: 'absent',
+      disk: true,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'frozen',
+    shell: 'absent',
+    disk: false,
+    after: {
+      ledger: null,
+      shell: 'absent',
+      disk: false,
+      counts: { deletedRows: 1 },
+    },
+  },
+  // stopped
+  {
+    ledger: 'stopped',
+    shell: 'running',
+    disk: true,
+    after: {
+      ledger: 'active',
+      shell: 'running',
+      disk: true,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'stopped',
+    shell: 'running',
+    disk: false,
+    after: {
+      ledger: 'active',
+      shell: 'running',
+      disk: false,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'stopped',
+    shell: 'paused',
+    disk: true,
+    after: {
+      ledger: 'frozen',
+      shell: 'paused',
+      disk: true,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'stopped',
+    shell: 'paused',
+    disk: false,
+    after: {
+      ledger: 'frozen',
+      shell: 'paused',
+      disk: false,
+      counts: { repairedStates: 1 },
+    },
+  },
+  // An exited shell under a stopped row is removed at runtime; the disk stays.
+  {
+    ledger: 'stopped',
+    shell: 'stopped',
+    disk: true,
+    after: {
+      ledger: 'stopped',
+      shell: 'absent',
+      disk: true,
+      counts: { removedShells: 1 },
+    },
+  },
+  {
+    ledger: 'stopped',
+    shell: 'stopped',
+    disk: false,
+    after: {
+      ledger: 'stopped',
+      shell: 'absent',
+      disk: false,
+      counts: { removedShells: 1 },
+    },
+  },
+  // A stopped sandbox normally is its disk alone: healthy.
+  {
+    ledger: 'stopped',
+    shell: 'absent',
+    disk: true,
+    after: { ledger: 'stopped', shell: 'absent', disk: true },
+  },
+  {
+    ledger: 'stopped',
+    shell: 'absent',
+    disk: false,
+    after: {
+      ledger: null,
+      shell: 'absent',
+      disk: false,
+      counts: { deletedRows: 1 },
+    },
+  },
+  // archived: the row claims S3; anything local is an interrupted cleanup.
+  {
+    ledger: 'archived',
+    shell: 'running',
+    disk: true,
+    after: {
+      ledger: 'archived',
+      shell: 'absent',
+      disk: false,
+      counts: { archivedSwept: 1 },
+    },
+  },
+  {
+    ledger: 'archived',
+    shell: 'running',
+    disk: false,
+    after: {
+      ledger: 'archived',
+      shell: 'absent',
+      disk: false,
+      counts: { archivedSwept: 1 },
+    },
+  },
+  {
+    ledger: 'archived',
+    shell: 'paused',
+    disk: true,
+    after: {
+      ledger: 'archived',
+      shell: 'absent',
+      disk: false,
+      counts: { archivedSwept: 1 },
+    },
+  },
+  {
+    ledger: 'archived',
+    shell: 'paused',
+    disk: false,
+    after: {
+      ledger: 'archived',
+      shell: 'absent',
+      disk: false,
+      counts: { archivedSwept: 1 },
+    },
+  },
+  {
+    ledger: 'archived',
+    shell: 'stopped',
+    disk: true,
+    after: {
+      ledger: 'archived',
+      shell: 'absent',
+      disk: false,
+      counts: { archivedSwept: 1 },
+    },
+  },
+  {
+    ledger: 'archived',
+    shell: 'stopped',
+    disk: false,
+    after: {
+      ledger: 'archived',
+      shell: 'absent',
+      disk: false,
+      counts: { archivedSwept: 1 },
+    },
+  },
+  {
+    ledger: 'archived',
+    shell: 'absent',
+    disk: true,
+    after: {
+      ledger: 'archived',
+      shell: 'absent',
+      disk: false,
+      counts: { archivedSwept: 1 },
+    },
+  },
+  // Fully archived: nothing local is the normal state, not drift.
+  {
+    ledger: 'archived',
+    shell: 'absent',
+    disk: false,
+    after: { ledger: 'archived', shell: 'absent', disk: false },
+  },
+  // restoring with no live restore task is a crash zombie: revert to
+  // archived, whatever is local goes (the S3 object is the whole copy).
+  {
+    ledger: 'restoring',
+    shell: 'running',
+    disk: true,
+    after: {
+      ledger: 'archived',
+      shell: 'absent',
+      disk: false,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'restoring',
+    shell: 'running',
+    disk: false,
+    after: {
+      ledger: 'archived',
+      shell: 'absent',
+      disk: false,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'restoring',
+    shell: 'paused',
+    disk: true,
+    after: {
+      ledger: 'archived',
+      shell: 'absent',
+      disk: false,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'restoring',
+    shell: 'paused',
+    disk: false,
+    after: {
+      ledger: 'archived',
+      shell: 'absent',
+      disk: false,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'restoring',
+    shell: 'stopped',
+    disk: true,
+    after: {
+      ledger: 'archived',
+      shell: 'absent',
+      disk: false,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'restoring',
+    shell: 'stopped',
+    disk: false,
+    after: {
+      ledger: 'archived',
+      shell: 'absent',
+      disk: false,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'restoring',
+    shell: 'absent',
+    disk: true,
+    after: {
+      ledger: 'archived',
+      shell: 'absent',
+      disk: false,
+      counts: { repairedStates: 1 },
+    },
+  },
+  {
+    ledger: 'restoring',
+    shell: 'absent',
+    disk: false,
+    after: {
+      ledger: 'archived',
+      shell: 'absent',
+      disk: false,
+      counts: { repairedStates: 1 },
+    },
+  },
+];
+
+describe('truth table: ledger × container × disk (RULES/协议.md「对账真值表」)', () => {
+  it('covers all five ledger states × four shell shapes × two disk states', () => {
+    expect(CELLS).toHaveLength(5 * 4 * 2);
+  });
+
+  for (const cell of CELLS) {
+    const title = `${cell.ledger} × ${cell.shell} × ${cell.disk ? 'disk' : 'no disk'}`;
+    it(title, async () => {
+      const { db, executor, locks } = setup();
+      const row = await seed(db, executor, 'alice');
+      // Stage the cell: the ledger directly (the reconciler's own write,
+      // bypassing the planned-move table), reality through the executor.
+      overwriteState(db, row.id, cell.ledger);
+      if (cell.shell === 'paused') await executor.freeze(row.id);
+      if (cell.shell === 'stopped') {
+        executor.crashContainer(row.id, {
+          exitCode: 137,
+          oomKilled: true,
+          runtimeDied: false,
+        });
+      }
+      if (cell.shell === 'absent') executor.vanishContainer(row.id);
+      if (!cell.disk) await executor.removeDisk(row.id);
+
+      const result = await reconcile(db, executor, locks, {
+        priorSuspects: new Set(),
+      });
+
+      expect(result).toEqual({ ...NONE, ...cell.after.counts });
+      const after = findByName(db, 'alice');
+      if (cell.after.ledger === null) {
+        expect(after).toBeUndefined();
+      } else {
+        expect(after?.state).toBe(cell.after.ledger);
+        // lastExit is written exactly when the pass records a death.
+        expect(after?.lastExitCause ?? null).toBe(
+          cell.after.death ? 'oom-killed' : null,
+        );
+      }
+      expect(executor.stateOf(row.id) ?? 'absent').toBe(cell.after.shell);
+      expect((await executor.listDisks()).includes(row.id)).toBe(
+        cell.after.disk,
+      );
+    });
+  }
+});
+
+describe('the archivePending crash windows at reconcile', () => {
+  it('resumes an interrupted archive cleanup: deletes the uploaded object and clears the flag', async () => {
+    const { db, executor, locks } = setup();
+    const row = await seed(db, executor, 'alice');
+    // Crash between the upload and the ledger's confirmation: the stop
+    // happened, the upload may have landed, the row still carries pending.
+    await executor.freeze(row.id);
+    await executor.stop(row.id);
+    overwriteState(db, row.id, 'stopped');
+    setArchivePending(db, row.id, true);
+    const removed: string[] = [];
+    const store = new MemStore();
+    store.delete = async (key) => {
+      removed.push(key);
+    };
+
+    const result = await reconcile(db, executor, locks, {
+      priorSuspects: new Set(),
+      archiver: { hasLiveRestore: () => false, currentStore: () => store },
+    });
+    // A cleanup, not a row repair: the stopped row with its disk is the
+    // normal shape.
+    expect(result).toEqual(NONE);
+    expect(removed).toEqual([objectKey(row.id)]);
+    expect(findByName(db, 'alice')).toMatchObject({
+      state: 'stopped',
+      archivePending: false,
+    });
+  });
+
+  it('keeps the row and reports the deferral when the local disk is gone (hole 4)', async () => {
+    const { db, executor, locks } = setup();
+    const row = await seed(db, executor, 'alice');
+    // No local copy to trust: the remote object must not be deleted, and
+    // the row stays pinned rather than deleted with its name released.
+    await executor.freeze(row.id);
+    await executor.stop(row.id);
+    await executor.removeDisk(row.id);
+    overwriteState(db, row.id, 'stopped');
+    setArchivePending(db, row.id, true);
+
+    const result = await reconcile(db, executor, locks, {
+      priorSuspects: new Set(),
+    });
+    expect(result.failures).toEqual([
+      {
+        sandboxId: row.id,
+        message: expect.stringContaining(
+          `archive cleanup deferred: no local disk for ${row.id}`,
+        ),
+      },
+    ]);
+    expect(result.deletedRows).toBe(0);
+    expect(findByName(db, 'alice')).toMatchObject({
+      state: 'stopped',
+      archivePending: true,
+    });
   });
 });
